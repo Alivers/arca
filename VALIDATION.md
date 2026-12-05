@@ -119,26 +119,46 @@ Date: 2026-10-26, on the same Mac (macOS 27.0.1), after its engine was updated f
 - **Clusters:** `cluster create --name harbor-verify --workers 1 --cpus 2 --memory 2g` brought up two Ready nodes in 46 s. `cluster list` printed one row per node and parsed into one cluster with both nodes. `cluster load-image --node harbor-verify-worker-1` put the committed image on the worker only (checked with `crictl images` on both nodes), and a pod using it with `imagePullPolicy: Never` ran there. `cluster delete` removed the nodes and the cluster's kubeconfig entry, but left kubeconfig without a current context (it had been another one before); the Kubernetes page now says so. The original kubeconfig was put back afterwards.
 - **Checks:** HarborChecks passes all 31 checks in 5 of 5 runs, and the release app builds.
 
+## Update: Apple Container 1.7.1
+
+Date: 2026-12-02. Apple Container 1.7.1 was released on 2026-11-06. Harbor now targets Apple Container 1.7.1+ directly without pre-1.7.1 compatibility fallbacks (removed `KubernetesPlugin` / `k8s` fallback, legacy `cluster load-image` / `LoadIntoClusterSheet`, reference-date-seconds and string-status JSON fallbacks, two-sample CPU fallback, and `--help` gating for 1.5–1.7 flags). Checked on macOS 27 (MacOSX27.2 SDK) against the upstream `1.6.1...1.7.1` source diff and Apple Container 1.7.1 installed locally via Homebrew (`/opt/homebrew/bin/container`):
+
+- **What changed upstream:** `container stats --format json` now includes `cpuUtilization` (fraction of one core); `container cluster create` added `--shared-image-store` (replacing the removed `cluster load-image` subcommand) and per-worker sizing via `--workers count=<n>,cpus=<n>,memory=<size>` (with `--cpus`/`--memory` now sizing only the control plane when workers are requested); `container cluster list` now prints one row per cluster (`NAME`, `NODES`, `K8S VERSION`, `STATE`) and adds `--nodes` for per-node rows; and container lifecycle commands (`list`, `start`, `stop`, `kill`, `delete`, `prune`) exclude cluster nodes.
+- **Catalog and real 1.7.1 help:** `cluster load-image` was removed from `NativeOperation.all` (67 leaf commands). `check-native-catalog.py` passed **67/67** against both the extracted official 1.7.1 installer binaries and the locally installed Homebrew 1.7.1 CLI, and a recursive walk of the 1.7.1 CLI and plugin subcommand trees confirmed an exact 67-command match.
+- **Checks and build:** `swift run HarborChecks` passes all **31** checks (covering 1.7.1 `cpuUtilization`, `--shared-image-store`, per-worker `--workers count=...,cpus=...,memory=...`, and `cluster list` / `cluster list --nodes` tables), and `bash scripts/build-app.sh` builds and ad-hoc signs the release `Harbor.app` with zero warnings.
+- **Live E2E on Apple Container 1.7.1 (Homebrew `1.7.1_3`, macOS 27.2 SDK):**
+  - Started the engine with `container system start --enable-kernel-install` (downloaded and unpacked Kata 4.3.1 kernel) and confirmed live plugin help through the dispatcher (`build`, `builder start`, `cluster create`).
+  - Built `local/harbor-e2e:dev` with Harbor's `container build --progress plain --tag ...` arguments, ran `harbor-e2e` with `--network default,alias=e2e.test --label harbor=e2e`, ran `container exec harbor-e2e ls -1Ap /`, and committed `local/harbor-e2e:commit` while running.
+  - Verified `container stats --format json --no-stream harbor-e2e` includes `cpuUtilization`, and compiled/ran `HarborCore` directly against the real captured outputs (`NativeParser.containers`, `NativeParser.images`, `NativeParser.stats`, `ContainerFiles.parse`, `TextTable.parse`) — all parsed cleanly, including DNS alias `e2e.test` and `cpuPercent`.
+  - Created a 2-node cluster with `container cluster create --name harbor-e2e-k8s --workers count=1,cpus=2,memory=2g --cpus 2 --memory 2g` (both control-plane and worker reached `Ready` in 1m 21s). Confirmed `cluster list` (`NAME`, `NODES`, `K8S VERSION`, `STATE`) and `cluster list --nodes` (`CLUSTER`, `NODE`, `ROLE`, `STATE`, `CPUS`, `MEMORY`, `ADDR`, `PORTS`) both parse cleanly via `TextTable.parse`, and confirmed `container list --all` excludes cluster nodes.
+  - Note: `--shared-image-store` failed on Homebrew's `1.7.1_3` bottle because it does not bundle `cluster-shim` (`.../plugins/cluster/resources/cluster-shim`, which requires running container services at build time and is included in Apple's official `.pkg` installer).
+  - Launched the release `Harbor.app` against the live 1.7.1 engine with the test container and cluster running (process stayed healthy, no crash); UI sheets were not clicked through interactively. Cleaned up all test resources and restored `~/.kube/config` afterward.
+
+## Update: pure native Apple Container cleanup & app icon
+
+Date: 2026-12-03. Removed all Docker CLI, Docker Compose, Socktainer, and Docker image-import compatibility layers so Harbor targets Apple Container natively with zero third-party bridge code, and redesigned `Resources/AppIcon.icns` in `scripts/make-icon.py` using macOS CoreGraphics via Swift.
+
+- `HarborChecks` now runs **28** core checks (`testTopologyGraphWiresAndSandboxTakeover` updated for standalone/sandbox workloads; `testNativeBackendUsesConfiguredCLI` covers pure native command construction).
+- `scripts/check-native-catalog.py` confirms **67/67** native Apple Container subcommands.
+
 ## Not yet verified
 
-Apple Container / Socktainer are not formally installed on the test machine, so none of the following count as completed end-to-end tests:
+Some paths still need interactive end-to-end verification in a live environment:
 
 - Creating, starting, stopping and deleting real containers; pulling, building and pushing images; copying files.
 - Network traffic, DNS, published ports, volume persistence, resource stats.
 - Linux machine creation, mounts and interactive login.
-- Kubernetes cluster creation and image loading from Harbor's own sheets (the CLI calls they make ran on 1.6.1, see above), and CNI options other than the bundled one.
-- Socktainer version matching, service startup, and Compose up/stop, builds and service discovery.
+- Kubernetes cluster creation from Harbor's own sheets, and CNI options other than the bundled one.
 - Terminal automation permission, administrator DNS authorization and interactive registry login.
-- Live output of the real CLIs in the Activity sheet, for example whether image pull progress is written line by line when not attached to a terminal.
+- Live output of the real CLI in the Activity overlay, for example whether image pull progress is written line by line when not attached to a terminal.
 
-Command help verification only proves that entry points and argument descriptions belong to the real CLI. It does not mean those operations were executed, nor does it prove full OrbStack / Docker compatibility.
+Command help verification only proves that entry points and argument descriptions belong to the real CLI.
 
 ## Reproduce
 
 ```sh
 swift run HarborChecks
 python3 scripts/check-native-catalog.py
-python3 scripts/check-docker-adapter.py
 ```
 
-CLI paths can be set with `HARBOR_CONTAINER`, `HARBOR_K8S_PLUGIN` (standalone plugin test only) and `HARBOR_DOCKER` respectively. The checks never pull images, create containers or change the default Docker context.
+CLI paths can be set with `HARBOR_CONTAINER` and `HARBOR_PLUGINS` respectively. The checks never pull images or create containers.

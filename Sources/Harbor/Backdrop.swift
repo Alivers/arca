@@ -8,7 +8,9 @@ import UniformTypeIdentifiers
 
 /// What the window shows behind its panes.
 enum BackdropStyle: String, CaseIterable, Identifiable {
-    /// Soft blocks of violet, mint, pink and ice blue, in the Aurora Ice palette. The default.
+    /// Restrained studio atmosphere with diagonal optical light beams and a perspective floor grid. The default.
+    case spatial = "Spatial Optics"
+    /// Soft blocks of violet, mint, pink and ice blue, in the Aurora Ice palette.
     case aurora = "Aurora"
     /// The design mockup's harbor of corrugated containers.
     case harbor = "Harbor"
@@ -49,7 +51,7 @@ enum BackdropStyle: String, CaseIterable, Identifiable {
 
     init() {
         let defaults = UserDefaults.standard
-        style = defaults.string(forKey: Preference.backdrop).flatMap(BackdropStyle.init(rawValue:)) ?? .aurora
+        style = defaults.string(forKey: Preference.backdrop).flatMap(BackdropStyle.init(rawValue:)) ?? .spatial
         picturePath = defaults.string(forKey: Preference.backdropPicture)
     }
 
@@ -93,8 +95,9 @@ enum BackdropStyle: String, CaseIterable, Identifiable {
     }
 
     /// Renders the copy the panes show: blur 6 and saturation 1.6 for clear glass (the design's 2.5 left edges behind
-    /// text too sharp to read over), blur 14 and 1.8 for crystal.
+    /// text too sharp to read over), blur 14 and 1.8 for crystal. Skipped for Spatial Optics, whose slabs composite directly on the GPU.
     func renderMirror(dark: Bool, glass: GlassStyle) {
+        guard style != .spatial else { mirror = nil; return }
         let crystal = glass == .crystal
         let content = BackdropContent(style: style, picture: picture, size: size, dark: dark)
             .blur(radius: crystal ? 14 : 6, opaque: true)
@@ -111,10 +114,20 @@ struct BackdropView: View {
     @Environment(Backdrop.self) private var backdrop
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        BackdropContent(style: backdrop.style, picture: backdrop.picture, size: backdrop.size, dark: scheme == .dark)
-            .offset(x: backdrop.origin.x, y: backdrop.origin.y)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        Group {
+            if backdrop.style == .spatial {
+                // Drawn directly at window bounds and flattened to a Metal texture so animations never redraw it.
+                Canvas { context, size in
+                    SpatialOpticsPainter.draw(in: &context, size: size, dark: scheme == .dark)
+                }
+                .drawingGroup(opaque: true)
+            } else {
+                BackdropContent(style: backdrop.style, picture: backdrop.picture, size: backdrop.size, dark: scheme == .dark)
+                    .offset(x: backdrop.origin.x, y: backdrop.origin.y)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -149,8 +162,10 @@ struct BackdropContent: View {
                     .overlay { dark ? Color(hex: 0x0E1030).opacity(0.5) : Color(hex: 0xE9EEFF).opacity(0.45) }
             } else if style == .harbor {
                 Canvas { context, size in HarborPainter.draw(in: &context, size: size, dark: dark) }
-            } else {
+            } else if style == .aurora {
                 Canvas { context, size in AuroraPainter.draw(in: &context, size: size, dark: dark) }
+            } else {
+                Canvas { context, size in SpatialOpticsPainter.draw(in: &context, size: size, dark: dark) }
             }
         }
         .frame(width: size.width, height: size.height)
@@ -289,6 +304,98 @@ private enum HarborPainter {
                 x += width + 8
                 i += 1
             }
+        }
+    }
+}
+
+/// Restrained architectural studio backdrop: deep obsidian/alabaster atmosphere, diagonal optical light shafts
+/// for the floating glass to refract, a subtle horizon line and a 3D perspective coordinate floor plane.
+private enum SpatialOpticsPainter {
+    static func draw(in context: inout GraphicsContext, size: CGSize, dark: Bool) {
+        let bounds = CGRect(origin: .zero, size: size)
+        let bgStops: [Gradient.Stop] = dark
+            ? [.init(color: Color(hex: 0x0C101A), location: 0),
+               .init(color: Color(hex: 0x090C14), location: 0.55),
+               .init(color: Color(hex: 0x121827), location: 1)]
+            : [.init(color: Color(hex: 0xEDF2F9), location: 0),
+               .init(color: Color(hex: 0xE1E8F4), location: 0.55),
+               .init(color: Color(hex: 0xD2DCED), location: 1)]
+        context.fill(Path(bounds), with: .linearGradient(Gradient(stops: bgStops),
+                                                         startPoint: CGPoint(x: size.width / 2, y: 0),
+                                                         endPoint: CGPoint(x: size.width / 2, y: size.height)))
+        drawLightBeams(in: &context, size: size, dark: dark)
+        drawPerspectiveFloor(in: &context, size: size, dark: dark)
+    }
+
+    private static func drawLightBeams(in context: inout GraphicsContext, size: CGSize, dark: Bool) {
+        let specs: [(CGFloat, CGFloat, Double, Color, Color)] = dark
+            ? [(0.24, 150, 24, Color(hex: 0xBED6FF).opacity(0.14), Color(hex: 0xAFBEFF).opacity(0.06)),
+               (0.56, 100, 24, Color(hex: 0xA0D7F0).opacity(0.12), Color(hex: 0xD2C3FF).opacity(0.09)),
+               (0.84, 210, 24, Color(hex: 0xB4C8FF).opacity(0.11), Color.clear)]
+            : [(0.24, 160, 24, Color.white.opacity(0.82), Color(hex: 0x91B9FF).opacity(0.24)),
+               (0.56, 110, 24, Color(hex: 0x82C3F5).opacity(0.26), Color(hex: 0xB9A5FF).opacity(0.18)),
+               (0.84, 210, 24, Color.white.opacity(0.68), Color.clear)]
+        let beamHeight = size.height * 1.6
+        for (xFrac, width, degrees, core, edge) in specs {
+            var layer = context
+            layer.translateBy(x: size.width * xFrac, y: size.height * 0.45)
+            layer.rotate(by: .degrees(degrees))
+            let rect = CGRect(x: -width / 2, y: -beamHeight / 2, width: width, height: beamHeight)
+            let grad = Gradient(stops: [
+                .init(color: .clear, location: 0),
+                .init(color: core, location: 0.46),
+                .init(color: edge, location: 0.64),
+                .init(color: .clear, location: 1)])
+            layer.fill(Path(rect), with: .linearGradient(grad, startPoint: CGPoint(x: rect.minX, y: 0), endPoint: CGPoint(x: rect.maxX, y: 0)))
+        }
+    }
+
+    private static func drawPerspectiveFloor(in context: inout GraphicsContext, size: CGSize, dark: Bool) {
+        let horizonY: CGFloat = size.height * 0.54
+        let floorHeight: CGFloat = size.height - horizonY
+        guard floorHeight > 20 else { return }
+
+        let lineColor = dark ? Color(hex: 0xD7E4FF) : Color(hex: 0x223058)
+        // Horizon hairline.
+        var horizon = Path()
+        horizon.move(to: CGPoint(x: size.width * 0.04, y: horizonY))
+        horizon.addLine(to: CGPoint(x: size.width * 0.96, y: horizonY))
+        context.stroke(horizon, with: .linearGradient(
+            Gradient(stops: [.init(color: .clear, location: 0),
+                             .init(color: lineColor.opacity(dark ? 0.22 : 0.18), location: 0.35),
+                             .init(color: lineColor.opacity(dark ? 0.22 : 0.18), location: 0.65),
+                             .init(color: .clear, location: 1)]),
+            startPoint: CGPoint(x: 0, y: horizonY), endPoint: CGPoint(x: size.width, y: horizonY)), lineWidth: 1)
+
+        // Perspective horizontal rows (closer near the horizon, wider near the bottom edge).
+        let rows = 10
+        for i in 1...rows {
+            let t = CGFloat(i) / CGFloat(rows)
+            let eased = t * t
+            let y = horizonY + eased * floorHeight
+            let alpha = Double(eased) * (dark ? 0.14 : 0.15)
+            var row = Path()
+            row.move(to: CGPoint(x: 0, y: y))
+            row.addLine(to: CGPoint(x: size.width, y: y))
+            context.stroke(row, with: .color(lineColor.opacity(alpha)), lineWidth: 1)
+        }
+
+        // Converging vertical meridians from a vanishing point above the horizon.
+        let vanishX = size.width * 0.48
+        let vanishY = horizonY - floorHeight * 0.55
+        let cols = 16
+        for c in -cols...cols {
+            let bottomX = vanishX + CGFloat(c) * 92
+            let t = (horizonY - vanishY) / (size.height - vanishY)
+            let topX = vanishX + (bottomX - vanishX) * t
+            var ray = Path()
+            ray.move(to: CGPoint(x: topX, y: horizonY))
+            ray.addLine(to: CGPoint(x: bottomX, y: size.height))
+            let distFade = max(0.0, 1.0 - abs(Double(c)) / Double(cols + 2))
+            context.stroke(ray, with: .linearGradient(
+                Gradient(colors: [lineColor.opacity(0), lineColor.opacity((dark ? 0.14 : 0.15) * distFade)]),
+                startPoint: CGPoint(x: topX, y: horizonY),
+                endPoint: CGPoint(x: bottomX, y: size.height)), lineWidth: 1)
         }
     }
 }

@@ -3,8 +3,8 @@ import AppKit
 import Charts
 import HarborCore
 
-/// Live CPU and memory for one running container. `container stats` reports cumulative counters, so each
-/// point compares a sample with the one before it; samples are kept only while this view is open.
+/// Live CPU and memory for one running container, using `cpuUtilization` from `container stats --format json`.
+/// Samples are kept only while this view is open.
 struct ContainerStatsView: View {
     @Environment(Store.self) private var store
     let container: ContainerRow
@@ -105,11 +105,12 @@ struct ContainerStatsView: View {
                 if let previous {
                     let (earlier, then) = previous
                     let interval = now.timeIntervalSince(then)
-                    let cpu = ContainerStats.cpuPercent(from: earlier, to: current, interval: interval) ?? 0
-                    samples.append(Sample(time: now, cpu: cpu, memory: Double(current.memoryUsageBytes ?? 0)))
-                    if samples.count > 60 { samples.removeFirst(samples.count - 60) }
                     network = (ContainerStats.rate(earlier.networkRxBytes, current.networkRxBytes, interval: interval),
                                ContainerStats.rate(earlier.networkTxBytes, current.networkTxBytes, interval: interval))
+                }
+                if let cpu = current.cpuPercent {
+                    samples.append(Sample(time: now, cpu: cpu, memory: Double(current.memoryUsageBytes ?? 0)))
+                    if samples.count > 60 { samples.removeFirst(samples.count - 60) }
                 }
                 latest = current; previous = (current, now); failure = nil
             } catch {
@@ -143,19 +144,26 @@ struct ContainerFilesView: View {
             VStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Button { go(ContainerFiles.parent(of: path)) } label: { Image(systemName: "chevron.up") }
+                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
                         .disabled(path == "/").help("Enclosing folder").accessibilityLabel("Enclosing folder")
                     TextField("Path", text: $typedPath).textFieldStyle(.roundedBorder).font(.callout.monospaced())
                         .onSubmit { go(typedPath) }
-                    Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }.help("Reload").accessibilityLabel("Reload")
-                    Button { upload() } label: { Image(systemName: "square.and.arrow.up") }.help("Upload files to this folder").accessibilityLabel("Upload")
+                    Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                        .help("Reload").accessibilityLabel("Reload")
+                    Button { upload() } label: { Image(systemName: "square.and.arrow.up") }
+                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                        .help("Upload files to this folder").accessibilityLabel("Upload")
                 }
-                .buttonStyle(.borderless)
                 Group {
                     if let failure {
                         ContentUnavailableView { Label("Cannot List This Folder", systemImage: "exclamationmark.triangle") } description: {
                             Text(failure + "\n\nImages without ls (distroless, scratch) cannot be browsed; Download still works for a known path.").textSelection(.enabled)
                         } actions: {
-                            if path != "/" { Button("Download “\(URL(fileURLWithPath: path).lastPathComponent)”") { store.download(path, from: container) } }
+                            if path != "/" {
+                                Button("Download “\(URL(fileURLWithPath: path).lastPathComponent)”") { store.download(path, from: container) }
+                                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                            }
                         }
                     } else if loading && entries.isEmpty {
                         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -20,7 +20,7 @@ extension Page {
     default: []
     } }
     var note: String? { switch self {
-    case .kubernetes: "Kubernetes is an experimental plugin. Creating a cluster pulls node images and adds it to ~/.kube/config; deleting one can leave kubectl with no current context. There is no cluster start; Harbor never creates clusters on its own. To use a local image in a cluster, right-click it on the Images page."
+    case .kubernetes: "Kubernetes is an experimental plugin. Creating a cluster pulls node images and adds it to ~/.kube/config; deleting one can leave kubectl with no current context. There is no cluster start; Harbor never creates clusters on its own. To use local images without a registry, enable Share local image store when creating a cluster."
     case .machines: "A machine is much less isolated than a container: it mounts your home folder read-write by default, can use your SSH agent, runs with every Linux capability and gives its user passwordless sudo. Create machines only from images you trust. The example uses --home-mount none."
     default: nil
     } }
@@ -45,7 +45,7 @@ extension NativeOperation {
     case "create", "run": "plus.circle"; case "delete", "prune", "clean": "trash"
     case "start": "play.circle"; case "stop", "kill": "stop.circle"; case "logs": "text.alignleft"
     case "login": "person.badge.key"; case "logout": "rectangle.portrait.and.arrow.right"
-    case "pull", "load", "load-image": "arrow.down.circle"; case "push", "save", "export": "arrow.up.circle"
+    case "pull", "load": "arrow.down.circle"; case "push", "save", "export": "arrow.up.circle"
     case "build": "hammer"; case "exec": "terminal"; case "copy": "doc.on.doc"; case "tag": "tag"
     default: "chevron.left.forwardslash.chevron.right"
     } }
@@ -53,13 +53,21 @@ extension NativeOperation {
 
 /// A raw CLI listing (parsed into a table when it is aligned) plus the page's catalog actions.
 struct ResourceView: View {
+    private enum ClusterViewMode: String, CaseIterable, Identifiable {
+        case clusters = "Clusters", nodes = "Nodes"
+        var id: String { rawValue }
+    }
     @Environment(Store.self) private var store
     let page: Page
     @ViewState<String?> private var failure: String?
+    @ViewState<ClusterViewMode> private var clusterView: ClusterViewMode = .clusters
+    private var listingArguments: [String] {
+        page == .kubernetes && clusterView == .nodes ? ["cluster", "list", "--nodes"] : page.listing
+    }
     /// The store keeps the last read, so the page opens with it and refreshes in place instead of growing from a spinner.
-    private var output: String? { store.listing(page.listing) }
+    private var output: String? { store.listing(listingArguments) }
     var body: some View {
-        PageScaffold(title: page.title, subtitle: "container " + page.listing.joined(separator: " ")) {
+        PageScaffold(title: page.title, subtitle: "container " + listingArguments.joined(separator: " ")) {
             GlassControls {
                 Button { Task { await load() } } label: { HeaderIcon(systemName: "arrow.clockwise") }
                     .buttonStyle(.plain).help("Read the list again").accessibilityLabel("Reload")
@@ -88,13 +96,17 @@ struct ResourceView: View {
             .paneScroll()
         }
         // Reload after any job finishes: it may have created or deleted what this page lists.
-        // The Kubernetes page reads again once the store knows the plugin's name in this CLI.
-        .task(id: "\(store.changeCount) \(store.engine.isRunning) \(store.clusterPlugin ?? "")") { await load() }
+        .task(id: "\(store.changeCount) \(store.engine.isRunning) \(clusterView.rawValue)") {
+            await load()
+        }
     }
     @ViewBuilder private var listing: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if page == .kubernetes {
+                PillPicker(selection: $clusterView, options: ClusterViewMode.allCases, small: true)
+            }
             if let failure {
-                Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled).lineLimit(6)
+                Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(Color.harborTakeover).textSelection(.enabled).lineLimit(6)
                 Text("A stopped engine, an older CLI or a missing plugin can cause this.").font(.caption).foregroundStyle(Color.harborSub)
             } else if let output {
                 if let table = TextTable.parse(output) {
@@ -126,7 +138,7 @@ struct ResourceView: View {
         }
     }
     private func load() async {
-        do { try await store.readListing(page.listing); failure = nil }
+        do { try await store.readListing(listingArguments); failure = nil }
         catch { if !Task.isCancelled { failure = error.localizedDescription } }
     }
 }
@@ -179,7 +191,7 @@ struct OperationTile: View {
     var body: some View {
         Button { store.present(.operation(NativeRequest(operation))) } label: {
             HStack(spacing: 10) {
-                Image(systemName: operation.symbol).foregroundStyle(operation.destructive ? Color.red : Color.harbor).frame(width: 20)
+                Image(systemName: operation.symbol).foregroundStyle(operation.destructive ? Color.harborDanger : Color.harbor).frame(width: 20)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(operation.title).font(.system(size: 12, weight: .semibold))
                     Text("container " + operation.id).font(.system(size: 11).monospaced()).foregroundStyle(Color.harborSub).lineLimit(1)
@@ -268,7 +280,7 @@ private struct CatalogRow: View {
     var body: some View {
         Button { store.present(.operation(NativeRequest(operation))) } label: {
             HStack(spacing: 10) {
-                Image(systemName: operation.symbol).foregroundStyle(operation.destructive ? Color.red : Color.harbor).frame(width: 20)
+                Image(systemName: operation.symbol).foregroundStyle(operation.destructive ? Color.harborDanger : Color.harbor).frame(width: 20)
                 Text(operation.title).font(.system(size: 13, weight: .medium))
                 Spacer()
                 Text("container " + operation.id).font(.system(size: 11).monospaced()).foregroundStyle(Color.harborSub)
@@ -289,24 +301,19 @@ private struct CatalogRow: View {
 struct NativeOperationSheet: View {
     enum HelpState { case loading, verified, unavailable }
     @Environment(Store.self) private var store
-    @Environment(\.dismiss) private var dismiss
     let request: NativeRequest
     @ViewState<String> private var arguments = ""
     @ViewState<String> private var directory = ""
     @ViewState<String> private var help = ""
     @ViewState<HelpState> private var helpState: HelpState = .loading
     @ViewState<Bool> private var terminal = false
-    @ViewState<Bool> private var confirm = false
     @ViewState<String?> private var validation: String?
     private var operation: NativeOperation { request.operation }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(operation.title).font(.title2.weight(.semibold))
-                    Text("container " + operation.id).font(.callout.monospaced()).foregroundStyle(.secondary)
-                }
+            HStack {
+                Text("Arguments").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.harborSub)
                 Spacer()
                 helpBadge
             }
@@ -314,28 +321,24 @@ struct NativeOperationSheet: View {
                 .lineLimit(2...4).font(.body.monospaced()).textFieldStyle(.roundedBorder)
             HStack {
                 TextField("Working directory", text: $directory, prompt: Text("Working directory (optional)")).textFieldStyle(.roundedBorder)
-                Button("Choose…", action: chooseDirectory)
+                Button("Choose…", action: chooseDirectory).buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
             }
             Toggle("Run in Terminal, for interactive input or logs that never end", isOn: $terminal).disabled(operation.terminal)
             notes
             if let validation {
-                Label(validation, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout)
+                Label(validation, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.harborTakeover).font(.callout)
             }
             OutputPanel(text: help, source: operation.id, followsEnd: false, placeholder: "Reading local help…")
-            HStack {
-                Button("Copy Command", action: copyCommand)
+            HStack(spacing: 10) {
+                Button("Copy Command", action: copyCommand).buttonStyle(OpticalButtonStyle(tone: .neutral))
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel", role: .cancel) { store.dismissSheet() }.buttonStyle(OpticalButtonStyle(tone: .neutral)).keyboardShortcut(.cancelAction)
                 Button(terminal ? "Open in Terminal" : "Run", action: attempt)
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(helpState != .verified)
+                    .buttonStyle(OpticalButtonStyle(tone: .primary)).keyboardShortcut(.defaultAction).disabled(helpState != .verified)
             }
         }
-        .padding(22)
-        .frame(width: 760, height: 640)
+        .padding(18)
         .task { arguments = request.arguments; terminal = operation.terminal; await loadHelp() }
-        .confirmationDialog("Run “\(operation.title)”?", isPresented: $confirm, titleVisibility: .visible) {
-            Button("Run", role: .destructive, action: execute)
-        } message: { Text("This stops services or deletes resources. Check the names in the arguments.") }
         .animation(.smooth, value: validation)
     }
 
@@ -347,7 +350,7 @@ struct NativeOperationSheet: View {
             Label("Help verified", systemImage: "checkmark.seal.fill").foregroundStyle(Color.harborLive).font(.callout)
         case .unavailable:
             HStack(spacing: 8) {
-                Label("Not available in this CLI", systemImage: "xmark.seal").foregroundStyle(.orange).font(.callout)
+                Label("Not available in this CLI", systemImage: "xmark.seal").foregroundStyle(Color.harborTakeover).font(.callout)
                 Button { Task { await loadHelp() } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless).help("Read the help again")
             }
         }
@@ -374,7 +377,7 @@ struct NativeOperationSheet: View {
         }
     }
     private func makeCommand() throws -> Command {
-        var command = store.native(operation.path + (try ArgumentTokenizer.split(arguments)))
+        var command = store.config.nativeCommand(operation.path + (try ArgumentTokenizer.split(arguments)))
         guard !command.arguments.isEmpty else { throw HarborError.message("Enter a subcommand, for example: system status") }
         let folder = directory.trimmingCharacters(in: .whitespaces)
         if !folder.isEmpty {
@@ -392,12 +395,21 @@ struct NativeOperationSheet: View {
     }
     private func attempt() {
         do { _ = try makeCommand(); validation = nil } catch { validation = error.localizedDescription; return }
-        if operation.destructive { confirm = true } else { execute() }
+        if operation.destructive {
+            store.confirm(
+                title: "Run “\(operation.title)”?",
+                message: "This stops services or deletes resources. Check the names in the arguments.",
+                confirmTitle: "Run",
+                destructive: true
+            ) { execute() }
+        } else {
+            execute()
+        }
     }
     private func execute() {
         guard let command = try? makeCommand() else { return }
         if terminal {
-            dismiss()
+            store.dismissSheet()
             store.openInTerminal(command, admin: operation.admin, title: operation.title)
         } else {
             // Replaces this sheet with the job's output.

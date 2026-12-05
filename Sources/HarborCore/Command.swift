@@ -147,15 +147,9 @@ public struct RuntimeConfig: Codable, Equatable, Sendable {
     public static let toolDirectories = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
     /// PATH for child processes; an app launched from Finder inherits only a minimal one.
     static let searchPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-    /// The socket Socktainer listens on when started without options; the built-in launcher only supports this one.
-    public static let defaultSocket = NSHomeDirectory() + "/.socktainer/container.sock"
-    public var docker: String
     public var container: String
-    public var socktainer: String
-    public var socket: String
-    public init(docker: String = Self.find("docker"), container: String = Self.find("container"),
-                socktainer: String = Self.find("socktainer"), socket: String = Self.defaultSocket) {
-        self.docker = docker; self.container = container; self.socktainer = socktainer; self.socket = socket
+    public init(container: String = Self.find("container")) {
+        self.container = container
     }
     public static func find(_ name: String) -> String { locate(name) ?? toolDirectories[0] + "/" + name }
     /// The first executable named `name` in `toolDirectories`, if any.
@@ -168,25 +162,5 @@ public struct RuntimeConfig: Codable, Equatable, Sendable {
         env["PATH"] = searchPath
         return env
     }
-    public var environment: [String: String] { environment(socket: socket) }
-    func environment(socket: String) -> [String: String] {
-        var env = ProcessInfo.processInfo.environment
-        // An inherited context/TLS setting must never redirect a Harbor command to OrbStack.
-        for key in ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION", "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "COMPOSE_PROFILES"] { env.removeValue(forKey: key) }
-        env["PATH"] = Self.searchPath
-        env["DOCKER_HOST"] = "unix://" + socket
-        env["COMPOSE_ANSI"] = "never"
-        return env
-    }
-    public func dockerCommand(_ args: [String], directory: String? = nil) -> Command {
-        Command(docker, ["--host", "unix://" + socket] + args, directory: directory, environment: environment)
-    }
-    /// A Docker command against another engine (an import source), named by its socket just as explicitly.
-    public func dockerCommand(_ args: [String], socket other: String) -> Command {
-        Command(docker, ["--host", "unix://" + other] + args, environment: environment(socket: other))
-    }
     public func nativeCommand(_ args: [String]) -> Command { Command(container, args, environment: Self.toolEnvironment) }
-    public func composeCommand(_ project: ComposeProject, _ args: [String]) -> Command {
-        dockerCommand(["compose", "--ansi", "never", "--project-directory", project.directory] + project.files.flatMap { ["--file", $0] } + args, directory: project.directory)
-    }
 }

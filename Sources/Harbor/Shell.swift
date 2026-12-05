@@ -78,19 +78,35 @@ struct WindowDragArea: View {
     }
 }
 
-/// A page as the design lays it out: title and controls sit on the frosted window, the page's panes sit below,
-/// and the activity capsule floats over the bottom of the column.
+private struct LibraryBackKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
+extension EnvironmentValues {
+    /// Provided by `LibraryView` when displaying a focused resource manager so `PageScaffold` renders a unified back control.
+    var libraryBack: (() -> Void)? {
+        get { self[LibraryBackKey.self] }
+        set { self[LibraryBackKey.self] = newValue }
+    }
+}
+
+/// A page as the design lays it out: title and controls sit on the frosted window, the page's panes sit below.
 struct PageScaffold<Controls: View, Content: View>: View {
     let title: String
     var subtitle: String = ""
     @ViewBuilder var controls: Controls
     @ViewBuilder var content: Content
-    @Environment(Store.self) private var store
+    @Environment(\.libraryBack) private var libraryBack
     var body: some View {
-        // While the capsule shows, the panes end above it, so it never covers a list's last rows.
-        let capsule = !store.runningJobs.isEmpty || store.banner != nil
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
+                if let back = libraryBack {
+                    Button(action: back) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left").font(.system(size: 10.5, weight: .bold))
+                            Text("Library")
+                        }
+                    }
+                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                    .accessibilityIdentifier("library.back")
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.system(size: 20, weight: .bold)).kerning(-0.2)
                     if !subtitle.isEmpty {
@@ -101,15 +117,22 @@ struct PageScaffold<Controls: View, Content: View>: View {
                 .padding(.leading, 2)
                 Spacer(minLength: 12)
                 controls
+                if let back = libraryBack {
+                    Button(action: back) {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                    .help("Collapse back to Library overview")
+                    .accessibilityIdentifier("library.collapse")
+                }
             }
             .frame(height: 40)
             .background { WindowDragArea() }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .padding(.bottom, capsule ? 64 : 0)
         }
-        .overlay(alignment: .bottom) { ActivityCapsule().padding(.bottom, 16) }
-        .animation(.smooth(duration: 0.3), value: capsule)
     }
 }
 
@@ -189,20 +212,13 @@ struct PressableStyle: ButtonStyle {
     }
 }
 
-/// The design's small glass buttons, such as Stop and Open Shell at the foot of the inspector.
+/// Tactile glass button style used across cards, toolbars and modal footers.
 struct MiniButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
-        let dark = scheme == .dark
-        configuration.label
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(configuration.role == .destructive ? Color.red : Color.primary)
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(Color.white.opacity(dark ? 0.08 : 0.45), in: .capsule)
-            .overlay { Capsule().strokeBorder(Color.white.opacity(dark ? 0.12 : 0.7)) }
-            .contentShape(.capsule)
-            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
+        let tone: OpticalButtonStyle.Tone = configuration.role == .destructive ? .destructive : .neutral
+        OpticalButtonStyle(tone: tone, compact: true).makeBody(configuration: configuration)
     }
 }
 

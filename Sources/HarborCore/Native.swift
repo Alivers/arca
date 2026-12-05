@@ -1,10 +1,10 @@
 import Foundation
 
-/// The primary backend is Apple's CLI. Docker is only used by the optional Compose section.
+/// Parses JSON output from Apple's official `container` CLI.
 public enum NativeParser {
     private static func objects(_ text: String) throws -> [[String: Any]] {
         guard let value = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[String: Any]] else {
-            throw HarborError.message("The native CLI returned unrecognized JSON. Run diagnostics and check the version.")
+            throw HarborError.message("Apple Container returned unrecognized JSON. Check the container CLI version in Engine.")
         }
         return value
     }
@@ -14,29 +14,28 @@ public enum NativeParser {
                   let image = config["image"] as? [String: Any], let reference = image["reference"] as? String else {
                 throw HarborError.message("Container JSON is missing configuration.id / image.reference; check the raw CLI output.")
             }
-            let status = row["status"] as? [String: Any]
-            guard let state = (status?["state"] as? String) ?? (row["status"] as? String) else {
-                throw HarborError.message("Container JSON is missing the status field.")
+            guard let status = row["status"] as? [String: Any], let state = status["state"] as? String else {
+                throw HarborError.message("Container JSON is missing status.state.")
             }
-            let networks = (status?["networks"] ?? row["networks"]) as? [[String: Any]] ?? []
-            // 1.5.0 prints the address with its prefix length (192.168.64.3/24); the row shows the address.
-            let addresses = networks.compactMap { ($0["ipv4Address"] ?? $0["address"]) as? String }.map(Self.address).joined(separator: ", ")
+            let networks = status["networks"] as? [[String: Any]] ?? []
+            // The CLI prints the address with its prefix length (192.168.64.3/24); the row shows the address.
+            let addresses = networks.compactMap { $0["ipv4Address"] as? String }.map(Self.address).joined(separator: ", ")
             let resources = config["resources"] as? [String: Any] ?? [:]
             let cpus = (resources["cpus"] as? NSNumber)?.stringValue ?? "?"
             let memory = (resources["memoryInBytes"] as? NSNumber)?.int64Value ?? 0
             let mappings = (config["publishedPorts"] as? [[String: Any]] ?? []).compactMap { port -> PortMapping? in
                 guard let host = (port["hostPort"] as? NSNumber)?.intValue, let target = (port["containerPort"] as? NSNumber)?.intValue else { return nil }
-                return PortMapping(hostAddress: port["hostAddress"] as? String ?? "", hostPort: host, containerPort: target, transport: (port["proto"] ?? port["protocol"]) as? String ?? "tcp")
+                return PortMapping(hostAddress: port["hostAddress"] as? String ?? "", hostPort: host, containerPort: target, transport: port["proto"] as? String ?? "tcp")
             }
             let summary = "\(cpus) CPU · \(ByteCountFormatter.string(fromByteCount: memory, countStyle: .memory))" + (addresses.isEmpty ? "" : " · " + addresses)
             return ContainerRow(id: id, name: id, image: reference, state: state, status: summary, ports: mappings.map(\.label).joined(separator: ", "),
                                 portMappings: mappings, details: details(config, status: status, runtimeNetworks: networks))
         }
     }
-    private static func details(_ config: [String: Any], status: [String: Any]?, runtimeNetworks: [[String: Any]]) -> ContainerDetails {
+    private static func details(_ config: [String: Any], status: [String: Any], runtimeNetworks: [[String: Any]]) -> ContainerDetails {
         var d = ContainerDetails()
         d.created = date(config["creationDate"])
-        d.started = date(status?["startedDate"])
+        d.started = date(status["startedDate"])
         let process = config["initProcess"] as? [String: Any] ?? [:]
         d.command = ([process["executable"] as? String].compactMap { $0 } + (process["arguments"] as? [String] ?? [])).filter { !$0.isEmpty }
         d.workingDirectory = process["workingDirectory"] as? String ?? ""
@@ -45,13 +44,13 @@ public enum NativeParser {
         if let user = process["user"] as? [String: Any] {
             if let raw = user["raw"] as? [String: Any], let name = raw["userString"] as? String { d.user = name }
             else if let ids = user["id"] as? [String: Any], let uid = ids["uid"] as? NSNumber { d.user = uid.stringValue + ((ids["gid"] as? NSNumber).map { ":" + $0.stringValue } ?? "") }
-        } else if let user = process["user"] as? String { d.user = user }
+        }
         // The mount type is an enum too: {"virtiofs":{}}, {"tmpfs":{}}, {"volume":{"name":…}} or {"block":{…}}.
         d.mounts = (config["mounts"] as? [[String: Any]] ?? []).compactMap { mount in
             guard let destination = mount["destination"] as? String else { return nil }
             let type = mount["type"] as? [String: Any] ?? [:]
             let options = mount["options"] as? [String] ?? []
-            var kind = type.keys.sorted().first ?? (mount["type"] as? String ?? "")
+            var kind = type.keys.sorted().first ?? ""
             var source = mount["source"] as? String ?? ""
             if kind == "virtiofs" { kind = "bind" }
             if kind == "volume", let name = (type["volume"] as? [String: Any])?["name"] as? String { source = name }
@@ -66,9 +65,8 @@ public enum NativeParser {
             let configured = (config["networks"] as? [[String: Any]])?.first { $0["network"] as? String == name }
             let options = configured?["options"] as? [String: Any]
             let hostname = (n?["hostname"] as? String) ?? (options?["hostname"] as? String) ?? ""
-            // 1.6.0 stores DNS aliases with the attachment's options, and leaves the key out when there are none.
-            return ContainerDetails.Network(name: name, address: ((n?["ipv4Address"] ?? n?["address"]) as? String).map(address) ?? "",
-                                            gateway: (n?["ipv4Gateway"] ?? n?["gateway"]) as? String ?? "", hostname: hostname,
+            return ContainerDetails.Network(name: name, address: (n?["ipv4Address"] as? String).map(address) ?? "",
+                                            gateway: n?["ipv4Gateway"] as? String ?? "", hostname: hostname,
                                             aliases: options?["aliases"] as? [String] ?? [])
         }
         d.labels = config["labels"] as? [String: String] ?? [:]
@@ -79,15 +77,13 @@ public enum NativeParser {
     }
     /// An address without its prefix length.
     static func address(_ cidr: String) -> String { cidr.split(separator: "/").first.map(String.init) ?? cidr }
-    /// 1.5.0 prints ISO 8601 dates; older CLIs printed seconds since 2001-01-01.
+    /// Parses ISO 8601 timestamps from CLI JSON.
     public static func date(_ value: Any?) -> Date? {
-        if let text = value as? String {
-            let formatter = ISO8601DateFormatter()
-            if let date = formatter.date(from: text) { return date }
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            return formatter.date(from: text)
-        }
-        return (value as? NSNumber).map { Date(timeIntervalSinceReferenceDate: $0.doubleValue) }
+        guard let text = value as? String else { return nil }
+        let formatter = ISO8601DateFormatter()
+        if let date = formatter.date(from: text) { return date }
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: text)
     }
     public static func images(_ text: String) throws -> [ImageRow] {
         try objects(text).map { row in
@@ -117,7 +113,7 @@ public enum NativeParser {
         }
         return (rows, message.isEmpty ? "Some images could not be read." : message)
     }
-    /// `container stats --format json` rows; CPU time is cumulative, so a percentage needs two samples.
+    /// `container stats --format json` rows, including `cpuUtilization` as a fraction of one core.
     public static func stats(_ text: String) throws -> [ContainerStats] {
         try JSONDecoder().decode([ContainerStats].self, from: Data(text.utf8))
     }
@@ -148,34 +144,14 @@ public enum ArgumentTokenizer {
     }
 }
 
-/// The Kubernetes plugin's command: `container cluster` since 1.6.1, `container k8s` before. The catalog, the forms
-/// and the Kubernetes page use the new name; the store passes the old one to a CLI that only has that.
-public enum KubernetesPlugin {
-    public static let current = "cluster", legacy = "k8s"
-    /// Newest first, as the store tries them.
-    public static let names = [current, legacy]
-    /// `arguments` for a CLI whose plugin answers to `name`; nil (not read yet, or no plugin) keeps the new name.
-    public static func arguments(_ arguments: [String], plugin name: String?) -> [String] {
-        guard let name, name != current, arguments.first == current else { return arguments }
-        return [name] + arguments.dropFirst()
-    }
-    /// The cluster the CLI uses when given no name: `cluster-dev`, or `k8s-dev` before 1.6.1.
-    public static func defaultCluster(plugin name: String?) -> String { (name ?? current) + "-dev" }
-}
-
 public enum NativeHelp {
     /// Commands the CLI hands to a plugin executable, which prints its own name rather than the dispatcher's:
-    /// `USAGE: builder start`. `build` and `builder` became plugins in 1.6.0 (1.5.0 printed `USAGE: container build`);
-    /// plugins only load while the engine runs.
-    public static let plugins: Set<String> = ["build", "builder", KubernetesPlugin.current, KubernetesPlugin.legacy]
+    /// `USAGE: builder start`, `USAGE: build ...`, `USAGE: cluster create ...`. Plugins only load while the engine runs.
+    public static let plugins: Set<String> = ["build", "builder", "cluster"]
     public static func matches(_ text: String, path: [String]) -> Bool {
         if path.isEmpty { return text.contains("USAGE: container") }
-        // A CLI before 1.6.1 answers a `cluster` command under its old name.
-        let spellings = path[0] == KubernetesPlugin.current ? [path, [KubernetesPlugin.legacy] + path.dropFirst()] : [path]
-        return spellings.contains { words in
-            let command = words.joined(separator: " ")
-            return text.contains("USAGE: container " + command) || (plugins.contains(words[0]) && text.contains("USAGE: " + command))
-        }
+        let command = path.joined(separator: " ")
+        return text.contains("USAGE: container " + command) || (plugins.contains(path[0]) && text.contains("USAGE: " + command))
     }
 }
 
@@ -253,7 +229,6 @@ public struct NativeOperation: Identifiable, Hashable, Sendable {
         .init("System", "System Properties", "system property list"),
         .init("Kubernetes", "Create Cluster (Experimental)", "cluster create", "--name dev --cpus 2 --memory 4g"),
         .init("Kubernetes", "Delete Cluster", "cluster delete", "--name dev", destructive: true), .init("Kubernetes", "List Clusters", "cluster list"),
-        .init("Kubernetes", "Load Image into Cluster", "cluster load-image", "--name dev local/app:dev"),
         .init("Kubernetes", "Write kubeconfig", "cluster write-config", "--name dev")
     ]
 }

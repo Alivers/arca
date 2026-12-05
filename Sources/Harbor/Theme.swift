@@ -7,16 +7,26 @@ import AppKit
 // Every value below comes from the design unless a comment says otherwise.
 
 extension Color {
-    /// Violet: tint, selection washes, brand icons and the primary button. White text on it passes 4.5:1 in both modes.
-    static let harbor = Color(light: 0x6B5BFF, dark: 0x6656F0)
-    /// Deep violet for small text on glass.
-    static let harborText = Color(light: 0x4636D6, dark: 0xB3A9FF)
-    /// Running, connected and success. The design marks them in the same deep violet as small text.
-    static let harborLive = Color(light: 0x4636D6, dark: 0xB3A9FF)
-    /// Body text: deep indigo by day, lilac white by night.
-    static let harborInk = Color(light: 0x1B1638, dark: 0xF1EFFF)
-    /// Secondary text, section labels and idle icons.
-    static let harborSub = Color(light: 0x54506F, dark: 0xB9B4D9)
+    /// Refined indigo-iris accent for selection highlights, brand focus and primary actions.
+    static let harbor = Color(light: 0x4F46E5, dark: 0x8EA3FF)
+    /// High-contrast indigo for small accent text on optical glass.
+    static let harborText = Color(light: 0x3D35C9, dark: 0xB4C2FF)
+    /// Calibrated emerald optical jewel for running services, connected state and success.
+    static let harborLive = Color(light: 0x059669, dark: 0x34D399)
+    /// Primary body text: deep graphite by day, crisp alabaster by night.
+    static let harborInk = Color(light: 0x121624, dark: 0xF4F6FC)
+    /// Secondary text, metadata and idle icons.
+    static let harborSub = Color(light: 0x505A74, dark: 0x949CB4)
+    /// Agent-owned sandbox prism accent.
+    static let harborAgent = Color(light: 0x4F46E5, dark: 0x9CB0FF)
+    /// Warm amber accent for active human takeover locks and warnings.
+    static let harborTakeover = Color(light: 0xB45309, dark: 0xF5B963)
+    /// Optical cyan routing spine for network buses.
+    static let harborBus = Color(light: 0x0284C7, dark: 0x67D4E8)
+    /// Cool silver platter accent for persistent volumes.
+    static let harborDisk = Color(light: 0x475569, dark: 0xCBD5F0)
+    /// Crisp rose for destructive actions and blast-radius highlights.
+    static let harborDanger = Color(light: 0xE11D48, dark: 0xFB7185)
 
     init(hex: UInt32) {
         self.init(.sRGB, red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
@@ -200,6 +210,7 @@ private struct PaneShadow: NSViewRepresentable {
     var opacity: Float
     func makeNSView(context: Context) -> ShadowView { ShadowView() }
     func updateNSView(_ view: ShadowView, context: Context) {
+        guard view.radius != radius || view.blur != blur || view.offset != offset || view.opacity != opacity else { return }
         view.radius = radius; view.blur = blur; view.offset = offset; view.opacity = opacity
         view.needsLayout = true
     }
@@ -260,6 +271,7 @@ private struct PaneGlass<Surface: View>: View {
 struct GlassPanel: ViewModifier {
     var radius: CGFloat
     @AppStorage(Preference.glassStyle) private var style = GlassStyle.clear.rawValue
+    @Environment(Backdrop.self) private var backdrop: Backdrop?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.insidePane) private var nested
@@ -278,6 +290,8 @@ struct GlassPanel: ViewModifier {
                     .environment(\.insidePane, true)
                     .background(Color(nsColor: .windowBackgroundColor), in: shape)
                     .overlay { shape.strokeBorder(Color.primary.opacity(0.12)).allowsHitTesting(false) }
+            } else if backdrop?.style == .spatial || backdrop?.mirror == nil {
+                content.opticalSlab(radius: radius, elevation: .resting)
             } else if style == GlassStyle.crystal.rawValue {
                 content
                     .environment(\.insidePane, true)
@@ -309,5 +323,350 @@ extension View {
             frame(maxWidth: .infinity).frame(maxHeight: height).glassPanel().layoutPriority(1)
             Spacer(minLength: 0)
         }
+    }
+    /// Sculptural 3D extruded optical glass slab with physical thickness lip and subtle chromatic edge dispersion.
+    func opticalSlab(radius: CGFloat = 12, elevation: OpticalElevation = .resting, accent: Color? = nil) -> some View {
+        modifier(OpticalSlabModifier(radius: radius, elevation: elevation, accent: accent))
+    }
+    /// Brushed metallic-glass hardware enclosure for heavy environments (Linux Machines & Kubernetes).
+    func opticalChassis(radius: CGFloat = 14) -> some View {
+        modifier(OpticalChassisModifier(radius: radius))
+    }
+}
+
+/// Z-axis depth state for spatial optical components. Never scales text so typography stays razor-sharp.
+enum OpticalElevation: Equatable {
+    case recessed, resting, lifted
+    var yOffset: CGFloat {
+        switch self { case .recessed: 2; case .resting: 0; case .lifted: -4 }
+    }
+    var lipThickness: CGFloat {
+        switch self { case .recessed: 1; case .resting: 2.5; case .lifted: 4 }
+    }
+    var opacity: Double {
+        switch self { case .recessed: 0.56; case .resting: 1; case .lifted: 1 }
+    }
+}
+
+/// Sculptural 3D optical glass slab: pure GPU-composited translucent surface, diagonal catchlight,
+/// subtle cyan/violet prism side bevels, physical lower glass thickness edge and zero per-frame layout thrashing.
+private struct OpticalSlabModifier: ViewModifier {
+    var radius: CGFloat
+    var elevation: OpticalElevation
+    var accent: Color?
+    @AppStorage(Preference.glassStyle) private var glassStyle = GlassStyle.clear.rawValue
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let dark = scheme == .dark
+        let crystal = glassStyle == GlassStyle.crystal.rawValue
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let lifted = elevation == .lifted
+        content
+            .environment(\.insidePane, true)
+            .background {
+                if reduceTransparency {
+                    shape.fill(Color(nsColor: .windowBackgroundColor))
+                } else {
+                    ZStack {
+                        // Fast native GPU material tint + subtle specular gradient (no 4K NSImage or GeometryReader).
+                        shape.fill(crystal ? .regularMaterial : (dark ? .ultraThinMaterial : .regularMaterial))
+                        shape.fill(
+                            LinearGradient(
+                                colors: dark
+                                    ? [Color(hex: lifted ? 0x262E44 : 0x181D2B).opacity(lifted ? (crystal ? 0.86 : 0.80) : (crystal ? 0.80 : 0.72)),
+                                       Color(hex: lifted ? 0x171C2B : 0x10141F).opacity(lifted ? (crystal ? 0.90 : 0.86) : (crystal ? 0.84 : 0.78))]
+                                    : [Color.white.opacity(lifted ? (crystal ? 0.88 : 0.82) : (crystal ? 0.76 : 0.66)),
+                                       Color(hex: 0xEEF2FA).opacity(lifted ? (crystal ? 0.78 : 0.70) : (crystal ? 0.66 : 0.56))],
+                                startPoint: .topLeading, endPoint: .bottomTrailing
+                            )
+                        )
+                        // Diagonal specular catchlight sheen.
+                        shape.fill(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .white.opacity(dark ? (lifted ? 0.18 : 0.11) : 0.65), location: 0),
+                                    .init(color: .white.opacity(dark ? 0.02 : 0.14), location: 0.34),
+                                    .init(color: .clear, location: 0.58),
+                                    .init(color: .white.opacity(dark ? 0.06 : 0.36), location: 1)
+                                ],
+                                startPoint: .topLeading, endPoint: .bottomTrailing
+                            )
+                        )
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .clipShape(shape)
+            .overlay {
+                if reduceTransparency {
+                    shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+                        .allowsHitTesting(false)
+                } else {
+                    ZStack {
+                        // Subtle chromatic prism rim (cyan left, violet right) + crisp top bevel.
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color(hex: 0x8CE4FF).opacity(dark ? (lifted ? 0.34 : 0.18) : 0.38),
+                                    (accent ?? .white).opacity(dark ? (lifted ? 0.55 : 0.24) : 0.88),
+                                    Color(hex: 0xD8B4FF).opacity(dark ? (lifted ? 0.30 : 0.16) : 0.32)
+                                ],
+                                startPoint: .leading, endPoint: .trailing
+                            ),
+                            lineWidth: lifted ? 1.15 : 1
+                        )
+                        // Top specular highlight edge.
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(dark ? (lifted ? 0.52 : 0.28) : 0.96), .clear],
+                                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.18)
+                            ),
+                            lineWidth: 1
+                        )
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            // Physical 3D extruded lower glass thickness lip (pure vector shape, zero blur cost).
+            .background {
+                if !reduceTransparency {
+                    shape
+                        .fill(
+                            LinearGradient(
+                                colors: dark
+                                    ? [Color(hex: 0x9AD8FF).opacity(lifted ? 0.32 : 0.18),
+                                       Color(hex: 0x6F84B5).opacity(lifted ? 0.28 : 0.16),
+                                       Color(hex: 0xCCB0FF).opacity(lifted ? 0.30 : 0.16)]
+                                    : [Color.white.opacity(0.85),
+                                       Color(hex: 0x8CA2D0).opacity(lifted ? 0.50 : 0.34),
+                                       Color.white.opacity(0.82)],
+                                startPoint: .leading, endPoint: .trailing
+                            )
+                        )
+                        .offset(y: elevation.lipThickness)
+                        .allowsHitTesting(false)
+                }
+            }
+            // Grounded contact shadow without animated blur thrashing.
+            .background {
+                if !reduceTransparency {
+                    shape
+                        .fill(Color.black.opacity(dark ? (lifted ? 0.42 : 0.26) : (lifted ? 0.12 : 0.07)))
+                        .offset(y: lifted ? 7 : 4)
+                        .allowsHitTesting(false)
+                }
+            }
+            .opacity(elevation.opacity)
+            .offset(y: elevation.yOffset)
+    }
+}
+
+/// Brushed metallic-glass hardware chassis used for heavy environments (Linux Machines and Kubernetes clusters).
+private struct OpticalChassisModifier: ViewModifier {
+    var radius: CGFloat
+    @Environment(\.colorScheme) private var scheme
+    func body(content: Content) -> some View {
+        let dark = scheme == .dark
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .environment(\.insidePane, true)
+            .background(
+                LinearGradient(
+                    colors: dark ? [Color(hex: 0x242834).opacity(0.88), Color(hex: 0x10131B).opacity(0.94)]
+                                 : [Color(hex: 0xE2E8F4).opacity(0.92), Color(hex: 0xCED7E8).opacity(0.90)],
+                    startPoint: .top, endPoint: .bottom
+                ),
+                in: shape
+            )
+            .clipShape(shape)
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(dark ? 0.28 : 0.95), Color.white.opacity(dark ? 0.08 : 0.2)],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                )
+                .allowsHitTesting(false)
+            }
+            .background {
+                shape.fill(Color.black.opacity(dark ? 0.32 : 0.09)).offset(y: 4).allowsHitTesting(false)
+            }
+    }
+}
+
+/// Restrained monochrome keycap badge rendered on nodes and actions when Key Hints mode is active.
+struct KeyHintBadge: View {
+    let key: String
+    var inline: Bool = false
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let dark = scheme == .dark
+        Text(key)
+            .font(.system(size: inline ? 8.5 : 9, weight: .bold, design: .monospaced))
+            .foregroundStyle(inline ? Color.harborInk : (dark ? Color(hex: 0x10131E) : Color(hex: 0xF6F8FF)))
+            .padding(.horizontal, inline ? 4 : 4.5)
+            .frame(minWidth: inline ? 14 : 16, minHeight: inline ? 14 : 16)
+            .background(
+                inline
+                    ? (dark ? Color.white.opacity(0.14) : Color(hex: 0x141E3C).opacity(0.08))
+                    : (dark ? Color(hex: 0xF5F7FF).opacity(0.94) : Color(hex: 0x141826)),
+                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(Color.white.opacity(inline ? 0.22 : 0.6), lineWidth: 0.75)
+            }
+            .shadow(color: inline ? .clear : .black.opacity(0.35), radius: 3, y: 2)
+    }
+}
+
+/// Tactile raised optical button style: unmistakable bevel, hover illumination and press depression
+/// so interactive controls read immediately as buttons without needing to guess.
+struct OpticalButtonStyle: ButtonStyle {
+    enum Tone { case neutral, primary, accent(Color), destructive }
+    var tone: Tone = .neutral
+    var compact: Bool = false
+    var capsule: Bool = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        OpticalButtonBody(configuration: configuration, tone: tone, compact: compact, capsule: capsule, dark: scheme == .dark, enabled: enabled)
+    }
+
+    private struct OpticalButtonBody: View {
+        let configuration: Configuration
+        let tone: Tone
+        let compact: Bool
+        let capsule: Bool
+        let dark: Bool
+        let enabled: Bool
+        @ViewState<Bool> private var hovering = false
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: capsule ? 999 : (compact ? 7.5 : 8.5), style: .continuous)
+            let pressed = configuration.isPressed
+            configuration.label
+                .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
+                .foregroundStyle(foreground)
+                .padding(.horizontal, compact ? 9 : 12)
+                .padding(.vertical, compact ? 5.5 : 6.5)
+                .background(fill(hovering: hovering, pressed: pressed), in: shape)
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [topRim(hovering: hovering), bottomRim],
+                            startPoint: .top, endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    )
+                }
+                .background {
+                    shape.fill(Color.black.opacity(dark ? 0.34 : 0.10))
+                        .offset(y: pressed ? 0.5 : 1.5)
+                        .allowsHitTesting(false)
+                }
+                .offset(y: pressed ? 0.8 : 0)
+                .scaleEffect(pressed ? 0.98 : 1)
+                .opacity(enabled ? 1 : 0.42)
+                .contentShape(shape)
+                .onHover { hovering = $0 }
+                .animation(.easeOut(duration: 0.10), value: hovering)
+                .animation(.easeOut(duration: 0.07), value: pressed)
+        }
+
+        private var foreground: Color {
+            switch tone {
+            case .primary: return dark ? Color(hex: 0x0B0E18) : .white
+            case .accent(let color): return color
+            case .destructive: return .harborDanger
+            case .neutral: return .harborInk
+            }
+        }
+
+        private func fill(hovering: Bool, pressed: Bool) -> AnyShapeStyle {
+            switch tone {
+            case .primary:
+                if dark {
+                    let top = Color.white.opacity(pressed ? 0.82 : (hovering ? 0.98 : 0.90))
+                    let bot = Color(hex: 0xDCE5FF).opacity(pressed ? 0.74 : (hovering ? 0.90 : 0.82))
+                    return AnyShapeStyle(LinearGradient(colors: [top, bot], startPoint: .top, endPoint: .bottom))
+                } else {
+                    let top = Color(hex: 0x242B42).opacity(hovering ? 0.95 : 1)
+                    let bot = Color(hex: 0x131726)
+                    return AnyShapeStyle(LinearGradient(colors: [top, bot], startPoint: .top, endPoint: .bottom))
+                }
+            case .accent(let color):
+                let boost = pressed ? 0.28 : (hovering ? 0.24 : 0.16)
+                return AnyShapeStyle(LinearGradient(
+                    colors: [color.opacity(boost + 0.06), color.opacity(boost)],
+                    startPoint: .top, endPoint: .bottom
+                ))
+            case .destructive:
+                let boost = pressed ? 0.26 : (hovering ? 0.22 : 0.14)
+                return AnyShapeStyle(Color.harborDanger.opacity(boost))
+            case .neutral:
+                if dark {
+                    let top = Color.white.opacity(pressed ? 0.10 : (hovering ? 0.20 : 0.13))
+                    let bot = Color.white.opacity(pressed ? 0.06 : (hovering ? 0.11 : 0.07))
+                    return AnyShapeStyle(LinearGradient(colors: [top, bot], startPoint: .top, endPoint: .bottom))
+                } else {
+                    let top = Color.white.opacity(pressed ? 0.72 : (hovering ? 0.96 : 0.84))
+                    let bot = Color(hex: 0xE8EEF8).opacity(pressed ? 0.65 : (hovering ? 0.88 : 0.72))
+                    return AnyShapeStyle(LinearGradient(colors: [top, bot], startPoint: .top, endPoint: .bottom))
+                }
+            }
+        }
+
+        private func topRim(hovering: Bool) -> Color {
+            switch tone {
+            case .accent(let color): return color.opacity(hovering ? 0.72 : 0.45)
+            case .destructive: return Color.harborDanger.opacity(hovering ? 0.72 : 0.45)
+            case .primary: return Color.white.opacity(dark ? 0.95 : 0.35)
+            case .neutral: return Color.white.opacity(dark ? (hovering ? 0.42 : 0.26) : 0.98)
+            }
+        }
+
+        private var bottomRim: Color {
+            switch tone {
+            case .accent(let color): return color.opacity(0.22)
+            case .destructive: return Color.harborDanger.opacity(0.22)
+            case .primary: return Color.black.opacity(0.22)
+            case .neutral: return dark ? Color.white.opacity(0.08) : Color(hex: 0x1E2A4E).opacity(0.14)
+            }
+        }
+    }
+}
+
+/// Interactive hover pill for HUD / rail links so clickable areas give immediate visual feedback.
+struct OpticalHoverPill: ViewModifier {
+    var cornerRadius: CGFloat = 8
+    var active: Bool = false
+    @Environment(\.colorScheme) private var scheme
+    @ViewState<Bool> private var hovering = false
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let show = hovering && !active
+        content
+            .background(
+                show ? Color.white.opacity(scheme == .dark ? 0.12 : 0.72) : Color.clear,
+                in: shape
+            )
+            .overlay {
+                if show {
+                    shape.strokeBorder(Color.white.opacity(scheme == .dark ? 0.22 : 0.88), lineWidth: 0.8)
+                }
+            }
+            .contentShape(shape)
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+}
+
+extension View {
+    func opticalHoverPill(cornerRadius: CGFloat = 8, active: Bool = false) -> some View {
+        modifier(OpticalHoverPill(cornerRadius: cornerRadius, active: active))
     }
 }

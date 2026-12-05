@@ -36,8 +36,6 @@ struct ContainersView: View {
     @ViewState<[ContainerRow]> private var pendingDelete: [ContainerRow] = []
     /// When the selection last changed, to tell a double-click on a new row from one on the row already shown.
     @ViewState<Date> private var selectionChanged = Date.distantPast
-    /// Whether the local CLI has `commit` (1.6.0).
-    @ViewState<Bool> private var canCommit = false
 
     private var rows: [ContainerRow] {
         sort.ordered(store.containers.filter { c in
@@ -66,7 +64,6 @@ struct ContainersView: View {
         // Containers that are gone (deleted here or elsewhere) leave the selection.
         .onChange(of: store.containers.map(\.id)) { _, ids in selection.formIntersection(ids) }
         .onChange(of: selection) { _, _ in selectionChanged = Date() }
-        .task(id: "\(store.config.container) \(store.installedVersion ?? "")") { canCommit = await store.help(for: ["commit"]) != nil }
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } }),
                             titleVisibility: .visible) {
             Button(pendingDelete.contains(where: \.running) ? "Stop and Delete" : "Delete", role: .destructive) { pendingDelete.forEach { store.delete($0) } }
@@ -177,7 +174,7 @@ struct ContainersView: View {
         ForEach(c.portMappings.compactMap(\.url), id: \.self) { url in Link("Open \(url.host() ?? ""):\(url.port ?? 0)", destination: url) }
         Button("Copy ID") { store.copy(c.id) }
         Divider()
-        if canCommit { Button("Commit to Image…") { store.present(.commit(c)) }.disabled(busy) }
+        Button("Commit to Image…") { store.present(.commit(c)) }.disabled(busy)
         Button("Export Filesystem…") { store.export(c) }.disabled(busy)
         Divider()
         Button("Delete…", role: .destructive) { pendingDelete = [c] }.disabled(busy)
@@ -406,12 +403,11 @@ private struct ContainerOverview: View {
     }
 }
 
-/// Recent logs, optionally followed live. Following is offered only when the local CLI's help lists `--follow`.
+/// Recent logs, optionally followed live.
 private struct ContainerLogs: View {
     @Environment(Store.self) private var store
     let container: ContainerRow
     @ViewState<Bool> private var follow = false
-    @ViewState<Bool> private var canFollow = false
     @ViewState<String> private var text = ""
     @ViewState<UUID> private var source = UUID()
     @ViewState<Int> private var reloads = 0
@@ -419,8 +415,8 @@ private struct ContainerLogs: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small).disabled(!canFollow)
-                    .help(canFollow ? "Keep streaming new lines" : "This CLI version cannot follow logs")
+                Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small)
+                    .help("Keep streaming new lines")
                 Spacer()
                 Button { reloads += 1 } label: { Label("Reload", systemImage: "arrow.clockwise") }.help("Reload")
                 Button { store.copy(text) } label: { Label("Copy", systemImage: "doc.on.doc") }.help("Copy logs")
@@ -428,7 +424,6 @@ private struct ContainerLogs: View {
             .labelStyle(.iconOnly).buttonStyle(.borderless)
             OutputPanel(text: text, source: source, placeholder: "No log output.")
         }
-        .task(id: container.id) { canFollow = await store.supports(["logs"], flag: "--follow") }
         .task(id: Request(id: container.id, follow: follow, reloads: reloads)) { await load() }
     }
     /// Followed logs keep at most about this many characters; older lines are dropped as new ones arrive.

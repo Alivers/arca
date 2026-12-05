@@ -39,7 +39,7 @@ struct MenuBarContent: View {
         }
         Divider()
         Button("Open Harbor") { show() }
-        SettingsLink { Text("Settings…") }
+        Button("Settings…") { show(); store.present(.settings) }
         Divider()
         Button("Quit Harbor") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
     }

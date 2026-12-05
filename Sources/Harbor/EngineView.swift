@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import HarborCore
 
 /// Shown on the Containers and Images pages until the engine runs.
@@ -29,11 +30,10 @@ enum SetupStepState { case pending, current, working, done }
 /// Install, start, run: each step shows what is done, what is happening, and the one thing to do next.
 struct SetupGuide: View {
     @Environment(Store.self) private var store
-    @Environment(\.openSettings) private var openSettings
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             if !HostInfo.isAppleSilicon {
-                Label("Apple Container runs only on Macs with Apple silicon.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Label("Apple Container runs only on Macs with Apple silicon.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.harborTakeover)
             }
             SetupStep(number: 1, title: "Install Apple Container", state: installState) {
                 switch installState {
@@ -54,7 +54,7 @@ struct SetupGuide: View {
                     if case .stopped(let reason) = store.engine {
                         Text(reason).font(.caption).foregroundStyle(.tertiary).lineLimit(3).textSelection(.enabled)
                     }
-                    Button("Start Engine") { store.startEngine() }.buttonStyle(.borderedProminent)
+                    Button("Start Engine") { store.startEngine() }.buttonStyle(OpticalButtonStyle(tone: .primary))
                 case .pending:
                     Text("Starts by itself once the installation finishes.").font(.callout).foregroundStyle(.secondary)
                 }
@@ -64,8 +64,8 @@ struct SetupGuide: View {
                     Text("Available once the engine runs.").font(.callout).foregroundStyle(.secondary)
                 } else {
                     HStack {
-                        Button("Run Container") { store.present(.run(RunOptions())) }.buttonStyle(.borderedProminent)
-                        Button("Pull Image") { store.present(.pull) }
+                        Button("Run Container") { store.present(.run(RunOptions())) }.buttonStyle(OpticalButtonStyle(tone: .primary))
+                        Button("Pull Image") { store.present(.pull) }.buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
                     }
                 }
             }
@@ -93,15 +93,15 @@ struct SetupGuide: View {
         failure(of: store.installJob, prefix: "The last attempt failed")
         HStack(spacing: 10) {
             if store.homebrew != nil {
-                Button("Install with Homebrew") { store.installWithHomebrew() }.buttonStyle(.borderedProminent)
-                Button("Download Official Installer") { store.installWithOfficialInstaller() }
+                Button("Install with Homebrew") { store.installWithHomebrew() }.buttonStyle(OpticalButtonStyle(tone: .primary))
+                Button("Download Official Installer") { store.installWithOfficialInstaller() }.buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
             } else {
-                Button("Download Official Installer") { store.installWithOfficialInstaller() }.buttonStyle(.borderedProminent)
+                Button("Download Official Installer") { store.installWithOfficialInstaller() }.buttonStyle(OpticalButtonStyle(tone: .primary))
             }
             Menu("Other Options") {
                 if store.homebrew != nil { Button("Install with Homebrew in Terminal") { store.installWithHomebrewInTerminal() } }
                 Link("Open the Releases Page", destination: InstallerPackage.releasesPage)
-                Button("Use an Existing CLI…") { openSettings() }
+                Button("Use an Existing CLI…") { store.present(.settings) }
             }
             .fixedSize()
         }
@@ -115,18 +115,17 @@ struct SetupGuide: View {
         if let job {
             Text(Self.lastLine(of: job.output) ?? "Working…").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
             HStack {
-                Button("Show Output") { store.present(.output(job)) }
-                Button("Cancel") { job.cancel() }
+                Button("Show Output") { store.present(.output(job)) }.buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                Button("Cancel") { job.cancel() }.buttonStyle(OpticalButtonStyle(tone: .destructive, compact: true))
             }
-            .controlSize(.small)
         }
     }
     @ViewBuilder private func failure(of job: Job?, prefix: String) -> some View {
         if let job, job.status == .failed {
             HStack(alignment: .firstTextBaseline) {
                 Label(prefix + ": " + (Self.lastLine(of: job.output) ?? "see the output"), systemImage: "xmark.octagon.fill")
-                    .foregroundStyle(.red).lineLimit(2)
-                Button("Show Output") { store.present(.output(job)) }.controlSize(.small)
+                    .foregroundStyle(Color.harborDanger).lineLimit(2)
+                Button("Show Output") { store.present(.output(job)) }.buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
             }
             .font(.callout)
         }
@@ -169,15 +168,13 @@ private struct SetupStep<Content: View>: View {
 
 struct EngineView: View {
     @Environment(Store.self) private var store
-    @ViewState<Bool> private var confirmStop = false
-    @ViewState<InstallerPackage?> private var pendingUpdate: InstallerPackage?
     var body: some View {
         let busy = store.isBusy("engine")
         PageScaffold(title: "Engine", subtitle: "Apple Container" + (store.installedVersion.map { " " + $0 } ?? "")) {
             GlassControls {
                 HeaderMenu(systemName: "ellipsis", help: "All system commands") { NativeActionItems(group: "System") }
-                SettingsLink { HeaderIcon(systemName: "slider.horizontal.3") }
-                    .buttonStyle(.plain).help("Tool paths and appearance").accessibilityLabel("Settings")
+                Button { store.present(.settings) } label: { HeaderIcon(systemName: "slider.horizontal.3") }
+                    .buttonStyle(.plain).help("Appearance and CLI path (⌘,)").accessibilityLabel("Settings")
             }
         } content: {
             VStack(alignment: .leading, spacing: 16) {
@@ -189,13 +186,30 @@ struct EngineView: View {
                     }
                     Spacer()
                     if store.engine.isRunning {
-                        Button("Stop Engine") { confirmStop = true }.buttonStyle(MiniButtonStyle()).disabled(busy)
+                        Button("Stop Engine") {
+                            store.confirm(
+                                title: "Stop Apple Container?",
+                                message: "All running containers stop with it.",
+                                confirmTitle: "Stop Engine",
+                                destructive: true
+                            ) { store.stopEngine() }
+                        }
+                        .buttonStyle(MiniButtonStyle()).disabled(busy)
                     } else if case .stopped = store.engine {
-                        Button(busy ? "Starting…" : "Start Engine") { store.startEngine() }.buttonStyle(.borderedProminent).disabled(busy)
+                        Button(busy ? "Starting…" : "Start Engine") { store.startEngine() }.buttonStyle(OpticalButtonStyle(tone: .primary)).disabled(busy)
                     }
                 }
                 .card()
-                if let update = store.availableUpdate { UpdateCard(update: update, busy: busy) { pendingUpdate = update } }
+                if let update = store.availableUpdate {
+                    UpdateCard(update: update, busy: busy) {
+                        store.confirm(
+                            title: "Update Apple Container to \(update.version)?",
+                            message: store.engine.isRunning ? "The engine stops for the update, and every running container with it; it starts again afterwards. Containers do not restart on their own." : "The engine stays stopped afterwards.",
+                            confirmTitle: "Update",
+                            destructive: true
+                        ) { store.updateEngine(to: update) }
+                    }
+                }
                 // The guide is for getting started; once the engine runs and has run something, it steps aside.
                 if !setUp {
                     VStack(alignment: .leading, spacing: 16) {
@@ -216,15 +230,6 @@ struct EngineView: View {
             }
             .animation(.smooth, value: store.engine)
             .paneScroll()
-        }
-        .confirmationDialog("Stop Apple Container?", isPresented: $confirmStop, titleVisibility: .visible) {
-            Button("Stop Engine", role: .destructive) { store.stopEngine() }
-        } message: { Text("All running containers stop with it.") }
-        .confirmationDialog("Update Apple Container to \(pendingUpdate?.version ?? "")?", isPresented: Binding(get: { pendingUpdate != nil }, set: { if !$0 { pendingUpdate = nil } }),
-                            titleVisibility: .visible, presenting: pendingUpdate) { update in
-            Button("Update", role: .destructive) { store.updateEngine(to: update) }
-        } message: { _ in
-            Text(store.engine.isRunning ? "The engine stops for the update, and every running container with it; it starts again afterwards. Containers do not restart on their own." : "The engine stays stopped afterwards.")
         }
     }
     /// Installed, running, and something has run: nothing left to set up.
@@ -253,7 +258,7 @@ private struct UpdateCard: View {
                 Link("Release notes", destination: ReleaseVersion.notes(update.version)).font(.system(size: 11, weight: .medium))
             }
             Spacer(minLength: 0)
-            if plan.inPlace { Button(busy ? "Updating…" : "Update", action: start).buttonStyle(.borderedProminent).disabled(busy) }
+            if plan.inPlace { Button(busy ? "Updating…" : "Update", action: start).buttonStyle(OpticalButtonStyle(tone: .primary)).disabled(busy) }
         }
         .card()
     }
@@ -272,74 +277,186 @@ private struct UpdateCard: View {
     }
 }
 
-/// Edits a draft so half-typed paths never reach the running app; Apply or closing the window commits it.
+/// Edits a draft so half-typed paths never reach the running app; Apply or closing the modal commits it.
 struct SettingsView: View {
     @Environment(Store.self) private var store
     @Environment(Backdrop.self) private var backdrop
+    @Environment(\.colorScheme) private var scheme
     @ViewState<RuntimeConfig?> private var draft: RuntimeConfig?
     @AppStorage(Preference.menuBarExtra) private var showMenuBarExtra = true
     @AppStorage(Preference.notifications) private var notify = true
     @AppStorage(Preference.updateCheck) private var checkUpdates = true
     @AppStorage(Preference.glassStyle) private var glassStyle = GlassStyle.clear.rawValue
+
     var body: some View {
+        let dark = scheme == .dark
         let edited = Binding(get: { draft ?? store.config }, set: { draft = $0 })
-        Form {
-            Section {
-                Picker("Background", selection: Binding(get: { backdrop.style }, set: { backdrop.select($0) })) {
-                    ForEach(BackdropStyle.allCases) { Text($0.rawValue).tag($0) }
-                }
-                if backdrop.style == .custom {
-                    LabeledContent("Picture") {
-                        HStack {
-                            Text(backdrop.picturePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "None")
-                                .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                            Button("Choose…") { backdrop.choosePicture() }
+        let containerMissing = !FileManager.default.isExecutableFile(atPath: edited.wrappedValue.container)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // 1. Appearance
+                    settingsSection("Appearance", footer: "Spatial Optics draws architectural light shafts and a perspective floor plane for the floating 3D glass slabs to refract. Key Hints reveal deterministic shortcut badges on nodes and workbench actions.") {
+                        settingRow("Background") {
+                            HStack(spacing: 8) {
+                                Picker("Background", selection: Binding(get: { backdrop.style }, set: { backdrop.select($0) })) {
+                                    ForEach(BackdropStyle.allCases) { Text($0.rawValue).tag($0) }
+                                }
+                                .pickerStyle(.menu)
+                                .labelsHidden()
+                                .fixedSize()
+                                if backdrop.style == .custom {
+                                    Text(backdrop.picturePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "None")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(Color.harborSub)
+                                        .lineLimit(1).truncationMode(.middle)
+                                    Button("Choose…") { backdrop.choosePicture() }
+                                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                                }
+                            }
+                        }
+                        Divider().opacity(0.18)
+                        settingRow("Panels") {
+                            HStack(spacing: 3) {
+                                ForEach(GlassStyle.allCases) { styleOption in
+                                    let on = glassStyle == styleOption.rawValue
+                                    Button { glassStyle = styleOption.rawValue } label: {
+                                        Text(styleOption.rawValue)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(on ? Color.harborInk : Color.harborSub)
+                                            .padding(.horizontal, 12).padding(.vertical, 4.5)
+                                            .background(on ? Color.white.opacity(dark ? 0.16 : 0.88) : .clear, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                                            .overlay {
+                                                if on {
+                                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                                        .strokeBorder(Color.white.opacity(dark ? 0.24 : 0.96), lineWidth: 0.8)
+                                                }
+                                            }
+                                            .opticalHoverPill(cornerRadius: 6.5, active: on)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(3)
+                            .background(Color.black.opacity(dark ? 0.26 : 0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        }
+                        Divider().opacity(0.18)
+                        settingRow("Show keyboard and agent Key Hints (⌘/)") {
+                            Toggle("Show keyboard and agent Key Hints", isOn: Binding(get: { store.showKeyHints }, set: { store.showKeyHints = $0 }))
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                        }
+                    }
+
+                    // 2. General
+                    settingsSection("General", footer: "The menu bar shows the engine and running containers even when the window is closed. Notifications cover jobs that fail or take longer than a few seconds. The release check asks GitHub once a day; nothing is installed until you choose Update on the Engine page.") {
+                        settingRow("Show Harbor in the menu bar") {
+                            Toggle("Show Harbor in the menu bar", isOn: $showMenuBarExtra).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        }
+                        Divider().opacity(0.18)
+                        settingRow("Notify when a job finishes in the background") {
+                            Toggle("Notify when a job finishes in the background", isOn: $notify).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        }
+                        Divider().opacity(0.18)
+                        settingRow("Check for new Apple Container releases") {
+                            Toggle("Check for new Apple Container releases", isOn: $checkUpdates)
+                                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                                .onChange(of: checkUpdates) { _, enabled in store.updateCheckChanged(enabled) }
+                        }
+                    }
+
+                    // 3. Apple Container (with direct installation controls if missing)
+                    settingsSection("Apple Container", footer: "Every native action runs this executable directly, never through a shell.") {
+                        PathField(
+                            title: "container CLI",
+                            path: edited.container,
+                            helpHint: "Install Apple Container directly below, or pick an existing binary."
+                        )
+                        if containerMissing {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if store.isBusy(Store.installSubject) {
+                                    HStack(spacing: 8) {
+                                        ProgressView().controlSize(.small)
+                                        Text("Installing Apple Container…").font(.system(size: 11.5, weight: .medium))
+                                        Spacer()
+                                        if let job = store.installJob {
+                                            Button("Show Output") { store.present(.output(job)) }
+                                                .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                                        }
+                                    }
+                                } else if !HostInfo.isAppleSilicon {
+                                    Label("Apple Container requires Apple silicon.", systemImage: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Color.harborTakeover)
+                                } else {
+                                    Text("No container CLI found at this path. Install Apple Container now or choose an existing binary:")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Color.harborSub)
+                                    HStack(spacing: 8) {
+                                        if store.homebrew != nil {
+                                            Button("Install with Homebrew") { store.installWithHomebrew() }
+                                                .buttonStyle(OpticalButtonStyle(tone: .primary, compact: true))
+                                            Button("Download Official Installer") { store.installWithOfficialInstaller() }
+                                                .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                                        } else {
+                                            Button("Download Official Installer") { store.installWithOfficialInstaller() }
+                                                .buttonStyle(OpticalButtonStyle(tone: .primary, compact: true))
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.leading, 106)
                         }
                     }
                 }
-                Picker("Panels", selection: $glassStyle) {
-                    ForEach(GlassStyle.allCases) { Text($0.rawValue).tag($0.rawValue) }
-                }
-                .pickerStyle(.segmented)
-            } header: { Text("Appearance") } footer: {
-                Text("Glass needs color and shape behind it, so Harbor draws its own background: soft aurora blocks, the harbor from the design, your desktop picture lined up with the screen, or a picture you choose. Clear panes barely blur it under bright edges and a slanted sheen; crystal panes frost it more, under a whiter tint. Floating controls are always clear Liquid Glass, and with Reduce Transparency on, the panes are solid.")
+                .padding(18)
             }
-            Section {
-                Toggle("Show Harbor in the menu bar", isOn: $showMenuBarExtra)
-                Toggle("Notify when a job finishes in the background", isOn: $notify)
-                Toggle("Check for new Apple Container releases", isOn: $checkUpdates)
-                    .onChange(of: checkUpdates) { _, enabled in store.updateCheckChanged(enabled) }
-            } header: { Text("General") } footer: {
-                Text("The menu bar shows the engine and running containers even when the window is closed. Notifications cover jobs that fail or take longer than a few seconds. The release check asks GitHub once a day; nothing is installed until you choose Update on the Engine page.")
+            .scrollIndicators(.automatic)
+
+            Divider().opacity(0.24)
+
+            // Bottom action footer
+            HStack(spacing: 10) {
+                Button("Detect Automatically") { draft = RuntimeConfig() }
+                    .buttonStyle(OpticalButtonStyle(tone: .neutral))
+                Spacer()
+                Button("Apply", action: apply)
+                    .buttonStyle(OpticalButtonStyle(tone: .primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(draft == nil || draft == store.config)
             }
-            Group {
-                Section {
-                    PathField(title: "container CLI", path: edited.container)
-                } header: { Text("Apple Container") } footer: { Text("Every native action runs this executable directly, never through a shell.") }
-                Section {
-                    PathField(title: "Docker CLI", path: edited.docker)
-                    PathField(title: "Socktainer", path: edited.socktainer)
-                    TextField("Socket", text: edited.socket).font(.callout.monospaced())
-                } header: { Text("Docker and Compose (optional)") } footer: {
-                    Text("Docker commands always use this socket explicitly, and inherited Docker context variables are cleared.")
-                }
-                Section {
-                    HStack {
-                        Button("Detect Automatically") { draft = RuntimeConfig(socket: edited.wrappedValue.socket) }
-                        Spacer()
-                        Button("Apply", action: apply).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                            .disabled(draft == nil || draft == store.config)
-                    }
-                } footer: {
-                    if store.bridgeOwned { Text("Stop the compatibility service before changing paths.") }
-                }
-            }
-            .disabled(store.bridgeOwned)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background(Color.white.opacity(dark ? 0.04 : 0.38))
         }
-        .formStyle(.grouped)
-        .frame(width: 560, height: 700)
         .onDisappear(perform: apply)
     }
+
+    private func settingsSection<Content: View>(_ title: String, footer: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(Color.harborInk)
+                .padding(.horizontal, 2)
+            VStack(alignment: .leading, spacing: 10) {
+                content()
+            }
+            .card(padding: 13)
+            Text(footer)
+                .font(.system(size: 10.5))
+                .foregroundStyle(Color.harborSub)
+                .padding(.horizontal, 4)
+        }
+    }
+
+    private func settingRow<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
+        HStack(spacing: 12) {
+            Text(label).font(.system(size: 12, weight: .medium))
+            Spacer(minLength: 12)
+            control()
+        }
+    }
+
     private func apply() {
         if let draft { store.applySettings(draft) }
         draft = nil
@@ -347,16 +464,53 @@ struct SettingsView: View {
 }
 
 private struct PathField: View {
+    @Environment(\.colorScheme) private var scheme
     let title: String
     @Binding var path: String
+    let helpHint: String
+
     var body: some View {
+        let dark = scheme == .dark
         let found = FileManager.default.isExecutableFile(atPath: path)
-        LabeledContent {
-            HStack {
-                TextField(title, text: $path).labelsHidden().font(.callout.monospaced())
-                Image(systemName: found ? "checkmark.circle.fill" : "exclamationmark.circle").foregroundStyle(found ? Color.harborLive : .orange)
-                    .help(found ? "Found" : "No executable at this path")
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 98, alignment: .leading)
+            TextField(title, text: $path)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11, design: .monospaced))
+                .padding(.horizontal, 9).padding(.vertical, 6)
+                .background(Color.black.opacity(dark ? 0.30 : 0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.white.opacity(dark ? 0.12 : 0.72), lineWidth: 0.8)
+                }
+            Button("Choose…") { chooseExecutable() }
+                .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+            Label(
+                found ? "Found" : "Missing",
+                systemImage: found ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+            )
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(found ? Color.harborLive : Color.harborTakeover)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background((found ? Color.harborLive : Color.harborTakeover).opacity(found ? 0.14 : 0.16), in: .capsule)
+            .overlay {
+                Capsule().strokeBorder((found ? Color.harborLive : Color.harborTakeover).opacity(0.32), lineWidth: 0.8)
             }
-        } label: { Text(title) }
+            .fixedSize()
+            .help(found ? "Executable verified at \(path)" : "No executable at \(path). \(helpHint)")
+        }
+    }
+
+    private func chooseExecutable() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose \(title)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.showsHiddenFiles = true
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
+        if FileManager.default.fileExists(atPath: parent.path) { panel.directoryURL = parent }
+        if panel.runModal() == .OK, let url = panel.url { path = url.path }
     }
 }

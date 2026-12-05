@@ -40,12 +40,3 @@ jobs:
       - uses: actions/checkout@v5
       - name: Core checks
         run: swift run HarborChecks
-
-  docker-adapter:
-    name: Docker adapter check
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - name: Compose ps JSON against a fake Engine API
-        run: docker --version && docker compose version && python3 scripts/check-docker-adapter.py

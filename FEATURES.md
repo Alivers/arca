@@ -1,19 +1,19 @@
 # Native command coverage
 
-The catalog has 68 leaf commands. The 67 of Apple Container 1.5.0 were checked against the help of its official release; `container commit`, new in 1.6.0, and the 1.6.0 changes below were checked against the upstream 1.6.0 source, not against a running 1.6.0 CLI.
+The catalog has 67 leaf commands, matching Apple Container 1.7.1+.
 
-The table lists the actions the app provides an entry point for. Not every action has a dedicated form, and listing an action does not mean it has been run against a real runtime. Dedicated forms or views exist for running, starting, stopping, deleting, logs, stats, inspect, copying files, exporting and committing (containers); pulling, building, tagging, pushing, saving, loading, inspecting, pruning, deleting and loading into a Kubernetes cluster (images); creating networks, volumes and Kubernetes clusters; and updating Apple Container itself. Every action lets you edit the full native arguments, read the local help, choose a working directory and hand off to Terminal.
+The table lists the actions the app provides an entry point for. Not every action has a dedicated form, and listing an action does not mean it has been run against a real runtime. Dedicated forms or views exist for running, starting, stopping, deleting, logs, stats, inspect, copying files, exporting and committing (containers); pulling, building, tagging, pushing, saving, loading, inspecting, pruning and deleting (images); creating networks, volumes and Kubernetes clusters; and updating Apple Container itself. Every action lets you edit the full native arguments, read the local help, choose a working directory and hand off to Terminal.
 
-What 1.6.0 changed, and what Harbor does about it:
+Key Apple Container 1.7.1 behaviors supported directly by Harbor:
 
-- `build` and `builder` are CLI plugins now. Like the Kubernetes plugin, they print their own name in their help (`USAGE: builder start`) and only load while the engine runs, so their command panels verify help once the engine is up.
-- `container commit` makes an image from a container's filesystem: **Commit to Image…** in a container's menu, offered when the local CLI has it.
-- `--network name,alias=…` gives a container extra DNS names: **DNS Aliases** in the Run Container form, and the aliases in the container's overview.
-- `k8s create --workers` and `--cni NONE`, and `k8s load-image --node`: the **Create Cluster** form on the Kubernetes page and **Load into Kubernetes Cluster…** on an image, each option shown when the local help lists it.
-- `image list` lists the images it can read and then fails if it skipped any: Harbor shows the readable ones with a warning instead of keeping the old list.
-- `machine create --user/--uid/--gid/--home` go through the command panel; the Linux Machines page now says how much less isolated a machine is than a container.
-
-1.6.1 renamed the Kubernetes plugin from `container k8s` to `container cluster` (same subcommands and options; the default cluster is now `cluster-dev`). The catalog uses the new name, and Harbor reads which one the local CLI has once the engine runs, so the Kubernetes page and forms work with either.
+- `build`, `builder`, and `cluster` are CLI plugins that print their own name in their help (`USAGE: builder start`, `USAGE: cluster create`) and load while the engine runs.
+- `container stats --format json` reports `cpuUtilization` as a fraction of one core, used directly for live CPU charts.
+- `container commit` creates an image from a container's filesystem via **Commit to Image…** in a container's menu.
+- `--network name,alias=…` configures container DNS aliases in the Run Container form and displays them in the container overview.
+- `image list` prints readable images and exits nonzero when any image could not be read; Harbor keeps the readable rows and shows the warning.
+- `container cluster create` supports worker nodes with separate worker CPU/memory sizing (`--workers count=<n>,cpus=<n>,memory=<size>`), `--shared-image-store` (for running local images without a registry), and `--cni NONE` or a custom CNI manifest.
+- `container cluster list` shows one row per cluster (`NAME`, `NODES`, `K8S VERSION`, `STATE`) and `--nodes` shows one row per node; the Kubernetes page offers a **Clusters / Nodes** switcher.
+- Container lifecycle commands (`list`, `start`, `stop`, `kill`, `delete`, `prune`) exclude cluster nodes.
 
 | Category | Action | Native command |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ What 1.6.0 changed, and what Harbor does about it:
 | Containers | List | `container list` |
 | Containers | Exec | `container exec` |
 | Containers | Export Filesystem | `container export` |
-| Containers | Commit to Image (1.6.0) | `container commit` |
+| Containers | Commit to Image | `container commit` |
 | Containers | Reclaim Filesystem Space | `container clean` |
 | Containers | Logs | `container logs` |
 | Containers | Inspect | `container inspect` |
@@ -80,8 +80,7 @@ What 1.6.0 changed, and what Harbor does about it:
 | System | List DNS Domains | `container system dns list` |
 | System | Install Recommended Kernel | `container system kernel set` |
 | System | System Properties | `container system property list` |
-| Kubernetes | Create Cluster (Experimental) | `container cluster create` (`k8s create` before 1.6.1) |
-| Kubernetes | Delete Cluster | `container cluster delete` (`k8s delete` before 1.6.1) |
-| Kubernetes | List Clusters | `container cluster list` (`k8s list` before 1.6.1) |
-| Kubernetes | Load Image into Cluster | `container cluster load-image` (`k8s load-image` before 1.6.1) |
-| Kubernetes | Write kubeconfig | `container cluster write-config` (`k8s write-config` before 1.6.1) |
+| Kubernetes | Create Cluster (Experimental) | `container cluster create` |
+| Kubernetes | Delete Cluster | `container cluster delete` |
+| Kubernetes | List Clusters | `container cluster list` |
+| Kubernetes | Write kubeconfig | `container cluster write-config` |

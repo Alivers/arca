@@ -75,11 +75,17 @@ struct ActivityList: View {
     @Environment(Store.self) private var store
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("Activity").font(.headline)
                 Spacer()
                 Button("Clear Finished") { store.clearFinishedJobs() }
-                    .buttonStyle(.borderless).disabled(!store.jobs.contains { !$0.isRunning })
+                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                    .disabled(!store.jobs.contains { !$0.isRunning })
+                Button { store.collapseActivity() } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
+                }
+                .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                .help("Collapse")
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             Divider()
@@ -98,7 +104,7 @@ struct ActivityList: View {
 
 private struct JobRow: View {
     @Environment(Store.self) private var store
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     let job: Job
     @ViewState<Bool> private var hovering = false
     var body: some View {
@@ -109,13 +115,13 @@ private struct JobRow: View {
                 Text(job.started, style: .time).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if job.isRunning { Button("Stop") { job.cancel() }.controlSize(.small) }
+            if job.isRunning { Button("Stop") { job.cancel() }.buttonStyle(OpticalButtonStyle(tone: .destructive, compact: true)) }
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
-        .background(hovering ? Color.primary.opacity(0.06) : .clear, in: .rect(cornerRadius: 8))
+        .background(hovering ? Color.white.opacity(scheme == .dark ? 0.08 : 0.55) : .clear, in: .rect(cornerRadius: 8))
         .contentShape(.rect)
         .onHover { hovering = $0 }
-        .onTapGesture { dismiss(); store.present(.output(job)) }
+        .onTapGesture { store.collapseActivity(); store.present(.output(job)) }
     }
 }
 
@@ -125,7 +131,7 @@ struct JobStatusIcon: View {
         switch status {
         case .running: ProgressView().controlSize(.small)
         case .succeeded: Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.harborLive)
-        case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+        case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(Color.harborDanger)
         case .canceled: Image(systemName: "stop.circle").foregroundStyle(.secondary)
         }
     }
@@ -134,24 +140,35 @@ struct JobStatusIcon: View {
 /// A job's output while it runs and after it ends.
 struct JobOutputSheet: View {
     @Environment(Store.self) private var store
-    @Environment(\.dismiss) private var dismiss
     let job: Job
+    private var statusText: String {
+        switch job.status {
+        case .running: "Streaming output…"
+        case .succeeded: "Completed"
+        case .failed: "Failed"
+        case .canceled: "Canceled"
+        }
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 JobStatusIcon(status: job.status)
-                Text(job.title).font(.title3.weight(.semibold)).lineLimit(1)
+                Text(statusText)
+                    .font(.callout)
+                    .foregroundStyle(job.status == .failed ? Color.harborDanger : Color.harborSub)
                 Spacer()
-                if job.isRunning { Button("Stop") { job.cancel() } }
+                if job.isRunning { Button("Stop") { job.cancel() }.buttonStyle(OpticalButtonStyle(tone: .destructive, compact: true)) }
                 Button { store.copy(job.output) } label: { Label("Copy", systemImage: "doc.on.doc") }
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                Button("Done") { store.dismissSheet() }
+                    .buttonStyle(OpticalButtonStyle(tone: .primary, compact: true))
+                    .keyboardShortcut(.defaultAction)
             }
             OutputPanel(text: job.output, source: job.id, placeholder: job.isRunning ? "Waiting for output…" : "No output.")
             Text(job.isRunning ? "Output streams in as the command writes it. Stopping does not undo work the engine already started."
                                : "Output can include environment variables or tokens; review it before sharing.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(Color.harborSub)
         }
-        .padding(20)
-        .frame(minWidth: 720, idealWidth: 840, minHeight: 440, idealHeight: 560)
+        .padding(18)
     }
 }

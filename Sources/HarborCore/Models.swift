@@ -18,9 +18,8 @@ public struct PortMapping: Hashable, Sendable {
     }
 }
 
-/// A container as listed in the UI. Native rows come from `NativeParser`; Compose service rows decode
-/// the Docker CLI's `--format json` field names.
-public struct ContainerRow: Decodable, Identifiable, Hashable, Sendable {
+/// A container as listed in the UI, parsed from Apple Container's JSON output by `NativeParser`.
+public struct ContainerRow: Identifiable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var image: String
@@ -28,28 +27,9 @@ public struct ContainerRow: Decodable, Identifiable, Hashable, Sendable {
     public var status: String
     public var ports: String
     public var portMappings: [PortMapping]
-    /// The Compose service a row belongs to; empty for native containers.
-    public var service = ""
-    /// Native containers only: configuration beyond what the list shows.
     public var details: ContainerDetails?
     public init(id: String, name: String, image: String, state: String, status: String, ports: String, portMappings: [PortMapping] = [], details: ContainerDetails? = nil) {
         self.id = id; self.name = name; self.image = image; self.state = state; self.status = status; self.ports = ports; self.portMappings = portMappings; self.details = details
-    }
-    enum CodingKeys: String, CodingKey { case id = "ID", name = "Names", image = "Image", state = "State", status = "Status", ports = "Ports", publishers = "Publishers", service = "Service" }
-    private struct Publisher: Decodable {
-        var address: String?; var target: Int; var published: Int; var transport: String?
-        enum CodingKeys: String, CodingKey { case address = "URL", target = "TargetPort", published = "PublishedPort", transport = "Protocol" }
-    }
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id); name = try c.decode(String.self, forKey: .name)
-        image = try c.decode(String.self, forKey: .image); state = try c.decode(String.self, forKey: .state)
-        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""; ports = try c.decodeIfPresent(String.self, forKey: .ports) ?? ""
-        service = try c.decodeIfPresent(String.self, forKey: .service) ?? ""
-        // Compose lists unpublished ports with PublishedPort 0, and IPv4/IPv6 bindings of one port separately.
-        var seen = Set<String>()
-        portMappings = (try c.decodeIfPresent([Publisher].self, forKey: .publishers) ?? []).filter { $0.published > 0 && seen.insert("\($0.published)/\($0.transport ?? "tcp")").inserted }
-            .map { PortMapping(hostAddress: $0.address ?? "", hostPort: $0.published, containerPort: $0.target, transport: $0.transport ?? "tcp") }
     }
     public var running: Bool { state.lowercased() == "running" }
 }
@@ -89,60 +69,53 @@ public enum ImageReference {
         if let colon = name.lastIndex(of: ":"), colon > lastSlash { return (String(name[..<colon]), String(name[name.index(after: colon)...])) }
         return (name, name == reference ? "latest" : "<none>")
     }
-}
-public enum JSONRows {
-    /// Docker prints either a JSON array or one object per line, depending on the command and version.
-    public static func decode<T: Decodable>(_ type: T.Type, from text: String) throws -> [T] {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return [] }
-        let decoder = JSONDecoder()
-        if trimmed.hasPrefix("[") { return try decoder.decode([T].self, from: Data(trimmed.utf8)) }
-        return try trimmed.split(separator: "\n").map { try decoder.decode(T.self, from: Data($0.utf8)) }
+    public struct DisplayParts: Equatable, Sendable {
+        public var name: String
+        public var badge: String
+        public var isDigestBadge: Bool
+        public var registry: String?
     }
-}
-public struct ComposeProject: Codable, Identifiable, Hashable, Sendable {
-    /// `compose ps` arguments whose JSON decodes into `ContainerRow`s.
-    public static let serviceQuery = ["ps", "--all", "--format", "json"]
-    public var id: UUID
-    /// Applied in order: later files override earlier ones.
-    public var files: [String]
-    /// Compose resolves relative paths against the first file's directory, so this follows reordering.
-    public var directory: String { URL(fileURLWithPath: files[0]).deletingLastPathComponent().path }
-    public var name: String { URL(fileURLWithPath: directory).lastPathComponent }
-    public init(files: [String]) {
-        precondition(!files.isEmpty, "A Compose project needs at least one file")
-        id = UUID(); self.files = files
-    }
-}
-/// Compose project actions; `rawValue` is the button label.
-public enum ComposeAction: String, CaseIterable, Identifiable, Sendable {
-    case validate = "Validate", start = "Start", stop = "Stop", restart = "Restart", pull = "Pull", build = "Build"
-    case logs = "Logs", status = "Status", down = "Down", downWithVolumes = "Down and Delete Volumes"
-    public var id: String { rawValue }
-    public var arguments: [String] { arguments(service: nil) }
-    /// The Compose arguments, limited to one service when the action can be (`up --detach web`).
-    public func arguments(service: String?) -> [String] {
-        let base: [String] = switch self {
-        case .validate: ["config", "--quiet"]
-        case .start: ["up", "--detach"]
-        case .stop: ["stop"]
-        case .restart: ["restart"]
-        case .pull: ["pull"]
-        case .build: ["build"]
-        case .logs: ["logs", "--no-color", "--tail", "300"]
-        case .status: ["ps", "--all"]
-        case .down: ["down"]
-        case .downWithVolumes: ["down", "--volumes"]
+    public static func shortDigest(_ digest: String) -> String {
+        let trimmed = digest.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let colon = trimmed.firstIndex(of: ":") {
+            let prefix = trimmed[...colon]
+            let hash = trimmed[trimmed.index(after: colon)...]
+            return String(prefix) + String(hash.prefix(12))
         }
-        guard let service, !service.isEmpty, perService else { return base }
-        return base + [service]
+        return String(trimmed.prefix(19))
     }
-    /// Actions that can target a single service.
-    public var perService: Bool { [.start, .stop, .restart, .pull, .build, .logs].contains(self) }
-    /// Removes containers (and with `downWithVolumes`, data): asks for confirmation first.
-    public var destructive: Bool { self == .down || self == .downWithVolumes }
-    /// Validation only reads the files; everything else talks to the Docker API.
-    public var needsDocker: Bool { self != .validate }
+    /// Formats an image reference for compact UI display while retaining registry provenance and digest badge fallback.
+    public static func displayParts(_ reference: String, digest: String) -> DisplayParts {
+        let (repo, tag) = split(reference)
+        var name = repo
+        var registry: String?
+        if name.hasPrefix("docker.io/library/") {
+            name = String(name.dropFirst("docker.io/library/".count))
+            registry = "docker.io"
+        } else if name.hasPrefix("index.docker.io/library/") {
+            name = String(name.dropFirst("index.docker.io/library/".count))
+            registry = "docker.io"
+        } else if name.hasPrefix("docker.io/") {
+            name = String(name.dropFirst("docker.io/".count))
+            registry = "docker.io"
+        } else if name.hasPrefix("index.docker.io/") {
+            name = String(name.dropFirst("index.docker.io/".count))
+            registry = "docker.io"
+        }
+        if !tag.isEmpty && tag != "<none>" {
+            return DisplayParts(name: name, badge: tag, isDigestBadge: false, registry: registry)
+        }
+        let rawDigest: String = {
+            let trimmed = digest.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            if let at = reference.firstIndex(of: "@") {
+                return String(reference[reference.index(after: at)...])
+            }
+            return ""
+        }()
+        return DisplayParts(name: name, badge: shortDigest(rawDigest), isDigestBadge: true, registry: registry)
+    }
 }
 /// The Run Container form. List fields hold one entry each; blank entries are ignored.
 public struct RunOptions: Equatable, Sendable {
@@ -162,16 +135,13 @@ public struct RunOptions: Equatable, Sendable {
     public var entrypoint = ""
     public var user = ""
     public var labels: [String] = []
-    /// Extra DNS names on the network (1.6.0); they need a network, so they attach to `default` when none is chosen.
+    /// Extra DNS names on the network; they need a network, so they attach to `default` when none is chosen.
     public var aliases: [String] = []
     public var useInit = false
     public var readOnly = false
     public var extraOptions = ""
     public var command = ""
     public init(image: String = "") { self.image = image }
-    /// Options the form offers only when the local `container run --help` lists them. `alias=` is not a flag but a
-    /// property of `--network` (1.6.0), listed in that flag's help.
-    public static let optionalFlags = ["--network", "--rm", "--arch", "--workdir", "--entrypoint", "--user", "--label", "--init", "--read-only", "alias="]
     /// The most aliases the CLI accepts per network.
     public static let maxAliases = 32
     public static let architectures = ["", "arm64", "amd64"]
@@ -301,22 +271,21 @@ public struct ContainerDetails: Hashable, Sendable {
     public var volumeNames: [String] { mounts.filter { $0.kind == "volume" }.map(\.source) }
 }
 
-/// One `container stats --format json` row. Counters are cumulative since the container started.
+/// One `container stats --format json` row. `cpuUtilization` is a fraction of one core (`1.0` = 100%).
 public struct ContainerStats: Decodable, Hashable, Sendable {
     public var id: String
     public var memoryUsageBytes: UInt64?
     public var memoryLimitBytes: UInt64?
     public var cpuUsageUsec: UInt64?
+    /// Fraction of one core (`1.0` = 100%, `2.5` = 250%).
+    public var cpuUtilization: Double?
     public var networkRxBytes: UInt64?
     public var networkTxBytes: UInt64?
     public var blockReadBytes: UInt64?
     public var blockWriteBytes: UInt64?
     public var numProcesses: UInt64?
-    /// CPU use between two samples taken `interval` seconds apart; 100% is one fully busy core.
-    public static func cpuPercent(from earlier: ContainerStats, to later: ContainerStats, interval: TimeInterval) -> Double? {
-        guard let a = earlier.cpuUsageUsec, let b = later.cpuUsageUsec, interval > 0 else { return nil }
-        return b > a ? Double(b - a) / (interval * 1_000_000) * 100 : 0
-    }
+    /// CPU percentage reported by the CLI, where 100% is one fully busy core.
+    public var cpuPercent: Double? { cpuUtilization.map { $0 * 100 } }
     /// Bytes per second between two samples, for a cumulative counter.
     public static func rate(_ earlier: UInt64?, _ later: UInt64?, interval: TimeInterval) -> Double? {
         guard let a = earlier, let b = later, interval > 0 else { return nil }

@@ -118,40 +118,58 @@ public enum ContainerCommit {
     }
 }
 
-/// The Create Cluster form → `container cluster create` (`k8s create` before 1.6.1, see `KubernetesPlugin`).
+/// The Create Cluster form → `container cluster create`.
 public struct ClusterOptions: Equatable, Sendable {
-    /// The pod network: the bundled kindnet, none (`--cni NONE`, 1.6.0) or a manifest file.
+    /// The pod network: the bundled kindnet, none (`--cni NONE`) or a manifest file.
     public enum Network: String, CaseIterable, Sendable { case bundled, none, manifest }
     public var name = "cluster-dev"
-    /// Dedicated worker nodes (`--workers`, 1.6.0); with none, the control-plane node runs pods too.
+    /// Dedicated worker nodes (`--workers`); with none, the control-plane node runs pods too.
     public var workers = 0
     /// 0 and empty leave the CLI defaults: a quarter of the Mac's cores (at least 2) and of its memory (at least 2 GB).
+    /// Sizes the control-plane node when workers are created.
     public var cpus = 0
     public var memory = ""
+    /// Per-worker resources (`--workers count=<n>,cpus=<n>,memory=<size>`); 0 and empty leave the CLI defaults.
+    public var workerCPUs = 0
+    public var workerMemory = ""
+    /// Let cluster nodes pull images from the local image store (`--shared-image-store`).
+    public var sharedImageStore = false
     public var network = Network.bundled
     public var manifest = ""
     /// Empty uses the CLI's `kindest/node` image.
     public var nodeImage = ""
     public var removeWhenStopped = false
     public init() {}
-    /// What the form offers only when the local `cluster create --help` lists it.
-    public static let optionalFlags = ["--workers", "NONE", "--rm"]
     public static let maxWorkers = 8
     public var problem: String? {
         if !ResourceName.isValid(name) { return "Names may only contain letters, digits, dots, hyphens and underscores." }
         if !(0...Self.maxWorkers).contains(workers) { return "Choose between 0 and \(Self.maxWorkers) workers." }
         if cpus < 0 { return "Choose the number of CPUs." }
-        if !memory.isEmpty && memory.range(of: "^[1-9][0-9]*[kKmMgG]?$", options: .regularExpression) == nil { return "Memory is written like 4g." }
+        if !memory.isEmpty && !Self.isMemory(memory) { return "Memory is written like 4g." }
+        if workers > 0 {
+            if workerCPUs < 0 { return "Choose the number of worker CPUs." }
+            if !workerMemory.isEmpty && !Self.isMemory(workerMemory) { return "Worker memory is written like 8g." }
+        }
         if network == .manifest && !(manifest.hasPrefix("/") && FileManager.default.fileExists(atPath: manifest)) { return "Choose the CNI manifest file." }
         if !nodeImage.isEmpty && !ImageReference.isValid(nodeImage) { return "“\(nodeImage)” is not an image name." }
         return nil
     }
     public func arguments() throws -> [String] {
         if let problem { throw HarborError.message(problem) }
-        var args = [KubernetesPlugin.current, "create", "--name", name]
-        if workers > 0 { args += ["--workers", String(workers)] }
+        var args = ["cluster", "create", "--name", name]
+        if workers > 0 {
+            if workerCPUs == 0 && workerMemory.isEmpty {
+                args += ["--workers", String(workers)]
+            } else {
+                var group = ["count=\(workers)"]
+                if workerCPUs > 0 { group.append("cpus=\(workerCPUs)") }
+                if !workerMemory.isEmpty { group.append("memory=\(workerMemory)") }
+                args += ["--workers", group.joined(separator: ",")]
+            }
+        }
         if cpus > 0 { args += ["--cpus", String(cpus)] }
         if !memory.isEmpty { args += ["--memory", memory] }
+        if sharedImageStore { args.append("--shared-image-store") }
         switch network {
         case .bundled: break
         case .none: args += ["--cni", "NONE"]
@@ -161,32 +179,5 @@ public struct ClusterOptions: Equatable, Sendable {
         if removeWhenStopped { args.append("--rm") }
         return args
     }
-}
-
-/// Local Kubernetes clusters as `container cluster list` prints them: one row per node, the cluster in the first column.
-public enum KubernetesClusters {
-    public struct Cluster: Equatable, Sendable {
-        public var name: String
-        /// The control plane first, then the workers (`<cluster>-worker-<n>`).
-        public var nodes: [String]
-        public init(name: String, nodes: [String]) { self.name = name; self.nodes = nodes }
-    }
-    /// Clusters in listed order; empty when the listing is not the expected table.
-    public static func parse(_ listing: String) -> [Cluster] {
-        guard let table = TextTable.parse(listing), let cluster = table.columns.firstIndex(of: "CLUSTER") else { return [] }
-        let node = table.columns.firstIndex(of: "NODE")
-        var clusters: [Cluster] = []
-        for row in table.rows where !row[cluster].isEmpty {
-            let name = row[cluster], nodeName = node.map { row[$0] } ?? name
-            if let i = clusters.firstIndex(where: { $0.name == name }) { clusters[i].nodes.append(nodeName) }
-            else { clusters.append(Cluster(name: name, nodes: [nodeName])) }
-        }
-        return clusters
-    }
-    /// `cluster load-image`: every node of the cluster, or only `nodes` (`--node`, 1.6.0).
-    public static func loadArguments(image: String, cluster: String, nodes: [String] = []) throws -> [String] {
-        guard ImageReference.isValid(image) else { throw HarborError.message("Choose an image to load.") }
-        guard ResourceName.isValid(cluster) else { throw HarborError.message("Choose a cluster.") }
-        return [KubernetesPlugin.current, "load-image", "--name", cluster] + nodes.flatMap { ["--node", $0] } + [image]
-    }
+    private static func isMemory(_ text: String) -> Bool { text.range(of: "^[1-9][0-9]*[kKmMgG]?$", options: .regularExpression) != nil }
 }

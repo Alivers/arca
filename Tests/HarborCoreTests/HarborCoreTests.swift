@@ -2,7 +2,7 @@ import Foundation
 import HarborCore
 
 final class HarborCoreTests {
-    func testNativeManagedContainerAndLegacyState() throws {
+    func testNativeManagedContainerAndPorts() throws {
         let row = #"{"configuration":{"id":"web","image":{"reference":"nginx:alpine"},"resources":{"cpus":2,"memoryInBytes":1073741824},"publishedPorts":[{"hostPort":8080,"containerPort":80}]},"status":{"state":"running","networks":[]}}"#
         let containers = try NativeParser.containers("[" + row + "]")
         XCTAssertEqual(containers[0].name, "web")
@@ -14,9 +14,8 @@ final class HarborCoreTests {
         XCTAssertEqual(PortMapping(hostAddress: "::1", hostPort: 8443, containerPort: 443).url?.absoluteString, "https://[::1]:8443")
         XCTAssertEqual(PortMapping(hostPort: 9443, containerPort: 443).url?.absoluteString, "https://localhost:9443")
         XCTAssertEqual(PortMapping(hostPort: 8080, containerPort: 80).url?.absoluteString, "http://localhost:8080")
-        let legacy = #"[{"configuration":{"id":"web","image":{"reference":"nginx:alpine"}},"status":"stopped"}]"#
-        XCTAssertEqual(try NativeParser.containers(legacy)[0].state, "stopped")
         XCTAssertThrowsError(try NativeParser.containers("[{}]"))
+        XCTAssertThrowsError(try NativeParser.containers(#"[{"configuration":{"id":"web","image":{"reference":"nginx:alpine"}},"status":"stopped"}]"#))
     }
     func testNativeImagesPreserveRegistryPort() throws {
         let input = #"[{"configuration":{"name":"localhost:5000/team/app:dev","descriptor":{"digest":"sha256:abc"}},"variants":[{"size":1024}]}]"#
@@ -39,12 +38,33 @@ final class HarborCoreTests {
         check("app:1.0@sha256:abc", "app", "1.0")
         XCTAssertTrue(ImageReference.isValid("localhost:5000/app:dev"))
         XCTAssertFalse(ImageReference.isValid("") || ImageReference.isValid("--privileged") || ImageReference.isValid("a b"))
+        let digestImage = ImageReference.displayParts(
+            "docker.io/kindest/node@sha256:ce977ae6d6595e940429c2ce42fa3a5619ec2bbc60b949c0ac95",
+            digest: "sha256:ce977ae6d6595e940429c2ce42fa3a5619ec2bbc60b949c0ac95"
+        )
+        XCTAssertEqual(digestImage.name, "kindest/node")
+        XCTAssertEqual(digestImage.badge, "sha256:ce977ae6d659")
+        XCTAssertTrue(digestImage.isDigestBadge)
+        XCTAssertEqual(digestImage.registry, "docker.io")
+
+        let alpine = ImageReference.displayParts("docker.io/library/alpine:latest", digest: "sha256:f59abe656b69abcd")
+        XCTAssertEqual(alpine.name, "alpine")
+        XCTAssertEqual(alpine.badge, "latest")
+        XCTAssertFalse(alpine.isDigestBadge)
+        XCTAssertEqual(alpine.registry, "docker.io")
+
+        let custom = ImageReference.displayParts("localhost:5000/team/app:1.0", digest: "sha256:deadbeef")
+        XCTAssertEqual(custom.name, "localhost:5000/team/app")
+        XCTAssertEqual(custom.badge, "1.0")
+        XCTAssertFalse(custom.isDigestBadge)
+        XCTAssertNil(custom.registry)
     }
-    func testNativeBackendDoesNotUseDocker() {
-        let config = RuntimeConfig(docker: "/missing/docker", container: "/native/container")
+    func testNativeBackendUsesConfiguredCLI() {
+        let config = RuntimeConfig(container: "/native/container")
         let command = config.nativeCommand(["list", "--all", "--format", "json"])
         XCTAssertEqual(command.executable, "/native/container")
         XCTAssertEqual(command.arguments, ["list", "--all", "--format", "json"])
+        XCTAssertNotNil(command.environment["PATH"])
     }
     func testTokenizerDoesNotEvaluateShell() throws {
         XCTAssertEqual(try ArgumentTokenizer.split(#"--env 'MESSAGE=hello world' '' \"literal\" '$HOME'"#), ["--env", "MESSAGE=hello world", "", "\"literal\"", "$HOME"])
@@ -59,79 +79,25 @@ final class HarborCoreTests {
         XCTAssertEqual(groups, Set(["Containers", "Images", "Build", "Networks", "Volumes", "Registries", "Linux Machines", "System", "Kubernetes"]))
         XCTAssertEqual(Set(NativeOperation.all.map(\.id)).count, NativeOperation.all.count)
         XCTAssertEqual(NativeOperation.groups.first, "Containers")
-        XCTAssertEqual(NativeOperation.operations(in: "Kubernetes").count, 5)
-        XCTAssertEqual(NativeOperation.all.count, 68)
+        XCTAssertEqual(NativeOperation.operations(in: "Kubernetes").count, 4)
+        XCTAssertEqual(NativeOperation.all.count, 67)
         XCTAssertEqual(NativeOperation.named("commit")?.group, "Containers")
+        XCTAssertNil(NativeOperation.named("cluster load-image"))
         // sudo is only ever typed into Terminal, never run by the app.
         XCTAssertEqual(NativeOperation.all.filter(\.admin).map(\.id), ["system dns create", "system dns delete"])
         XCTAssertTrue(NativeOperation.all.filter(\.admin).allSatisfy(\.terminal))
     }
     func testNativeHelpRejectsFallbackRootHelp() {
         XCTAssertTrue(NativeHelp.matches("USAGE: container volume create [options]", path: ["volume", "create"]))
-        XCTAssertTrue(NativeHelp.matches("USAGE: k8s create [options]", path: ["k8s", "create"]))
-        // 1.6.1 renamed the Kubernetes plugin from k8s to cluster; the catalog uses the new name and accepts the old help.
         XCTAssertTrue(NativeHelp.matches("USAGE: cluster create [--name <name>]", path: ["cluster", "create"]))
-        XCTAssertTrue(NativeHelp.matches("USAGE: k8s create [--name <name>]", path: ["cluster", "create"]))
         XCTAssertTrue(NativeHelp.matches("USAGE: cluster <subcommand>", path: ["cluster"]))
         XCTAssertFalse(NativeHelp.matches("Error: unknown command 'cluster'\nUsage: container [--debug] <subcommand>", path: ["cluster"]))
-        XCTAssertFalse(NativeHelp.matches("USAGE: k8s delete [--name <name>]", path: ["cluster", "create"]))
-        XCTAssertEqual(KubernetesPlugin.arguments(["cluster", "list"], plugin: "k8s"), ["k8s", "list"])
-        XCTAssertEqual(KubernetesPlugin.arguments(["cluster", "list"], plugin: "cluster"), ["cluster", "list"])
-        XCTAssertEqual(KubernetesPlugin.arguments(["cluster", "list"], plugin: nil), ["cluster", "list"])
-        XCTAssertEqual(KubernetesPlugin.arguments(["network", "list"], plugin: "k8s"), ["network", "list"])
-        XCTAssertEqual(KubernetesPlugin.defaultCluster(plugin: "k8s"), "k8s-dev"); XCTAssertEqual(KubernetesPlugin.defaultCluster(plugin: nil), "cluster-dev")
+        XCTAssertFalse(NativeHelp.matches("USAGE: k8s create [--name <name>]", path: ["cluster", "create"]))
         XCTAssertEqual(NativeHelp.matches("USAGE: container [--debug] <subcommand>", path: ["volume", "create"]), false)
-        // 1.6.0 moved build and builder into plugins; 1.5.0 printed the dispatcher's name.
         XCTAssertTrue(NativeHelp.matches("USAGE: build [<options>] [<context-dir>]", path: ["build"]))
-        XCTAssertTrue(NativeHelp.matches("USAGE: container build [<options>] [<context-dir>]", path: ["build"]))
         XCTAssertTrue(NativeHelp.matches("USAGE: builder start [--cpus <cpus>]", path: ["builder", "start"]))
         XCTAssertFalse(NativeHelp.matches("USAGE: builder <subcommand>", path: ["builder", "start"]))
         XCTAssertFalse(NativeHelp.matches("USAGE: volume create", path: ["volume", "create"]))
-    }
-    func testDockerAlwaysTargetsExplicitSocket() {
-        let config = RuntimeConfig(docker: "/bin/docker", container: "/bin/container", socktainer: "/bin/socktainer", socket: "/tmp/harbor socket")
-        let command = config.dockerCommand(["ps", "--all"])
-        XCTAssertEqual(command.arguments, ["--host", "unix:///tmp/harbor socket", "ps", "--all"])
-        XCTAssertNil(command.environment["DOCKER_CONTEXT"])
-        XCTAssertNil(command.environment["DOCKER_TLS_VERIFY"])
-        XCTAssertEqual(command.environment["DOCKER_HOST"], "unix:///tmp/harbor socket")
-        // An import source is named by its own socket, never by an inherited context.
-        let source = config.dockerCommand(DockerImport.listArguments, socket: "/Users/me/.orbstack/run/docker.sock")
-        XCTAssertEqual(Array(source.arguments.prefix(2)), ["--host", "unix:///Users/me/.orbstack/run/docker.sock"])
-        XCTAssertEqual(source.environment["DOCKER_HOST"], "unix:///Users/me/.orbstack/run/docker.sock")
-        XCTAssertNil(source.environment["DOCKER_CONTEXT"])
-    }
-    func testComposePreservesOverrideOrderAndWorkingDirectory() {
-        let files = ["/tmp/project with spaces/compose.yaml", "/tmp/project with spaces/dev.override.yaml"]
-        let project = ComposeProject(files: files)
-        let command = RuntimeConfig().composeCommand(project, ["up", "--detach"])
-        XCTAssertEqual(command.directory, "/tmp/project with spaces")
-        XCTAssertEqual(Array(command.arguments.suffix(6)), ["--file", files[0], "--file", files[1], "up", "--detach"])
-        XCTAssertTrue(command.arguments.contains("--project-directory"))
-    }
-    func testComposeDirectoryFollowsFileOrder() {
-        var project = ComposeProject(files: ["/srv/app/compose.yaml", "/srv/overrides/dev.yaml"])
-        project.files.swapAt(0, 1)
-        let command = RuntimeConfig().composeCommand(project, ComposeAction.start.arguments)
-        XCTAssertEqual(command.directory, "/srv/overrides")
-        XCTAssertEqual(Array(command.arguments.drop { $0 != "--project-directory" }.prefix(2)), ["--project-directory", "/srv/overrides"])
-        XCTAssertEqual(ComposeAction.start.arguments, ["up", "--detach"])
-        XCTAssertFalse(ComposeAction.validate.needsDocker)
-        XCTAssertTrue(ComposeAction.allCases.filter { $0 != .validate }.allSatisfy(\.needsDocker))
-    }
-    func testDockerJSONLinesAndArray() throws {
-        let row = #"{"ID":"abc","Names":"web","Image":"nginx:alpine","State":"running","Status":"Up 4 minutes","Ports":"127.0.0.1:8080->80/tcp"}"#
-        let lines = try JSONRows.decode(ContainerRow.self, from: row + "\n" + row)
-        XCTAssertEqual(lines.count, 2); XCTAssertTrue(lines[0].running)
-        XCTAssertEqual(try JSONRows.decode(ContainerRow.self, from: "[" + row + "]").count, 1)
-        XCTAssertEqual(try JSONRows.decode(ContainerRow.self, from: "\n").count, 0)
-        XCTAssertThrowsError(try JSONRows.decode(ContainerRow.self, from: "backend failed"))
-        // `docker compose ps --format json` (Compose 5.6) adds fields and nests arrays; unknown keys are ignored.
-        let service = #"{"Command":"\"nginx\"","ExitCode":0,"ID":"aaaaaaaaaaaa","Image":"nginx:alpine","Name":"harbor-smoke-web-1","Names":"harbor-smoke-web-1","Ports":"127.0.0.1:18080->80/tcp","Project":"harbor-smoke","Publishers":[{"URL":"127.0.0.1","TargetPort":80,"PublishedPort":18080,"Protocol":"tcp"}],"Service":"web","State":"running","Status":"Up 2 minutes"}"#
-        let services = try JSONRows.decode(ContainerRow.self, from: service + "\n")
-        XCTAssertEqual(services.map(\.name), ["harbor-smoke-web-1"]); XCTAssertTrue(services[0].running)
-        XCTAssertEqual(services[0].portMappings.map(\.url?.absoluteString), ["http://127.0.0.1:18080"])
-        XCTAssertEqual(services[0].service, "web"); XCTAssertEqual(lines[0].service, "")
     }
     func testRunArgumentsKeepEnvironmentLiteral() throws {
         var options = RunOptions(image: " nginx:alpine "); options.environment = ["TOKEN=$(touch /tmp/should-never-exist)", "GREETING=hello world", "  "]
@@ -173,8 +139,7 @@ final class HarborCoreTests {
             .replacingOccurrences(of: #"{"id":{"gid":0,"uid":0}}"#, with: #"{"raw":{"userString":"nginx"}}"#)
         let s = try XCTUnwrap(try NativeParser.containers("[" + stopped + "]")[0].details)
         XCTAssertEqual(s.networks.map(\.name), ["default"]); XCTAssertEqual(s.networks[0].address, ""); XCTAssertEqual(s.user, "nginx")
-        // Older CLIs printed reference-date seconds.
-        XCTAssertEqual(NativeParser.date(NSNumber(value: 0)), Date(timeIntervalSinceReferenceDate: 0))
+        XCTAssertNil(NativeParser.date(NSNumber(value: 0)))
         XCTAssertNotNil(NativeParser.date("2025-05-08T22:27:23.123Z"))
         // Images: creation date, attestation variants left out of the size, epoch meaning "unknown".
         let images = try NativeParser.images(#"[{"configuration":{"creationDate":"2025-05-08T22:27:23Z","descriptor":{"digest":"sha256:a856"},"name":"docker.io/library/alpine:3.20"},"id":"a856","variants":[{"platform":{"architecture":"arm64","os":"linux"},"size":4096},{"platform":{"architecture":"unknown","os":"unknown"},"size":999999}]},{"configuration":{"creationDate":"1970-01-01T00:00:00Z","descriptor":{"digest":"sha256:b"},"name":"local/app:dev"},"id":"b","variants":[]}]"#)
@@ -184,15 +149,16 @@ final class HarborCoreTests {
         XCTAssertTrue(ImageReference.sameImage("docker.io/team/app:1", "team/app:1"))
         XCTAssertFalse(ImageReference.sameImage("nginx:alpine", "nginx"))
         XCTAssertFalse(ImageReference.sameImage("ghcr.io/team/app:1", "team/app:1"))
-        // Stats: cumulative counters; the percentage comes from two samples.
-        let first = try NativeParser.stats(#"[{"blockReadBytes":4718592,"cpuUsageUsec":1000000,"id":"web","memoryLimitBytes":1073741824,"memoryUsageBytes":47431680,"networkRxBytes":1000,"networkTxBytes":500,"numProcesses":3}]"#)[0]
+        // Stats: cpuUtilization reported directly; network rates compare two samples.
+        let first = try NativeParser.stats(#"[{"blockReadBytes":4718592,"cpuUsageUsec":1000000,"cpuUtilization":0.425,"id":"web","memoryLimitBytes":1073741824,"memoryUsageBytes":47431680,"networkRxBytes":1000,"networkTxBytes":500,"numProcesses":3}]"#)[0]
         let second = try NativeParser.stats(#"[{"cpuUsageUsec":2000000,"id":"web","memoryUsageBytes":50000000,"networkRxBytes":3000}]"#)[0]
-        XCTAssertEqual(ContainerStats.cpuPercent(from: first, to: second, interval: 2), 50)
+        XCTAssertEqual(first.cpuUtilization, 0.425); XCTAssertEqual(first.cpuPercent, 42.5)
+        XCTAssertNil(second.cpuUtilization); XCTAssertNil(second.cpuPercent)
         XCTAssertEqual(ContainerStats.rate(first.networkRxBytes, second.networkRxBytes, interval: 2), 1000)
         XCTAssertNil(ContainerStats.rate(first.networkTxBytes, second.networkTxBytes, interval: 2))
         XCTAssertEqual(try NativeParser.stats("[]\n").count, 0)
     }
-    func testRunFormOptionalFlags() throws {
+    func testRunFormFlags() throws {
         var options = RunOptions(image: "nginx:alpine")
         options.network = "dev-net"; options.removeWhenStopped = true; options.architecture = "amd64"
         options.workingDirectory = "/app"; options.entrypoint = "/bin/sh"; options.user = "1000:1000"
@@ -204,8 +170,6 @@ final class HarborCoreTests {
         XCTAssertEqual(value(after: "--user"), "1000:1000"); XCTAssertEqual(value(after: "--label"), "team=web")
         XCTAssertTrue(args.contains("--rm") && args.contains("--init") && args.contains("--read-only"))
         XCTAssertEqual(args.last, "nginx:alpine")
-        // Every optional flag the form emits is one it gates on the local help.
-        XCTAssertTrue(args.filter { $0.hasPrefix("--") }.allSatisfy { ["--detach", "--cpus", "--memory", "--name"].contains($0) || RunOptions.optionalFlags.contains($0) })
         XCTAssertFalse(try RunOptions(image: "nginx").arguments().contains("--rm"))
         options.workingDirectory = "app"; XCTAssertNotNil(options.problem); options.workingDirectory = ""
         options.entrypoint = "--privileged"; XCTAssertNotNil(options.problem); options.entrypoint = ""
@@ -236,16 +200,7 @@ final class HarborCoreTests {
         XCTAssertEqual(try volume.arguments(), ["volume", "create", "-s", "10g", "--label", "tier=db", "app-data"])
         volume.size = "ten"; XCTAssertNotNil(volume.problem)
     }
-    func testComposeActionsTargetServices() {
-        XCTAssertEqual(ComposeAction.restart.arguments(service: "web"), ["restart", "web"])
-        XCTAssertEqual(ComposeAction.start.arguments(service: "web"), ["up", "--detach", "web"])
-        XCTAssertEqual(ComposeAction.logs.arguments(service: "db"), ["logs", "--no-color", "--tail", "300", "db"])
-        XCTAssertEqual(ComposeAction.down.arguments(service: "web"), ["down"])
-        XCTAssertEqual(ComposeAction.downWithVolumes.arguments, ["down", "--volumes"])
-        XCTAssertEqual(ComposeAction.pull.arguments(service: ""), ["pull"])
-        XCTAssertTrue(ComposeAction.down.destructive && ComposeAction.downWithVolumes.destructive && !ComposeAction.stop.destructive)
-    }
-    func testContainerFilesAndDockerImport() throws {
+    func testContainerFiles() throws {
         XCTAssertEqual(ContainerFiles.parse("./\n../\nbin/\n.env\nApp.log\napp/\nmy file.txt\n").map(\.name), ["app", "bin", ".env", "App.log", "my file.txt"])
         XCTAssertEqual(ContainerFiles.parse("etc/\n").first?.isDirectory, true)
         XCTAssertEqual(ContainerFiles.listArguments(container: "web", path: "/etc"), ["exec", "web", "ls", "-1Ap", "/etc"])
@@ -257,14 +212,6 @@ final class HarborCoreTests {
         XCTAssertEqual(try ContainerFiles.uploadArguments("/Users/me/a.txt", container: "web", folder: "/tmp"), ["copy", "/Users/me/a.txt", "web:/tmp/"])
         XCTAssertEqual(try ContainerFiles.uploadArguments("/Users/me/a.txt", container: "web", folder: "/"), ["copy", "/Users/me/a.txt", "web:/"])
         XCTAssertThrowsError(try ContainerFiles.uploadArguments("/Users/me/a:b.txt", container: "web", folder: "/tmp"))
-        // `docker image ls --format json` as printed by Docker 29: one object per line.
-        let listing = #"{"Containers":"0","CreatedSince":"2 days ago","ID":"04b28d4aff67","Repository":"swift","Size":"4.48GB","Tag":"6.1-noble"}"# + "\n" +
-            #"{"Containers":"0","ID":"aaaa","Repository":"<none>","Size":"1MB","Tag":"<none>"}"#
-        let images = try DockerImport.images(listing)
-        XCTAssertEqual(images.map(\.reference), ["swift:6.1-noble"]); XCTAssertEqual(images[0].size, "4.48GB")
-        XCTAssertEqual(DockerImport.saveArguments("swift:6.1-noble", to: "/tmp/x.tar"), ["image", "save", "--output", "/tmp/x.tar", "swift:6.1-noble"])
-        XCTAssertEqual(DockerImport.loadArguments("/tmp/x.tar"), ["image", "load", "--input", "/tmp/x.tar"])
-        XCTAssertEqual(DockerImport.candidates(home: "/Users/me").first?.socket, "/Users/me/.orbstack/run/docker.sock")
     }
     func testTextTablesAndResourceHelpers() {
         let table = TextTable.parse("NETWORK  STATE    SUBNET\ndefault  running  192.168.64.0/24\ndev-net  stopped\n")
@@ -314,6 +261,18 @@ final class HarborCoreTests {
         XCTAssertEqual(try options.arguments(), ["cluster", "create", "--name", "cluster-dev"])
         options.name = "lab"; options.workers = 2; options.cpus = 4; options.memory = "8g"; options.network = .none; options.removeWhenStopped = true
         XCTAssertEqual(try options.arguments(), ["cluster", "create", "--name", "lab", "--workers", "2", "--cpus", "4", "--memory", "8g", "--cni", "NONE", "--rm"])
+        options.sharedImageStore = true; options.workerCPUs = 4; options.workerMemory = "8g"
+        XCTAssertEqual(try options.arguments(), ["cluster", "create", "--name", "lab", "--workers", "count=2,cpus=4,memory=8g", "--cpus", "4", "--memory", "8g", "--shared-image-store", "--cni", "NONE", "--rm"])
+        options.workerMemory = ""
+        XCTAssertEqual(try options.arguments(), ["cluster", "create", "--name", "lab", "--workers", "count=2,cpus=4", "--cpus", "4", "--memory", "8g", "--shared-image-store", "--cni", "NONE", "--rm"])
+        options.workerCPUs = 0; options.workerMemory = "6g"
+        XCTAssertEqual(try options.arguments(), ["cluster", "create", "--name", "lab", "--workers", "count=2,memory=6g", "--cpus", "4", "--memory", "8g", "--shared-image-store", "--cni", "NONE", "--rm"])
+        // Worker sizing is ignored when there are no workers, and rejected if invalid when workers > 0.
+        options.workers = 0; options.workerMemory = "bad"; XCTAssertNil(options.problem)
+        XCTAssertFalse(try options.arguments().contains("--workers"))
+        options.workers = 1; XCTAssertNotNil(options.problem)
+        options.workerMemory = "4g"; options.workerCPUs = -1; XCTAssertNotNil(options.problem)
+        options.workerCPUs = 0; options.workers = 0; options.sharedImageStore = false
         options.network = .manifest; options.manifest = "/does/not/exist.yaml"; XCTAssertNotNil(options.problem)
         options.manifest = "relative.yaml"; XCTAssertNotNil(options.problem)
         options.network = .bundled; options.nodeImage = "kindest/node:v1.35.5"
@@ -321,19 +280,24 @@ final class HarborCoreTests {
         options.workers = ClusterOptions.maxWorkers + 1; XCTAssertNotNil(options.problem); options.workers = 0
         options.memory = "lots"; XCTAssertNotNil(options.problem); options.memory = ""
         options.name = "-x"; XCTAssertThrowsError(try options.arguments())
-        // `cluster list` prints one row per node; clusters keep their nodes in order.
-        let listing = """
-        CLUSTER  NODE              ROLE           STATE    CPUS  MEMORY   ADDR           PORTS
-        k8s-dev  k8s-dev           control-plane  running  2     4096 MB  192.168.64.10  6443->6443
-        k8s-dev  k8s-dev-worker-1  worker         running  2     4096 MB  192.168.64.11
-        lab      lab               control-plane  stopped  2     4096 MB
+        // 1.7.1 `cluster list` prints one row per cluster; `--nodes` prints one row per node (with blank resources for missing containers).
+        let clusterTable = """
+        NAME  NODES  K8S VERSION  STATE
+        dev   2      v1.35.5      degraded (1 of 2 up)
+        lab   1      v1.35.5      running
         """
-        XCTAssertEqual(KubernetesClusters.parse(listing), [.init(name: "k8s-dev", nodes: ["k8s-dev", "k8s-dev-worker-1"]), .init(name: "lab", nodes: ["lab"])])
-        XCTAssertEqual(KubernetesClusters.parse("No clusters found."), [])
-        XCTAssertEqual(try KubernetesClusters.loadArguments(image: "local/app:dev", cluster: "k8s-dev"), ["cluster", "load-image", "--name", "k8s-dev", "local/app:dev"])
-        XCTAssertEqual(try KubernetesClusters.loadArguments(image: "app", cluster: "k8s-dev", nodes: ["k8s-dev-worker-1"]),
-                       ["cluster", "load-image", "--name", "k8s-dev", "--node", "k8s-dev-worker-1", "app"])
-        XCTAssertThrowsError(try KubernetesClusters.loadArguments(image: "--all", cluster: "k8s-dev"))
+        let parsedTable = try XCTUnwrap(TextTable.parse(clusterTable))
+        XCTAssertEqual(parsedTable.columns, ["NAME", "NODES", "K8S VERSION", "STATE"])
+        XCTAssertEqual(parsedTable.rows, [["dev", "2", "v1.35.5", "degraded (1 of 2 up)"], ["lab", "1", "v1.35.5", "running"]])
+        let nodesTable = """
+        CLUSTER  NODE          ROLE                  STATE    CPUS  MEMORY  ADDR      PORTS
+        dev      dev           control-plane         running  4     4 GB    10.0.0.1
+        dev      dev-worker-1  worker                stopped  2     512 MB
+        lab      lab           control-plane,worker  stopped
+        """
+        let parsedNodes = try XCTUnwrap(TextTable.parse(nodesTable))
+        XCTAssertEqual(parsedNodes.columns, ["CLUSTER", "NODE", "ROLE", "STATE", "CPUS", "MEMORY", "ADDR", "PORTS"])
+        XCTAssertEqual(parsedNodes.rows[2], ["lab", "lab", "control-plane,worker", "stopped", "", "", "", ""])
     }
     func testReleaseVersions() throws {
         XCTAssertEqual(ReleaseVersion.cli("container CLI version 1.6.0 (build: release, commit: ca4884f)"), "1.6.0")
@@ -450,6 +414,72 @@ final class HarborCoreTests {
         catch { XCTAssertTrue(error.localizedDescription.contains("canceled")) }
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }
+    func testTopologyGraphWiresAndSandboxTakeover() {
+        let now = Date()
+        var pgDetails = ContainerDetails()
+        pgDetails.labels = ["com.example.role": "database"]
+        pgDetails.networks = [ContainerDetails.Network(name: "net-mesh-0", address: "192.168.64.5")]
+        pgDetails.mounts = [ContainerDetails.Mount(kind: "volume", source: "vol-pgdata", destination: "/var/lib/pg", readOnly: false)]
+        let pg = ContainerRow(id: "postgres-17", name: "postgres-17", image: "postgres:17", state: "running", status: "2 CPU",
+                              ports: "5432 -> 5432", portMappings: [PortMapping(hostPort: 5432, containerPort: 5432)], details: pgDetails)
+
+        var sbDetails = ContainerDetails()
+        sbDetails.started = now.addingTimeInterval(-120)
+        sbDetails.labels = [SandboxLease.Label.actor: "agent", SandboxLease.Label.agent: "claude-code",
+                            SandboxLease.Label.session: "#42", SandboxLease.Label.ttl: "15m"]
+        sbDetails.networks = [ContainerDetails.Network(name: "net-mesh-0", address: "192.168.64.9")]
+        sbDetails.mounts = [
+            ContainerDetails.Mount(kind: "volume", source: "vol-pgdata", destination: "/data", readOnly: false),
+            ContainerDetails.Mount(kind: "bind", source: "/Users/me/ro-fixture", destination: "/fixtures", readOnly: true)
+        ]
+        let sandbox = ContainerRow(id: "sandbox-eval-04", name: "sandbox-eval-04", image: "python:3.13-slim", state: "running", status: "2 CPU",
+                                   ports: "8080 -> 8000", portMappings: [PortMapping(hostPort: 8080, containerPort: 8000)], details: sbDetails)
+
+        let graph = TopologyGraph.build(containers: [pg, sandbox], networkSubnets: ["net-mesh-0": "192.168.64.0/24"],
+                                        takenOverIDs: ["sandbox-eval-04"], snapshots: ["sandbox-eval-04": "local/sb:snap1"])
+        XCTAssertEqual(graph.clusters.count, 2)
+        XCTAssertEqual(graph.clusters[0].group, .standalone)
+        XCTAssertEqual(graph.clusters[1].group, .sandbox(agent: "claude-code", session: "#42"))
+        // Verify all four orthogonal wire kinds exist.
+        let kinds = Set(graph.edges.map(\.kind))
+        XCTAssertEqual(kinds, [.ingress, .network, .volumeRW, .mountRO])
+        // Shared-resource neighbor hints: focusing postgres reveals sandbox touching shared net/vol.
+        let focusPG = graph.focus(on: "postgres-17")
+        XCTAssertTrue(focusPG.primaryNodeIDs.contains("vol:vol-pgdata"))
+        XCTAssertTrue(focusPG.neighborNodeIDs.contains("sandbox-eval-04"))
+        XCTAssertFalse(focusPG.neighborEdgeIDs.isEmpty)
+        // Takeover freezes TTL and attaches snapshot metadata.
+        let sbNode = graph.workload(id: "sandbox-eval-04")
+        XCTAssertEqual(sbNode?.isTakenOver, true)
+        XCTAssertEqual(sbNode?.lease?.remainingLabel(at: now), "TTL FROZEN")
+        XCTAssertEqual(sbNode?.lease?.snapshotReference, "local/sb:snap1")
+        // Dependents query for blast radius.
+        XCTAssertEqual(graph.dependents(ofResource: "vol:vol-pgdata").count, 2)
+        // Agent context JSON export includes deterministic schema, actor, snapshot and shared neighbors.
+        let json = graph.agentContextJSON(for: "sandbox-eval-04", recentLogs: "line1\nline2")
+        XCTAssertTrue(json.contains("\"schema\" : \"harbor.context.v1\""))
+        XCTAssertTrue(json.contains("\"takenOver\" : true"))
+        XCTAssertTrue(json.contains("\"postgres-17\""))
+        XCTAssertTrue(json.contains("local/sb:snap1"))
+        // Duration parser handles units and raw seconds.
+        XCTAssertEqual(SandboxLease.parseDuration("900"), 900)
+        XCTAssertEqual(SandboxLease.parseDuration("15m"), 900)
+        XCTAssertEqual(SandboxLease.parseDuration("2h"), 7200)
+        XCTAssertNil(SandboxLease.parseDuration("bad"))
+    }
+    func testCommandDeckParserStaysLiteral() {
+        XCTAssertEqual(CommandDeckParser.parse("run -p 6379:6379 redis:7-alpine"),
+                       .run(arguments: ["run", "--detach", "-p", "6379:6379", "redis:7-alpine"], image: "redis:7-alpine"))
+        XCTAssertEqual(CommandDeckParser.parse("run -d --env 'SECRET=$(rm -rf /)' alpine"),
+                       .run(arguments: ["run", "-d", "--env", "SECRET=$(rm -rf /)", "alpine"], image: "alpine"))
+        XCTAssertEqual(CommandDeckParser.parse("pull nginx:alpine"), .pull(reference: "nginx:alpine"))
+        XCTAssertEqual(CommandDeckParser.parse("takeover sandbox-eval-04"), .takeover(containerName: "sandbox-eval-04"))
+        XCTAssertEqual(CommandDeckParser.parse("exec api-gateway /bin/bash"), .exec(containerName: "api-gateway", shell: ["/bin/bash"]))
+        XCTAssertEqual(CommandDeckParser.parse("container system df"), .native(arguments: ["system", "df"]))
+        XCTAssertEqual(CommandDeckParser.parse("postgres"), .search(query: "postgres"))
+        XCTAssertNotNil(CommandDeckParser.preview(for: CommandDeckParser.parse("run redis:7-alpine")))
+        XCTAssertNil(CommandDeckParser.preview(for: CommandDeckParser.parse("postgres")))
+    }
 }
 
 final class Chunks: @unchecked Sendable {
@@ -475,23 +505,18 @@ func XCTAssertThrowsError<T>(_ expression: @autoclosure () throws -> T) {
 @main struct HarborChecks {
     static func main() async throws {
         let suite = HarborCoreTests()
-        try suite.testNativeManagedContainerAndLegacyState()
+        try suite.testNativeManagedContainerAndPorts()
         try suite.testNativeImagesPreserveRegistryPort()
         suite.testImageReferencesKeepPortsAndDigests()
-        suite.testNativeBackendDoesNotUseDocker()
+        suite.testNativeBackendUsesConfiguredCLI()
         try suite.testTokenizerDoesNotEvaluateShell()
         suite.testNativeCatalogIncludesAllFeatureGroups()
         suite.testNativeHelpRejectsFallbackRootHelp()
-        suite.testDockerAlwaysTargetsExplicitSocket()
-        suite.testComposePreservesOverrideOrderAndWorkingDirectory()
-        suite.testComposeDirectoryFollowsFileOrder()
-        try suite.testDockerJSONLinesAndArray()
         try suite.testRunArgumentsKeepEnvironmentLiteral()
         try suite.testNativeDetailsAndStatsFrom150()
-        try suite.testRunFormOptionalFlags()
+        try suite.testRunFormFlags()
         try suite.testBuildNetworkAndVolumeForms()
-        suite.testComposeActionsTargetServices()
-        try suite.testContainerFilesAndDockerImport()
+        try suite.testContainerFiles()
         suite.testTextTablesAndResourceHelpers()
         try suite.testContainerFeaturesFrom160()
         try suite.testKubernetesClusters()
@@ -506,6 +531,8 @@ func XCTAssertThrowsError<T>(_ expression: @autoclosure () throws -> T) {
         try await suite.testNonzeroExitIsReported()
         try await suite.testTimeoutTerminatesProcess()
         try await suite.testCancellationTerminatesProcess()
-        print("PASS: 31 checks — native JSON, registry ports, image references, native isolation, tokenizer, command catalog, scoped help, Docker socket isolation, Compose paths, Compose file order, JSON, literal arguments, 1.5.0 details and stats, run form flags, build/network/volume forms, Compose services, container files and Docker import, text tables, 1.6.0 aliases, partial image lists and commit, Kubernetes clusters, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation")
+        suite.testTopologyGraphWiresAndSandboxTakeover()
+        suite.testCommandDeckParserStaysLiteral()
+        print("PASS: 28 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser")
     }
 }
