@@ -10,36 +10,82 @@ private struct OrbitAnchorKey: PreferenceKey {
     }
 }
 
-private enum OrbitFilter: String, CaseIterable, Identifiable {
+enum OrbitFilter: String, CaseIterable, Identifiable {
     case all = "All"
     case running = "Running"
+    case stopped = "Stopped"
     case sandboxes = "Sandboxes"
     var id: String { rawValue }
 }
 
-/// Primary spatial lens: living topology with six differentiated physical archetypes, four orthogonal optical wire
-/// styles with shared-resource neighbor hints, and a docked floating Workbench blade.
+enum OrbitMode: String, CaseIterable, Identifiable {
+    case topology = "Topology"
+    case matrix = "Matrix"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .topology: "point.3.connected.trianglepath.dotted"
+        case .matrix: "square.grid.2x2"
+        }
+    }
+}
+
+/// Primary spatial lens: compact intrinsic-width nodes floating directly on an open coordinate field so generous
+/// negative space belongs to sweeping Bezier optical wires, paired with a spatial Matrix batch mode and a 5-tab Workbench blade.
 struct OrbitView: View {
     @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var scheme
     @ViewState<OrbitFilter> private var filter: OrbitFilter = .all
+    @ViewState<OrbitMode> private var mode: OrbitMode = .topology
+    @ViewState<OrbitSort> private var sort: OrbitSort = .state
     @ViewState<String> private var search = ""
     @ViewState<Bool> private var bladeVisible = true
+    @ViewState<Bool> private var expandStopped = false
+    @ViewState<BladeTab> private var requestedTab: BladeTab = .overview
+    @ViewState<Set<String>> private var matrixSelection: Set<String> = []
+    @ViewState<String?> private var matrixAnchor: String?
 
-    private var filteredContainers: [ContainerRow] {
+    private var hasAnySandboxes: Bool {
+        store.containers.contains { SandboxLease.detect(for: $0, markedAgentIDs: store.markedAgentIDs) != nil }
+    }
+
+    private var availableFilters: [OrbitFilter] {
+        hasAnySandboxes ? OrbitFilter.allCases : [.all, .running, .stopped]
+    }
+
+    private var matchingContainers: [ContainerRow] {
         store.containers.filter { c in
             let matchesSearch = search.isEmpty || (c.name + " " + c.image).localizedCaseInsensitiveContains(search)
             guard matchesSearch else { return false }
             switch filter {
             case .all: return true
             case .running: return c.running
+            case .stopped: return !c.running
             case .sandboxes: return SandboxLease.detect(for: c, markedAgentIDs: store.markedAgentIDs) != nil
             }
         }
     }
 
+    /// In Topology mode, stopped containers collapse into a quiet bottom-left pill unless expanded or explicitly filtered.
+    private var topologyVisibleContainers: [ContainerRow] {
+        if filter == .stopped || expandStopped || !search.isEmpty {
+            return matchingContainers
+        }
+        let active = matchingContainers.filter { $0.running || $0.id == store.selectedOrbitTarget }
+        return active.isEmpty ? matchingContainers : active
+    }
+
+    private var collapsedStoppedContainers: [ContainerRow] {
+        guard mode == .topology, filter != .stopped, !expandStopped, search.isEmpty else { return [] }
+        let visibleIDs = Set(topologyVisibleContainers.map(\.id))
+        return matchingContainers.filter { !$0.running && !visibleIDs.contains($0.id) }
+    }
+
     private var graph: TopologyGraph {
-        if filter == .all && search.isEmpty { return store.topology }
+        buildGraph(for: mode == .topology ? topologyVisibleContainers : matchingContainers)
+    }
+
+    private func buildGraph(for rows: [ContainerRow]) -> TopologyGraph {
         var subnets: [String: String] = [:]
         if let raw = store.listing(["network", "list"]), let table = TextTable.parse(raw),
            let nameIdx = table.columns.firstIndex(where: { $0.contains("NAME") }),
@@ -49,7 +95,7 @@ struct OrbitView: View {
             }
         }
         return TopologyGraph.build(
-            containers: filteredContainers,
+            containers: rows,
             networkSubnets: subnets,
             markedAgentIDs: store.markedAgentIDs,
             takenOverIDs: store.takenOverIDs,
@@ -58,11 +104,12 @@ struct OrbitView: View {
     }
 
     private var effectiveTarget: String? {
+        let fullGraph = store.topology
         if let chosen = store.selectedOrbitTarget,
-           graph.workload(id: chosen) != nil || graph.resource(id: chosen) != nil {
+           fullGraph.workload(id: chosen) != nil || fullGraph.resource(id: chosen) != nil {
             return chosen
         }
-        return graph.workloads.first(where: \.isSandbox)?.id ?? graph.workloads.first?.id
+        return graph.workloads.first?.id ?? fullGraph.workloads.first?.id
     }
 
     var body: some View {
@@ -77,65 +124,73 @@ struct OrbitView: View {
             } else {
                 HStack(alignment: .top, spacing: 14) {
                     VStack(spacing: 10) {
-                        if store.containers.count > 3 || filter != .all || !search.isEmpty || store.containerError != nil || !bladeVisible {
-                            orbitFilterBar
-                        }
-                        if currentGraph.workloads.isEmpty {
-                            ContentUnavailableView("No Matching Containers", systemImage: "line.3.horizontal.decrease.circle",
-                                                   description: Text("Clear the filter or launch a new workload with ⌘K."))
-                                .opticalSlab(radius: 16, elevation: .resting)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        orbitToolbar
+                        if matchingContainers.isEmpty {
+                            ContentUnavailableView(
+                                "No Matching Containers",
+                                systemImage: "line.3.horizontal.decrease.circle",
+                                description: Text("Clear the filter or launch a workload with ⌘N or ⌘K.")
+                            )
+                            .opticalSlab(radius: 16, elevation: .resting)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if mode == .topology {
+                            openTopologyField(graph: currentGraph, focus: focus)
                         } else {
-                            topologyCanvas(graph: currentGraph, focus: focus)
+                            spatialMatrixField
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     if bladeVisible {
                         WorkbenchBlade(
-                            graph: currentGraph,
+                            graph: store.topology,
                             targetID: effectiveTarget,
-                            onSelect: { store.selectedOrbitTarget = $0 },
-                            onDelete: { container in
-                                store.confirm(
-                                    title: "Delete “\(container.name)”?",
-                                    message: "The container's writable layer is removed. Images and named volumes are kept.",
-                                    confirmTitle: container.running ? "Stop and Delete" : "Delete",
-                                    destructive: true
-                                ) { store.delete(container) }
+                            tab: $requestedTab,
+                            onSelect: { id in
+                                store.selectedOrbitTarget = id
+                                matrixSelection = [id]
                             },
+                            onDelete: confirmDeleteOne,
                             onClose: { bladeVisible = false }
                         )
-                        .frame(width: 344)
+                        .frame(width: 348)
                         .frame(maxHeight: .infinity)
                         .transition(.opacity)
                     }
                 }
-                .animation(.easeOut(duration: 0.18), value: bladeVisible)
-                .animation(.easeOut(duration: 0.16), value: effectiveTarget)
+                .animation(.easeOut(duration: 0.16), value: bladeVisible)
+                .animation(.easeOut(duration: 0.16), value: mode)
+                .animation(.easeOut(duration: 0.14), value: effectiveTarget)
+                .animation(.easeOut(duration: 0.16), value: expandStopped)
             }
         }
-        .onChange(of: store.selectedOrbitTarget) { _, newValue in
-            if newValue != nil && !bladeVisible { bladeVisible = true }
+        .onChange(of: hasAnySandboxes) { _, exists in
+            if !exists && filter == .sandboxes { filter = .all }
         }
-        .focusable()
-        .focusEffectDisabled()
-        .onKeyPress(phases: .down) { press in
-            handleOrbitKey(press, graph: currentGraph)
+        .onChange(of: store.selectedOrbitTarget) { _, newValue in
+            if let newValue {
+                if !bladeVisible { bladeVisible = true }
+                if matrixSelection.count <= 1 { matrixSelection = [newValue] }
+            }
+        }
+        .onChange(of: store.containers.map(\.id)) { _, ids in
+            matrixSelection.formIntersection(ids)
         }
     }
 
-    private var orbitFilterBar: some View {
+    // MARK: - Top Arena Sub-Bar
+
+    private var orbitToolbar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 3) {
-                ForEach(OrbitFilter.allCases) { item in
+                ForEach(availableFilters) { item in
                     let on = filter == item
                     Button { filter = item } label: {
-                        Text(item.rawValue)
+                        Text(filterLabel(item))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(on ? Color.harborInk : Color.harborSub)
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .background(on ? Color.white.opacity(scheme == .dark ? 0.14 : 0.88) : .clear, in: .capsule)
+                            .padding(.horizontal, 10).padding(.vertical, 4.5)
+                            .background(on ? Color.white.opacity(scheme == .dark ? 0.15 : 0.90) : .clear, in: .capsule)
                             .opticalHoverPill(cornerRadius: 999, active: on)
                     }
                     .buttonStyle(.plain)
@@ -147,13 +202,17 @@ struct OrbitView: View {
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Color.harborSub)
-                TextField("Filter topology…", text: $search)
+                TextField("Filter…", text: $search)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11.5))
-                    .frame(width: 140)
+                    .frame(width: 120)
                 if !search.isEmpty {
-                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(Color.harborSub) }
-                        .buttonStyle(.plain)
+                    Button { search = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.harborSub)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 5)
@@ -163,244 +222,328 @@ struct OrbitView: View {
 
             if let failure = store.containerError {
                 Label("Not refreshed", systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.harborTakeover)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.harborTakeover)
                     .help(failure)
             }
-            if !bladeVisible {
-                Button { bladeVisible = true } label: {
-                    Label("Workbench", systemImage: "sidebar.trailing")
+
+            if mode == .matrix {
+                Menu {
+                    Picker("Sort By", selection: $sort) {
+                        ForEach(OrbitSort.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
                         .font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .opticalHoverPill(cornerRadius: 999)
+                        .padding(.horizontal, 9).padding(.vertical, 6)
                 }
+                .menuStyle(.button)
                 .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                 .glassEffect(.clear.interactive(), in: .capsule)
-                .accessibilityIdentifier("orbit.showWorkbench")
+                .help("Sort containers")
             }
+
+            HStack(spacing: 3) {
+                ForEach(OrbitMode.allCases) { item in
+                    let on = mode == item
+                    Button { mode = item } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: item.icon).font(.system(size: 10.5, weight: .semibold))
+                            Text(item.rawValue).font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(on ? Color.harborInk : Color.harborSub)
+                        .padding(.horizontal, 10).padding(.vertical, 4.5)
+                        .background(on ? Color.white.opacity(scheme == .dark ? 0.15 : 0.90) : .clear, in: .capsule)
+                        .opticalHoverPill(cornerRadius: 999, active: on)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("orbit.mode.\(item.rawValue.lowercased())")
+                }
+            }
+            .padding(3)
+            .glassEffect(.clear.interactive(), in: .capsule)
+
+            Button { bladeVisible.toggle() } label: {
+                Image(systemName: "sidebar.trailing")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(bladeVisible ? Color.harborInk : Color.harborSub)
+                    .padding(.horizontal, 9).padding(.vertical, 6)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.clear.interactive(), in: .capsule)
+            .keyboardShortcut("i", modifiers: [.command, .option])
+            .help("Toggle Workbench inspector (⌥⌘I)")
+            .accessibilityIdentifier("orbit.toggleWorkbench")
         }
     }
 
-    private func topologyCanvas(graph: TopologyGraph, focus: TopologyGraph.FocusState) -> some View {
-        ScrollView {
-            HStack(alignment: .center, spacing: 26) {
-                // Column 1: Ingress Port Connector Jacks
-                if !graph.ingress.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ColumnSectionLabel("PORTS")
-                        ForEach(graph.ingress) { port in
-                            PortJackNode(
-                                node: port,
-                                focused: focus.primaryNodeIDs.contains(port.id),
-                                receded: focus.targetID != nil && !focus.primaryNodeIDs.contains(port.id),
-                                accent: portAccent(for: port, graph: graph)
-                            ) {
-                                store.selectedOrbitTarget = port.containerID
-                                bladeVisible = true
-                            }
-                            .anchorPreference(key: OrbitAnchorKey.self, value: .bounds) { [port.id: $0] }
-                        }
-                    }
-                    .frame(width: 104)
-                }
-
-                // Column 2: Magnetic Workload Clusters (Local Containers, Agent Containment Bays)
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(graph.clusters) { cluster in
-                        clusterView(cluster, graph: graph, focus: focus)
-                    }
-                }
-                .frame(minWidth: 260, maxWidth: 380)
-
-                // Column 3: Topology Resources (Network Bus Spines, Stacked Volume Platters, Etched RO Mount Plates)
-                if !graph.resources.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ColumnSectionLabel("TOPOLOGY")
-                        ForEach(graph.resources) { resource in
-                            resourceNodeView(resource, graph: graph, focus: focus)
-                                .anchorPreference(key: OrbitAnchorKey.self, value: .bounds) { [resource.id: $0] }
-                        }
-                    }
-                    .frame(width: 148)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 18)
-            .frame(maxWidth: .infinity, minHeight: 420)
-            .backgroundPreferenceValue(OrbitAnchorKey.self) { anchors in
-                GeometryReader { proxy in
-                    OpticalWireCanvas(graph: graph, focus: focus, anchors: anchors, proxy: proxy, dark: scheme == .dark)
-                }
-                .allowsHitTesting(false)
-            }
+    private func filterLabel(_ item: OrbitFilter) -> String {
+        switch item {
+        case .all: return "All (\(store.containers.count))"
+        case .running: return "Running (\(store.containers.filter(\.running).count))"
+        case .stopped: return "Stopped (\(store.containers.filter { !$0.running }.count))"
+        case .sandboxes:
+            let count = store.containers.filter { SandboxLease.detect(for: $0, markedAgentIDs: store.markedAgentIDs) != nil }.count
+            return "Sandboxes (\(count))"
         }
-        .scrollIndicators(.automatic)
+    }
+
+    // MARK: - Mode 1: Free-Floating Open-Wire Topology Field
+
+    private func openTopologyField(graph: TopologyGraph, focus: TopologyGraph.FocusState) -> some View {
+        let hiddenStopped = collapsedStoppedContainers
+
+        return ZStack(alignment: .bottom) {
+            GeometryReader { geo in
+                ScrollView {
+                    HStack(alignment: .center, spacing: 0) {
+                        if !graph.ingress.isEmpty {
+                            VStack(alignment: .trailing, spacing: 14) {
+                                ForEach(graph.ingress) { port in
+                                    CompactPortPill(
+                                        node: port,
+                                        focused: focus.primaryNodeIDs.contains(port.id),
+                                        receded: focus.targetID != nil && !focus.primaryNodeIDs.contains(port.id),
+                                        accent: portAccent(for: port, graph: graph)
+                                    ) {
+                                        selectContainer(port.containerID, tab: .overview)
+                                    }
+                                    .anchorPreference(key: OrbitAnchorKey.self, value: .bounds) { [port.id: $0] }
+                                }
+                            }
+                            Spacer(minLength: 52)
+                        } else {
+                            Spacer(minLength: 16)
+                        }
+
+                        // Compact, content-hugging container chips (no bloated outer wrapper boxes!)
+                        VStack(alignment: .center, spacing: 12) {
+                            ForEach(graph.workloads) { node in
+                                let isSelected = focus.targetID == node.id
+                                let isPrimary = focus.primaryNodeIDs.contains(node.id)
+                                let isNeighbor = focus.neighborNodeIDs.contains(node.id)
+                                let elevation: OpticalElevation = isSelected
+                                    ? .lifted
+                                    : ((focus.targetID == nil || isPrimary || isNeighbor) ? .resting : .recessed)
+
+                                CompactContainerChip(
+                                    node: node,
+                                    elevation: elevation,
+                                    isSelected: isSelected,
+                                    isNeighborHint: isNeighbor && !isPrimary,
+                                    busy: store.isBusy(node.id),
+                                    onSelect: { selectContainer(node.id, tab: .overview) },
+                                    onOpenTab: { tab in selectContainer(node.id, tab: tab) },
+                                    onDelete: { confirmDeleteOne(node.container) }
+                                )
+                                .anchorPreference(key: OrbitAnchorKey.self, value: .bounds) { [node.id: $0] }
+                            }
+                        }
+
+                        if !graph.resources.isEmpty {
+                            Spacer(minLength: 56)
+                            VStack(alignment: .leading, spacing: 12) {
+                                ForEach(graph.resources) { resource in
+                                    let isSelected = focus.targetID == resource.id
+                                    let isPrimary = focus.primaryNodeIDs.contains(resource.id)
+                                    let receded = focus.targetID != nil && !isPrimary
+                                    CompactResourceChip(
+                                        resource: resource,
+                                        selected: isSelected,
+                                        receded: receded
+                                    ) {
+                                        store.selectedOrbitTarget = resource.id
+                                        bladeVisible = true
+                                    }
+                                    .anchorPreference(key: OrbitAnchorKey.self, value: .bounds) { [resource.id: $0] }
+                                }
+                            }
+                        } else {
+                            Spacer(minLength: 16)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 18)
+                    .padding(.bottom, 54)
+                    .frame(minWidth: geo.size.width, minHeight: max(geo.size.height - 8, 340))
+                    .backgroundPreferenceValue(OrbitAnchorKey.self) { anchors in
+                        GeometryReader { proxy in
+                            OpticalWireCanvas(graph: graph, focus: focus, anchors: anchors, proxy: proxy, dark: scheme == .dark)
+                        }
+                        .allowsHitTesting(false)
+                    }
+                }
+                .scrollIndicators(.automatic)
+            }
+
+            // Quiet bottom bar: compact collapsed-stopped pill on the left, subtle hint on the right
+            HStack(spacing: 10) {
+                if !hiddenStopped.isEmpty {
+                    Button { expandStopped = true } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .bold))
+                            Text("\(hiddenStopped.count) Stopped")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("· Expand")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(Color.harborSub)
+                        }
+                        .padding(.horizontal, 11).padding(.vertical, 5.5)
+                        .opticalHoverPill(cornerRadius: 999)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.clear.interactive(), in: .capsule)
+                    .accessibilityIdentifier("orbit.stopped.expand")
+                } else if expandStopped && store.containers.contains(where: { !$0.running }) && filter != .stopped {
+                    Button { expandStopped = false } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .bold))
+                            Text("Hide Stopped")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .padding(.horizontal, 11).padding(.vertical, 5.5)
+                        .opticalHoverPill(cornerRadius: 999)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.clear.interactive(), in: .capsule)
+                    .accessibilityIdentifier("orbit.stopped.collapse")
+                }
+
+                Spacer()
+            }
+            .padding(.horizontal, 6)
+            .padding(.bottom, 4)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit.canvas")
     }
 
-    @ViewBuilder
-    private func clusterView(_ cluster: TopologyGraph.WorkloadCluster, graph: TopologyGraph, focus: TopologyGraph.FocusState) -> some View {
-        let anyTakenOver = cluster.nodes.contains(where: \.isTakenOver)
-        if cluster.group.isSandbox {
-            let timedLease = anyTakenOver ? nil : cluster.nodes.compactMap(\.lease).first(where: { $0.expiresAt != nil })
-            let lease = timedLease ?? cluster.nodes.first?.lease
-            ContainmentBay(title: cluster.group.title, takenOver: anyTakenOver, lease: lease) {
-                ForEach(cluster.nodes) { node in
-                    workloadSlab(node, index: workloadIndex(node, in: graph), focus: focus)
+    // MARK: - Mode 2: Spatial Matrix View (Multi-Select Batch Cleanup Without Leaving Orbit)
+
+    private var spatialMatrixField: some View {
+        let ordered = sort.ordered(matchingContainers)
+        let selectedRows = ordered.filter { matrixSelection.contains($0.id) }
+
+        return VStack(spacing: 10) {
+            if selectedRows.count > 1 {
+                HStack(spacing: 10) {
+                    Text("\(selectedRows.count) Selected")
+                        .font(.system(size: 12, weight: .bold))
+                    Text("⌘/⇧ multi-select")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Color.harborSub)
+                    Spacer()
+                    let stopped = selectedRows.filter { !$0.running && !store.isBusy($0.id) }
+                    let running = selectedRows.filter { $0.running && !store.isBusy($0.id) }
+                    if !stopped.isEmpty {
+                        Button("Start \(stopped.count)") { stopped.forEach { store.start($0) } }
+                            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                    }
+                    if !running.isEmpty {
+                        Button("Stop \(running.count)") { running.forEach { store.stop($0) } }
+                            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                        Button("Restart \(running.count)") { running.forEach { store.restart($0) } }
+                            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                    }
+                    Button("Delete \(selectedRows.count)") { confirmDeleteBatch(selectedRows) }
+                        .buttonStyle(OpticalButtonStyle(tone: .destructive, compact: true))
+                    Button("Clear") { matrixSelection = [] }
+                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
                 }
+                .padding(.horizontal, 13).padding(.vertical, 9)
+                .opticalSlab(radius: 12, elevation: .lifted, accent: .harbor)
             }
-        } else {
-            WorkloadPlinth(title: cluster.group.title, badge: cluster.group.badge) {
-                ForEach(cluster.nodes) { node in
-                    workloadSlab(node, index: workloadIndex(node, in: graph), focus: focus)
+
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 235, maximum: 360), spacing: 10)], spacing: 10) {
+                    ForEach(ordered) { container in
+                        let chosen = matrixSelection.contains(container.id) || (matrixSelection.isEmpty && effectiveTarget == container.id)
+                        MatrixContainerTile(
+                            container: container,
+                            isSelected: chosen,
+                            isSandbox: SandboxLease.detect(for: container, markedAgentIDs: store.markedAgentIDs) != nil,
+                            busy: store.isBusy(container.id),
+                            onClick: { handleMatrixClick(container, in: ordered) },
+                            onOpenTab: { tab in selectContainer(container.id, tab: tab) },
+                            onDelete: {
+                                let targets = matrixSelection.contains(container.id) && selectedRows.count > 1 ? selectedRows : [container]
+                                confirmDeleteBatch(targets)
+                            },
+                            batchTargets: matrixSelection.contains(container.id) && selectedRows.count > 1 ? selectedRows : [container]
+                        )
+                    }
                 }
+                .padding(4)
             }
+            .scrollIndicators(.automatic)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .accessibilityIdentifier("orbit.matrix")
     }
 
-    private func workloadSlab(_ node: TopologyGraph.WorkloadNode, index: Int?, focus: TopologyGraph.FocusState) -> some View {
-        let isSelected = focus.targetID == node.id
-        let isPrimary = focus.primaryNodeIDs.contains(node.id)
-        let isNeighbor = focus.neighborNodeIDs.contains(node.id)
-        let elevation: OpticalElevation = isSelected ? .lifted : ((focus.targetID == nil || isPrimary || isNeighbor) ? .resting : .recessed)
-
-        return ComputeSlabNode(
-            node: node,
-            elevation: elevation,
-            isSelected: isSelected,
-            isNeighborHint: isNeighbor && !isPrimary,
-            busy: store.isBusy(node.id),
-            keyHint: index.map { String($0 + 1) },
-            showHints: store.showKeyHints
-        ) {
-            store.selectedOrbitTarget = node.id
+    private func handleMatrixClick(_ item: ContainerRow, in ordered: [ContainerRow]) {
+        let modifiers = NSEvent.modifierFlags
+        if modifiers.contains(.command) {
+            if matrixSelection.contains(item.id) { matrixSelection.remove(item.id) }
+            else { matrixSelection.insert(item.id) }
+            matrixAnchor = item.id
+            if matrixSelection.count == 1, let single = matrixSelection.first {
+                store.selectedOrbitTarget = single
+            }
+        } else if modifiers.contains(.shift),
+                  let anchor = matrixAnchor ?? effectiveTarget,
+                  let from = ordered.firstIndex(where: { $0.id == anchor }),
+                  let to = ordered.firstIndex(where: { $0.id == item.id }) {
+            matrixSelection = Set(ordered[min(from, to)...max(from, to)].map(\.id))
+        } else {
+            matrixSelection = [item.id]
+            matrixAnchor = item.id
+            store.selectedOrbitTarget = item.id
             bladeVisible = true
         }
-        .anchorPreference(key: OrbitAnchorKey.self, value: .bounds) { [node.id: $0] }
     }
 
-    @ViewBuilder
-    private func resourceNodeView(_ resource: TopologyGraph.ResourceNode, graph: TopologyGraph, focus: TopologyGraph.FocusState) -> some View {
-        let isSelected = focus.targetID == resource.id
-        let isPrimary = focus.primaryNodeIDs.contains(resource.id)
-        let receded = focus.targetID != nil && !isPrimary
-        let firstNetID = graph.resources.first(where: { $0.kind == .network })?.id
-        let firstVolID = graph.resources.first(where: { $0.kind == .volume })?.id
-        let hint: String? = switch resource.kind {
-        case .network where resource.id == firstNetID: "N"
-        case .volume where resource.id == firstVolID: "V"
-        default: nil
-        }
-
-        switch resource.kind {
-        case .network:
-            NetworkBusNode(resource: resource, selected: isSelected, receded: receded, keyHint: hint, showHints: store.showKeyHints) {
-                store.selectedOrbitTarget = resource.id
-                bladeVisible = true
-            }
-        case .volume:
-            VolumeStackNode(resource: resource, selected: isSelected, receded: receded, keyHint: hint, showHints: store.showKeyHints) {
-                store.selectedOrbitTarget = resource.id
-                bladeVisible = true
-            }
-        case .readOnlyMount:
-            ReadOnlyMountNode(resource: resource, selected: isSelected, receded: receded) {
-                store.selectedOrbitTarget = resource.id
-                bladeVisible = true
-            }
-        case .writableMount:
-            VolumeStackNode(resource: resource, selected: isSelected, receded: receded, keyHint: nil, showHints: false, isBindMount: true) {
-                store.selectedOrbitTarget = resource.id
-                bladeVisible = true
-            }
-        }
+    private func selectContainer(_ id: String, tab: BladeTab) {
+        requestedTab = tab
+        store.selectedOrbitTarget = id
+        matrixSelection = [id]
+        bladeVisible = true
     }
 
-    private func workloadIndex(_ node: TopologyGraph.WorkloadNode, in graph: TopologyGraph) -> Int? {
-        guard let idx = graph.workloads.firstIndex(where: { $0.id == node.id }), idx < 9 else { return nil }
-        return idx
+    private func confirmDeleteOne(_ container: ContainerRow) {
+        confirmDeleteBatch([container])
+    }
+
+    private func confirmDeleteBatch(_ targets: [ContainerRow]) {
+        guard !targets.isEmpty else { return }
+        let anyRunning = targets.contains(where: \.running)
+        store.confirm(
+            title: targets.count == 1 ? "Delete “\(targets[0].name)”?" : "Delete \(targets.count) containers?",
+            message: "Writable container layers are removed. Images and named volumes are kept.",
+            confirmTitle: anyRunning ? "Stop and Delete" : "Delete",
+            destructive: true
+        ) {
+            targets.forEach { store.delete($0) }
+            matrixSelection.subtract(targets.map(\.id))
+        }
     }
 
     private func portAccent(for port: TopologyGraph.IngressNode, graph: TopologyGraph) -> Color {
         guard let w = graph.workload(id: port.containerID) else { return .harborLive }
-        if w.isTakenOver { return .harborTakeover }
         if w.isSandbox { return .harborAgent }
         return port.running ? .harborLive : .harborSub
     }
 
-    /// Deterministic keyboard navigation matching the visible Key Hints (`1`–`9`, `N`, `V`, `G`, `S`, `T`, `K`, `C`).
-    private func handleOrbitKey(_ press: KeyPress, graph: TopologyGraph) -> KeyPress.Result {
-        guard press.modifiers.isEmpty,
-              !store.commandDeckOpen,
-              store.sheet == nil,
-              !store.activityExpanded,
-              store.confirmation == nil else { return .ignored }
-        if let firstResponder = NSApp.keyWindow?.firstResponder, firstResponder is NSText { return .ignored }
-        let ch = press.characters.lowercased()
-        if let num = Int(ch), (1...9).contains(num), num <= graph.workloads.count {
-            store.selectedOrbitTarget = graph.workloads[num - 1].id
-            bladeVisible = true
-            return .handled
-        }
-        switch ch {
-        case "n":
-            let nets = graph.resources.filter { $0.kind == .network }
-            guard !nets.isEmpty else { break }
-            if let current = store.selectedOrbitTarget, let idx = nets.firstIndex(where: { $0.id == current }) {
-                store.selectedOrbitTarget = nets[(idx + 1) % nets.count].id
-            } else {
-                store.selectedOrbitTarget = nets[0].id
-            }
-            bladeVisible = true
-            return .handled
-        case "v":
-            let vols = graph.resources.filter { $0.kind == .volume }
-            guard !vols.isEmpty else { break }
-            if let current = store.selectedOrbitTarget, let idx = vols.firstIndex(where: { $0.id == current }) {
-                store.selectedOrbitTarget = vols[(idx + 1) % vols.count].id
-            } else {
-                store.selectedOrbitTarget = vols[0].id
-            }
-            bladeVisible = true
-            return .handled
-        case "g":
-            if let id = effectiveTarget, let node = graph.workload(id: id) {
-                if node.isTakenOver { store.releaseTakeover(node.container) }
-                else { store.takeOver(node.container) }
-                return .handled
-            }
-        case "s":
-            if let id = effectiveTarget, let node = graph.workload(id: id), !store.isBusy(id) {
-                node.container.running ? store.stop(node.container) : store.start(node.container)
-                return .handled
-            }
-        case "t":
-            if let id = effectiveTarget, let node = graph.workload(id: id), node.container.running {
-                store.openShell(node.container)
-                return .handled
-            }
-        case "k":
-            if let id = effectiveTarget, let node = graph.workload(id: id), !store.isBusy(id) {
-                store.present(.commit(node.container))
-                return .handled
-            }
-        case "c":
-            store.copyAgentContext(for: effectiveTarget)
-            return .handled
-        default:
-            break
-        }
-        return .ignored
-    }
-
     private var emptyOrbit: some View {
         VStack(spacing: 18) {
-            Image(systemName: "cube.transparent")
+            Image(systemName: "point.3.connected.trianglepath.dotted")
                 .font(.system(size: 36, weight: .light))
                 .foregroundStyle(Color.harborSub)
             VStack(spacing: 6) {
                 Text("Orbit Space Ready").font(.system(size: 18, weight: .semibold))
-                Text("Run a container or let an agent spawn a sandbox. Live ports, networks, volumes and mounts connect here automatically.")
+                Text("Run a container or pull an OCI image. Live ports, networks, volumes and mounts wire together here automatically.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(Color.harborSub)
                     .multilineTextAlignment(.center)
@@ -410,7 +553,7 @@ struct OrbitView: View {
                 Button("Run Container") { store.present(.run(RunOptions())) }
                     .buttonStyle(OpticalButtonStyle(tone: .primary))
                     .accessibilityIdentifier("orbit.empty.run")
-                Button("Open Command Deck (⌘K)") { store.openCommandDeck() }
+                Button("Command Deck (⌘K)") { store.openCommandDeck() }
                     .buttonStyle(OpticalButtonStyle(tone: .neutral))
                     .accessibilityIdentifier("orbit.empty.commandDeck")
                 Button("Pull Image") { store.present(.pull) }
@@ -424,7 +567,7 @@ struct OrbitView: View {
     }
 }
 
-// MARK: - Four Orthogonal Optical Wire Renderer
+// MARK: - Sweeping Bezier Optical Wire Renderer
 
 private struct OpticalWireCanvas: View {
     let graph: TopologyGraph
@@ -435,61 +578,65 @@ private struct OpticalWireCanvas: View {
 
     var body: some View {
         Canvas { context, _ in
-            // Draw dim unfocused edges first, then secondary shared-resource neighbor hints, then primary focused wires on top.
-            let ordered = graph.edges.sorted { a, b in
-                edgePriority(a) < edgePriority(b)
-            }
+            let ordered = graph.edges.sorted { edgePriority($0) < edgePriority($1) }
             for edge in ordered {
                 guard let aAnchor = anchors[edge.fromID], let bAnchor = anchors[edge.toID] else { continue }
                 let rectA = proxy[aAnchor]
                 let rectB = proxy[bAnchor]
                 let start = CGPoint(x: rectA.maxX, y: rectA.midY)
                 let end = CGPoint(x: rectB.minX, y: rectB.midY)
-                let dx = max(24, (end.x - start.x) * 0.5)
+                let dx = max(28, (end.x - start.x) * 0.52)
 
                 var path = Path()
                 path.move(to: start)
                 path.addCurve(to: end, control1: CGPoint(x: start.x + dx, y: start.y), control2: CGPoint(x: end.x - dx, y: end.y))
 
+                let isDefaultNet = edge.toID == "net:default"
                 let isPrimary = focus.targetID == nil || focus.primaryEdgeIDs.contains(edge.id)
                 let isNeighbor = focus.neighborEdgeIDs.contains(edge.id)
 
                 if !isPrimary && !isNeighbor {
-                    let idle = dark ? Color(hex: 0xD2E0FF).opacity(0.14) : Color(hex: 0x26345C).opacity(0.14)
+                    let idleAlpha = isDefaultNet ? 0.08 : 0.16
+                    let idle = dark ? Color(hex: 0xC8D8FF).opacity(idleAlpha) : Color(hex: 0x22325C).opacity(idleAlpha)
                     context.stroke(path, with: .color(idle), style: strokeStyle(for: edge.kind, emphasized: false))
                     continue
                 }
 
                 let wireColor = color(for: edge, isNeighbor: isNeighbor)
-                let style = strokeStyle(for: edge.kind, emphasized: isPrimary && !isNeighbor)
-                context.stroke(path, with: .color(wireColor.opacity(isNeighbor ? 0.48 : 0.90)), style: style)
+                let defaultMuted = isDefaultNet && focus.targetID != "net:default"
+                let strokeAlpha = isNeighbor ? 0.38 : (defaultMuted ? 0.42 : 0.94)
+                let style = strokeStyle(for: edge.kind, emphasized: isPrimary && !isNeighbor && !defaultMuted)
 
-                // Terminal geometry encodes connection semantics:
-                // - volumeRW: solid filled discs (stateful write dependency)
-                // - mountRO: hollow stroked rings (read-only borrow)
-                // - ingress: directional chevron/dot on destination
-                // - network: crisp socket dot on bus spine
-                let dotOpacity = isNeighbor ? 0.55 : 1.0
+                // Soft luminous optical halo under primary focused wires.
+                if isPrimary && !isNeighbor && !defaultMuted && focus.targetID != nil {
+                    var glowStyle = style
+                    glowStyle.lineWidth += 4.5
+                    context.stroke(path, with: .color(wireColor.opacity(dark ? 0.20 : 0.16)), style: glowStyle)
+                }
+
+                context.stroke(path, with: .color(wireColor.opacity(strokeAlpha)), style: style)
+
+                let dotOpacity = isNeighbor ? 0.48 : (defaultMuted ? 0.48 : 1.0)
                 switch edge.kind {
                 case .volumeRW:
                     fillDot(at: start, radius: 3.0, color: wireColor.opacity(dotOpacity), in: &context)
                     fillDot(at: end, radius: 3.2, color: wireColor.opacity(dotOpacity), in: &context)
                 case .mountRO:
-                    strokeRing(at: start, radius: 3.0, color: wireColor.opacity(dotOpacity), in: &context)
-                    strokeRing(at: end, radius: 3.0, color: wireColor.opacity(dotOpacity), in: &context)
+                    strokeRing(at: start, radius: 2.9, color: wireColor.opacity(dotOpacity), in: &context)
+                    strokeRing(at: end, radius: 2.9, color: wireColor.opacity(dotOpacity), in: &context)
                 case .ingress:
-                    fillDot(at: start, radius: 2.4, color: wireColor.opacity(dotOpacity), in: &context)
+                    fillDot(at: start, radius: 2.5, color: wireColor.opacity(dotOpacity), in: &context)
                     drawArrowhead(at: end, color: wireColor.opacity(dotOpacity), in: &context)
                 case .network:
-                    fillDot(at: start, radius: 2.3, color: wireColor.opacity(dotOpacity), in: &context)
-                    fillDot(at: end, radius: 2.8, color: Color.harborBus.opacity(dotOpacity), in: &context)
+                    fillDot(at: start, radius: 2.4, color: wireColor.opacity(dotOpacity), in: &context)
+                    fillDot(at: end, radius: 2.9, color: Color.harborBus.opacity(dotOpacity), in: &context)
                 }
             }
         }
     }
 
     private func edgePriority(_ edge: TopologyGraph.Edge) -> Int {
-        if focus.primaryEdgeIDs.contains(edge.id) { return 2 }
+        if focus.primaryEdgeIDs.contains(edge.id) { return edge.toID == "net:default" ? 2 : 3 }
         if focus.neighborEdgeIDs.contains(edge.id) { return 1 }
         return 0
     }
@@ -497,23 +644,28 @@ private struct OpticalWireCanvas: View {
     private func strokeStyle(for kind: TopologyGraph.WireKind, emphasized: Bool) -> StrokeStyle {
         switch kind {
         case .ingress:
-            return StrokeStyle(lineWidth: emphasized ? 1.55 : 1.1, lineCap: .round)
+            return StrokeStyle(lineWidth: emphasized ? 1.85 : 1.15, lineCap: .round)
         case .network:
-            return StrokeStyle(lineWidth: emphasized ? 1.65 : 1.15, lineCap: .round)
+            return StrokeStyle(lineWidth: emphasized ? 1.80 : 1.15, lineCap: .round)
         case .volumeRW:
-            return StrokeStyle(lineWidth: emphasized ? 2.25 : 1.35, lineCap: .round)
+            return StrokeStyle(lineWidth: emphasized ? 2.30 : 1.30, lineCap: .round)
         case .mountRO:
-            return StrokeStyle(lineWidth: emphasized ? 1.45 : 1.05, lineCap: .round, dash: [4, 4])
+            return StrokeStyle(lineWidth: emphasized ? 1.65 : 1.10, lineCap: .round, dash: [4.5, 3.5])
         }
     }
 
     private func color(for edge: TopologyGraph.Edge, isNeighbor: Bool) -> Color {
-        if let owner = graph.workload(id: edge.containerID) {
-            if owner.isTakenOver { return .harborTakeover }
-            if owner.isSandbox { return .harborAgent }
+        switch edge.kind {
+        case .ingress:
+            if let owner = graph.workload(id: edge.containerID), owner.isSandbox { return .harborAgent }
+            return .harborLive
+        case .network:
+            return .harborBus
+        case .volumeRW:
+            return .harborDisk
+        case .mountRO:
+            return isNeighbor ? .harborSub : .harbor
         }
-        if edge.kind == .network && !isNeighbor { return .harborBus }
-        return dark ? Color(hex: 0xE6EEFF) : Color(hex: 0x1E2A4E)
     }
 
     private func fillDot(at point: CGPoint, radius: CGFloat, color: Color, in context: inout GraphicsContext) {
@@ -523,8 +675,8 @@ private struct OpticalWireCanvas: View {
 
     private func strokeRing(at point: CGPoint, radius: CGFloat, color: Color, in context: inout GraphicsContext) {
         let rect = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
-        context.fill(Path(ellipseIn: rect), with: .color(dark ? Color(hex: 0x0C101A) : Color(hex: 0xE6EDF7)))
-        context.stroke(Path(ellipseIn: rect), with: .color(color), lineWidth: 1.4)
+        context.fill(Path(ellipseIn: rect), with: .color(dark ? Color(hex: 0x090D18) : Color(hex: 0xEEF2FB)))
+        context.stroke(Path(ellipseIn: rect), with: .color(color), lineWidth: 1.5)
     }
 
     private func drawArrowhead(at point: CGPoint, color: Color, in context: inout GraphicsContext) {
@@ -532,26 +684,14 @@ private struct OpticalWireCanvas: View {
         arrow.move(to: CGPoint(x: point.x - 5.5, y: point.y - 3.2))
         arrow.addLine(to: point)
         arrow.addLine(to: CGPoint(x: point.x - 5.5, y: point.y + 3.2))
-        context.stroke(arrow, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        context.stroke(arrow, with: .color(color), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
     }
 }
 
-// MARK: - Six Distinct Physical Entity Archetypes
+// MARK: - Compact Content-Hugging Spatial Nodes
 
-private struct ColumnSectionLabel: View {
-    let title: String
-    init(_ title: String) { self.title = title }
-    var body: some View {
-        Text(title)
-            .font(.system(size: 9, weight: .bold))
-            .tracking(1.1)
-            .foregroundStyle(Color.harborSub.opacity(0.75))
-            .padding(.leading, 4)
-    }
-}
-
-/// Archetype 1: Optical Port Connector Jack (pill endpoint with glowing socket ring).
-private struct PortJackNode: View {
+/// Compact Ingress Port Connector Pill.
+private struct CompactPortPill: View {
     let node: TopologyGraph.IngressNode
     let focused: Bool
     let receded: Bool
@@ -561,1054 +701,382 @@ private struct PortJackNode: View {
     @ViewState<Bool> private var hovering = false
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
             Button(action: onSelect) {
-                HStack(spacing: 4) {
-                    Text(node.label)
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Color.harborInk)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .frame(maxHeight: .infinity)
-                .contentShape(.rect)
+                Text(node.label)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Color.harborInk)
+                    .lineLimit(1)
             }
             .buttonStyle(.plain)
 
             if let url = node.port.url, node.running {
                 Button { NSWorkspace.shared.open(url) } label: {
                     Image(systemName: "arrow.up.forward")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(Color.harborSub)
-                        .frame(width: 18, height: 18)
-                        .opticalHoverPill(cornerRadius: 999)
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(focused ? accent : Color.harborSub)
                 }
                 .buttonStyle(.plain)
                 .help("Open \(url.absoluteString)")
             }
 
-            Button(action: onSelect) {
-                Circle()
-                    .fill(focused ? accent : .clear)
-                    .frame(width: 7, height: 7)
-                    .overlay { Circle().strokeBorder(focused ? accent : Color.harborSub.opacity(0.6), lineWidth: 1.4) }
-                    .shadow(color: focused ? accent.opacity(0.7) : .clear, radius: 4)
-                    .frame(width: 12, height: 24)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
+            Circle()
+                .fill(focused && node.running ? accent : .clear)
+                .frame(width: 6.5, height: 6.5)
+                .overlay { Circle().strokeBorder(focused ? accent : Color.harborSub.opacity(0.65), lineWidth: 1.4) }
+                .shadow(color: focused && node.running ? accent.opacity(0.7) : .clear, radius: 4)
         }
-        .padding(.leading, 11).padding(.trailing, 8)
-        .frame(height: 32)
+        .padding(.horizontal, 10)
+        .frame(height: 30)
         .background(
-            Capsule()
-                .fill(scheme == .dark ? Color(hex: 0x161A26).opacity(focused ? 0.85 : (hovering ? 0.74 : 0.62))
-                                      : Color.white.opacity(focused ? 0.90 : (hovering ? 0.82 : 0.66)))
+            Capsule().fill(scheme == .dark ? Color(hex: 0x161D31).opacity(focused ? 0.92 : 0.78)
+                                           : Color.white.opacity(focused ? 0.95 : 0.84))
         )
         .overlay {
             Capsule().strokeBorder(
-                focused ? accent.opacity(0.72) : Color.white.opacity(scheme == .dark ? (hovering ? 0.36 : 0.22) : (hovering ? 1.0 : 0.9)),
+                focused ? accent.opacity(0.80) : Color.white.opacity(scheme == .dark ? (hovering ? 0.32 : 0.16) : 0.90),
                 lineWidth: 1
             )
-            .allowsHitTesting(false)
         }
-        .opacity(receded ? 0.45 : 1)
-        .contentShape(.capsule)
+        .shadow(color: focused ? accent.opacity(0.20) : .black.opacity(scheme == .dark ? 0.25 : 0.06), radius: 7, y: 3)
+        .opacity(receded ? 0.44 : 1)
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.10), value: hovering)
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(node.accessibilityID)
-        .accessibilityLabel("Port \(node.port.hostPort) to \(node.port.containerPort)")
     }
 }
 
-/// Live 1-second TTL ticker used only when an agent sandbox has an active countdown lease.
-private struct LiveLeaseText: View {
-    let lease: SandboxLease?
-    let prefix: String
-    let fallback: String
-    init(lease: SandboxLease?, prefix: String = "", fallback: String) {
-        self.lease = lease
-        self.prefix = prefix
-        self.fallback = fallback
-    }
-    var body: some View {
-        if let lease, lease.expiresAt != nil, !lease.takenOver {
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                Text(prefix + lease.remainingLabel(at: ctx.date))
-            }
-        } else {
-            Text(prefix + (lease?.remainingLabel() ?? fallback))
-        }
-    }
-}
-
-/// Live 1-second TTL depletion gauge bar for agent sandboxes.
-private struct LiveLeaseGauge: View {
-    let lease: SandboxLease
-    var body: some View {
-        if lease.expiresAt != nil && !lease.takenOver {
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                bar(fraction: lease.fractionRemaining(at: ctx.date) ?? 0)
-            }
-        } else if let fraction = lease.fractionRemaining() {
-            bar(fraction: fraction)
-        }
-    }
-    private func bar(fraction: Double) -> some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.10))
-                Capsule()
-                    .fill(lease.takenOver ? Color.harborTakeover : Color.harborAgent)
-                    .frame(width: max(4, geo.size.width * fraction))
-            }
-        }
-        .frame(height: 2.5)
-        .padding(.top, 2)
-    }
-}
-
-/// Archetype 2A: Architectural Recessed Plinth for local container workloads.
-private struct WorkloadPlinth<Content: View>: View {
-    let title: String
-    let badge: String
-    @ViewBuilder var content: Content
+/// Compact, tight Container Chip (`192pt`, zero bloated `1fr` internal padding, inline hover actions & full context menu).
+private struct CompactContainerChip: View {
+    @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let dark = scheme == .dark
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 9.5, weight: .bold))
-                    .tracking(0.5)
-                    .foregroundStyle(Color.harborSub)
-                    .lineLimit(1)
-                Spacer()
-                Text(badge)
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Color.harborSub)
-                    .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(Color.white.opacity(dark ? 0.08 : 0.55), in: .capsule)
-            }
-            .padding(.horizontal, 2)
-            content
-        }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(dark ? Color(hex: 0x0E121C).opacity(0.42) : Color.white.opacity(0.32))
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .strokeBorder(dark ? Color.white.opacity(0.11) : Color(hex: 0x1E2A4E).opacity(0.10), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-    }
-}
-
-/// Archetype 3: Bracketed Optical Containment Bay for Agent Sandboxes (reticle corners + dashed/locked perimeter).
-private struct ContainmentBay<Content: View>: View {
-    let title: String
-    let takenOver: Bool
-    let lease: SandboxLease?
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        let accent: Color = takenOver ? .harborTakeover : .harborAgent
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 9.5, weight: .bold))
-                    .tracking(0.4)
-                    .foregroundStyle(Color.harborSub)
-                    .lineLimit(1)
-                Spacer()
-                Group {
-                    if takenOver {
-                        Text("HUMAN LOCK")
-                    } else {
-                        LiveLeaseText(lease: lease, fallback: "SANDBOX")
-                    }
-                }
-                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(accent)
-                .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(accent.opacity(0.16), in: .capsule)
-                .overlay { Capsule().strokeBorder(accent.opacity(0.38), lineWidth: 0.8) }
-            }
-            .padding(.horizontal, 2)
-            content
-        }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(accent.opacity(0.055))
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(accent.opacity(takenOver ? 0.55 : 0.36),
-                              style: StrokeStyle(lineWidth: 1.1, dash: takenOver ? [] : [5, 4]))
-                .allowsHitTesting(false)
-        }
-        .overlay {
-            BayReticleCorners(color: accent).allowsHitTesting(false)
-        }
-    }
-}
-
-/// Precision corner calibration ticks drawn around an Agent Containment Bay.
-private struct BayReticleCorners: View {
-    let color: Color
-    var body: some View {
-        Canvas { context, size in
-            let len: CGFloat = 8
-            var path = Path()
-            // Top-left
-            path.move(to: CGPoint(x: 1, y: len)); path.addLine(to: CGPoint(x: 1, y: 1)); path.addLine(to: CGPoint(x: len, y: 1))
-            // Top-right
-            path.move(to: CGPoint(x: size.width - len, y: 1)); path.addLine(to: CGPoint(x: size.width - 1, y: 1)); path.addLine(to: CGPoint(x: size.width - 1, y: len))
-            // Bottom-left
-            path.move(to: CGPoint(x: 1, y: size.height - len)); path.addLine(to: CGPoint(x: 1, y: size.height - 1)); path.addLine(to: CGPoint(x: len, y: size.height - 1))
-            // Bottom-right
-            path.move(to: CGPoint(x: size.width - len, y: size.height - 1)); path.addLine(to: CGPoint(x: size.width - 1, y: size.height - 1)); path.addLine(to: CGPoint(x: size.width - 1, y: size.height - len))
-            context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
-        }
-    }
-}
-
-/// Archetype 2B: Thick Sculptural 3D Compute Glass Monolith representing one container.
-private struct ComputeSlabNode: View {
     let node: TopologyGraph.WorkloadNode
     let elevation: OpticalElevation
     let isSelected: Bool
     let isNeighborHint: Bool
     let busy: Bool
-    let keyHint: String?
-    let showHints: Bool
     let onSelect: () -> Void
+    let onOpenTab: (BladeTab) -> Void
+    let onDelete: () -> Void
     @ViewState<Bool> private var hovering = false
 
-    private var accentColor: Color? {
-        if node.isTakenOver { return .harborTakeover }
-        if node.isSandbox { return .harborAgent }
-        if isNeighborHint { return .harborBus }
-        return nil
-    }
-
     private var jewelColor: Color {
-        if node.isTakenOver { return .harborTakeover }
         if node.isSandbox { return .harborAgent }
         return node.container.running ? .harborLive : .harborSub.opacity(0.6)
     }
 
+    private var accentColor: Color? {
+        if isSelected { return node.isSandbox ? .harborAgent : .harbor }
+        if isNeighborHint { return .harborBus }
+        return nil
+    }
+
+    private var shortImage: String {
+        let parts = ImageReference.displayParts(node.container.image, digest: "")
+        return parts.badge.isEmpty || parts.isDigestBadge ? parts.name : "\(parts.name):\(parts.badge)"
+    }
+
     var body: some View {
+        let c = node.container
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
                     Circle()
                         .fill(jewelColor)
                         .frame(width: 7, height: 7)
-                        .shadow(color: node.container.running ? jewelColor.opacity(0.75) : .clear, radius: 4)
-                    Text(node.container.name)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .shadow(color: c.running ? jewelColor.opacity(0.75) : .clear, radius: 4)
+                    Text(c.name)
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Color.harborInk)
                         .lineLimit(1)
-                    Spacer(minLength: 6)
+                    Spacer(minLength: 4)
                     if busy {
                         ProgressView().controlSize(.mini)
-                    } else if isNeighborHint {
-                        Text("SHARED")
-                            .font(.system(size: 8, weight: .bold, design: .monospaced))
-                            .foregroundStyle(Color.harborBus)
-                            .padding(.horizontal, 5).padding(.vertical, 1.5)
-                            .background(Color.harborBus.opacity(0.14), in: .capsule)
-                    } else {
-                        Text(node.container.state.uppercased())
-                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(node.container.running ? jewelColor : Color.harborSub)
-                    }
-                }
-                HStack(spacing: 8) {
-                    Text(node.container.image)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(Color.harborSub)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    if let lease = node.lease {
-                        LiveLeaseText(lease: lease, fallback: "AGENT")
-                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(node.isTakenOver ? Color.harborTakeover : Color.harborAgent)
-                    } else {
-                        Text(node.container.status)
-                            .font(.system(size: 9.5, design: .monospaced))
+                    } else if hovering {
+                        HStack(spacing: 3) {
+                            if c.running {
+                                Button { store.openShell(c) } label: {
+                                    Image(systemName: "terminal")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .frame(width: 20, height: 18)
+                                        .background(Color.white.opacity(scheme == .dark ? 0.12 : 0.75), in: RoundedRectangle(cornerRadius: 5))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Open Shell")
+                            }
+                            Button { c.running ? store.stop(c) : store.start(c) } label: {
+                                Image(systemName: c.running ? "stop.fill" : "play.fill")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(c.running ? Color.harborInk : Color.harborLive)
+                                    .frame(width: 20, height: 18)
+                                    .background(Color.white.opacity(scheme == .dark ? 0.12 : 0.75), in: RoundedRectangle(cornerRadius: 5))
+                            }
+                            .buttonStyle(.plain)
+                            .help(c.running ? "Stop" : "Start")
+                        }
+                    } else if let lease = node.lease {
+                        SandboxTTLBadge(lease: lease)
+                    } else if !c.running {
+                        Text("Stopped")
+                            .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(Color.harborSub)
-                            .lineLimit(1)
                     }
                 }
-                // Live TTL depletion gauge bar on Agent Sandboxes.
-                if let lease = node.lease, lease.fractionRemaining() != nil {
-                    LiveLeaseGauge(lease: lease)
-                }
-            }
-            .padding(.horizontal, 11).padding(.vertical, 9)
-            .opticalSlab(radius: 11, elevation: elevation, accent: isSelected || node.isSandbox || isNeighborHint ? accentColor : nil)
-            .overlay {
-                if hovering && !isSelected {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.42), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if showHints, let keyHint {
-                    KeyHintBadge(key: keyHint).offset(x: 5, y: -6)
-                }
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.10), value: hovering)
-        .accessibilityIdentifier(node.accessibilityID)
-        .accessibilityLabel("\(node.container.name), \(node.container.state), \(node.isSandbox ? "agent sandbox" : "container")")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
 
-/// Archetype 4: Network Optical Bus Rail (cyan routing spine, visually distinct from compute slabs).
-private struct NetworkBusNode: View {
-    let resource: TopologyGraph.ResourceNode
-    let selected: Bool
-    let receded: Bool
-    let keyHint: String?
-    let showHints: Bool
-    let onSelect: () -> Void
-    @Environment(\.colorScheme) private var scheme
-    @ViewState<Bool> private var hovering = false
-
-    var body: some View {
-        let dark = scheme == .dark
-        let shape = UnevenRoundedRectangle(topLeadingRadius: 5, bottomLeadingRadius: 5, bottomTrailingRadius: 12, topTrailingRadius: 12, style: .continuous)
-        Button(action: onSelect) {
-            HStack(spacing: 0) {
-                Rectangle().fill(Color.harborBus).frame(width: 3.5)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("NET BUS")
-                        .font(.system(size: 8, weight: .bold))
-                        .tracking(0.8)
-                        .foregroundStyle(Color.harborBus)
-                    Text(resource.name)
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Color.harborInk)
-                        .lineLimit(1)
-                    if !resource.detail.isEmpty {
-                        Text(resource.detail)
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(Color.harborSub)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.horizontal, 9).padding(.vertical, 7)
-                Spacer(minLength: 0)
-            }
-            .background(
-                LinearGradient(
-                    colors: [Color.harborBus.opacity(dark ? 0.16 : 0.12),
-                             dark ? Color(hex: 0x161A26).opacity(hovering ? 0.84 : 0.72) : Color.white.opacity(hovering ? 0.88 : 0.75)],
-                    startPoint: .leading, endPoint: .trailing
-                ),
-                in: shape
-            )
-            .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(Color.harborBus.opacity(selected ? 0.85 : (hovering ? 0.62 : 0.35)), lineWidth: selected ? 1.4 : 1)
-            }
-            .opacity(receded ? 0.48 : 1)
-            .offset(y: selected ? -3 : 0)
-            .overlay(alignment: .topTrailing) {
-                if showHints, let keyHint {
-                    KeyHintBadge(key: keyHint).offset(x: 5, y: -6)
-                }
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.10), value: hovering)
-        .accessibilityIdentifier(resource.accessibilityID)
-        .accessibilityLabel("Network \(resource.name), \(resource.attachedContainerIDs.count) containers")
-    }
-}
-
-/// Archetype 5: Stacked Glass Storage Platters (3-tier disk silhouette for persistent Volumes).
-private struct VolumeStackNode: View {
-    let resource: TopologyGraph.ResourceNode
-    let selected: Bool
-    let receded: Bool
-    let keyHint: String?
-    let showHints: Bool
-    var isBindMount: Bool = false
-    let onSelect: () -> Void
-    @Environment(\.colorScheme) private var scheme
-    @ViewState<Bool> private var hovering = false
-
-    var body: some View {
-        let dark = scheme == .dark
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Text(isBindMount ? "RW MOUNT" : "VOLUME")
-                        .font(.system(size: 8, weight: .bold))
-                        .tracking(0.8)
-                        .foregroundStyle(Color.harborSub)
-                    Spacer()
-                    Text("\(resource.attachedContainerIDs.count) ref\(resource.attachedContainerIDs.count == 1 ? "" : "s")")
-                        .font(.system(size: 8.5, design: .monospaced))
-                        .foregroundStyle(Color.harborSub)
-                }
-                Text(resource.name)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Color.harborInk)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(dark ? 0.10 : 0.4))
-                        Capsule().fill(Color.harborDisk).frame(width: geo.size.width * 0.46)
-                    }
-                }
-                .frame(height: 3)
-                .padding(.top, 2)
-            }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(dark ? Color(hex: 0x1A1F2E).opacity(hovering ? 0.92 : 0.84) : Color.white.opacity(hovering ? 0.92 : 0.82), in: shape)
-            .overlay {
-                shape.strokeBorder(selected ? Color.harborDisk : Color.white.opacity(dark ? (hovering ? 0.45 : 0.25) : (hovering ? 1.0 : 0.92)), lineWidth: selected ? 1.4 : 1)
-            }
-            // Two physical stacked platter plates visible beneath the top plate.
-            .background {
-                ZStack {
-                    shape.fill(dark ? Color(hex: 0x121622) : Color(hex: 0xDDE5F2))
-                        .overlay { shape.strokeBorder(Color.white.opacity(dark ? 0.20 : 0.7), lineWidth: 0.8) }
-                        .padding(.horizontal, 5)
-                        .offset(y: 7)
-                    shape.fill(dark ? Color(hex: 0x161B29) : Color(hex: 0xE7EDF8))
-                        .overlay { shape.strokeBorder(Color.white.opacity(dark ? 0.28 : 0.85), lineWidth: 0.8) }
-                        .padding(.horizontal, 2.5)
-                        .offset(y: 3.5)
-                }
-                .allowsHitTesting(false)
-            }
-            .padding(.bottom, 7)
-            .opacity(receded ? 0.48 : 1)
-            .offset(y: selected ? -3 : 0)
-            .overlay(alignment: .topTrailing) {
-                if showHints, let keyHint {
-                    KeyHintBadge(key: keyHint).offset(x: 5, y: -6)
-                }
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.10), value: hovering)
-        .accessibilityIdentifier(resource.accessibilityID)
-        .accessibilityLabel("Volume \(resource.name), \(resource.attachedContainerIDs.count) references")
-    }
-}
-
-/// Archetype 6: Flat Dashed Etched Glass Plate (low-Z immutable read-only mount).
-private struct ReadOnlyMountNode: View {
-    let resource: TopologyGraph.ResourceNode
-    let selected: Bool
-    let receded: Bool
-    let onSelect: () -> Void
-    @Environment(\.colorScheme) private var scheme
-    @ViewState<Bool> private var hovering = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-        Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Text("MOUNT")
-                        .font(.system(size: 8, weight: .bold))
-                        .tracking(0.7)
-                        .foregroundStyle(Color.harborSub.opacity(0.8))
-                    Spacer()
-                    Text("RO")
-                        .font(.system(size: 8, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color.harborSub)
-                        .padding(.horizontal, 4.5).padding(.vertical, 1)
-                        .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(Color.harborSub.opacity(0.35), lineWidth: 0.8) }
-                }
-                Text(resource.name)
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                Text(shortImage)
+                    .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(Color.harborSub)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            .padding(.horizontal, 9).padding(.vertical, 7)
-            .background(Color.white.opacity(scheme == .dark ? (hovering ? 0.08 : 0.03) : (hovering ? 0.56 : 0.36)), in: shape)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .frame(width: 196, alignment: .leading)
+            .opticalSlab(radius: 11, elevation: elevation, accent: accentColor)
             .overlay {
-                shape.strokeBorder(
-                    selected ? Color.harborInk.opacity(0.6) : Color.harborSub.opacity(hovering ? 0.56 : 0.32),
-                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                )
+                if node.isSandbox && !isSelected {
+                    shape.strokeBorder(Color.harborAgent.opacity(0.52), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        .allowsHitTesting(false)
+                } else if hovering && !isSelected {
+                    shape.strokeBorder(Color.harbor.opacity(0.45), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
             }
-            .opacity(receded ? 0.42 : 1)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .contextMenu {
+            ContainerContextMenuItems(
+                container: c,
+                isSandbox: node.isSandbox,
+                onOpenTab: onOpenTab,
+                onDelete: onDelete
+            )
+        }
+        .animation(.easeOut(duration: 0.10), value: hovering)
+        .accessibilityIdentifier(node.accessibilityID)
+    }
+}
+
+/// Compact live lease badge shown on Agent Sandbox nodes.
+struct SandboxTTLBadge: View {
+    let lease: SandboxLease
+    var body: some View {
+        Group {
+            if lease.expiresAt != nil, !lease.takenOver {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Text(compactLabel(at: ctx.date))
+                }
+            } else {
+                Text(compactLabel(at: .now))
+            }
+        }
+        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+        .foregroundStyle(Color.harborAgent)
+        .padding(.horizontal, 5.5).padding(.vertical, 1.5)
+        .background(Color.harborAgent.opacity(0.15), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+
+    private func compactLabel(at date: Date) -> String {
+        guard let rem = lease.remaining(at: date) else { return "SANDBOX" }
+        let total = Int(rem.rounded())
+        if total <= 0 { return "0:00" }
+        if total >= 3600 { return "\(total / 3600)h" }
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+/// Compact Resource Node (Network Bus, Volume, or Mount — zero fake capacity bars!).
+private struct CompactResourceChip: View {
+    @Environment(Store.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    let resource: TopologyGraph.ResourceNode
+    let selected: Bool
+    let receded: Bool
+    let onSelect: () -> Void
+    @ViewState<Bool> private var hovering = false
+
+    private var accent: Color {
+        switch resource.kind {
+        case .network: resource.isDefaultNetwork ? .harborSub : .harborBus
+        case .volume, .writableMount: .harborDisk
+        case .readOnlyMount: .harborSub
+        }
+    }
+
+    private var kindLabel: String {
+        switch resource.kind {
+        case .network: "NETWORK"
+        case .volume: "VOLUME"
+        case .writableMount: "MOUNT"
+        case .readOnlyMount: "MOUNT"
+        }
+    }
+
+    private var modeLabel: String {
+        switch resource.kind {
+        case .network: "\(resource.attachedContainerIDs.count)"
+        case .volume: "\(resource.hasWritableAttachment ? "RW" : "RO") · \(resource.attachedContainerIDs.count)"
+        case .writableMount: "RW"
+        case .readOnlyMount: "RO"
+        }
+    }
+
+    var body: some View {
+        let dark = scheme == .dark
+        let isRO = resource.kind == .readOnlyMount
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+
+        Button(action: onSelect) {
+            HStack(spacing: 0) {
+                if !isRO {
+                    Rectangle().fill(accent).frame(width: 3)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(kindLabel)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(isRO ? Color.harborSub : accent)
+                        Spacer(minLength: 4)
+                        Text(modeLabel)
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(Color.harborSub)
+                    }
+                    Text(resource.name)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(isRO ? Color.harborSub : Color.harborInk)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+            }
+            .frame(width: 146, alignment: .leading)
+            .background(
+                dark ? Color(hex: 0x161D31).opacity(isRO ? 0.55 : 0.88)
+                     : Color.white.opacity(isRO ? 0.65 : 0.90),
+                in: shape
+            )
+            .clipShape(shape)
+            .overlay {
+                if isRO {
+                    shape.strokeBorder(
+                        selected ? Color.harbor : Color.harborSub.opacity(hovering ? 0.55 : 0.34),
+                        style: StrokeStyle(lineWidth: selected ? 1.3 : 1, dash: [4, 3])
+                    )
+                } else {
+                    shape.strokeBorder(
+                        selected ? accent : Color.white.opacity(dark ? (hovering ? 0.30 : 0.15) : 0.88),
+                        lineWidth: selected ? 1.35 : 1
+                    )
+                }
+            }
+            .shadow(color: selected ? accent.opacity(0.24) : .black.opacity(dark ? 0.24 : 0.06), radius: 8, y: 3)
+            .opacity(receded ? (resource.isDefaultNetwork ? 0.32 : 0.45) : 1)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Focus Attached Containers") { onSelect() }
+            if resource.kind == .network {
+                if let op = NativeOperation.named("network inspect") {
+                    Button("Inspect Network…") { store.present(.operation(NativeRequest(op, arguments: op.example(naming: resource.name)))) }
+                }
+                Button("Open Networks in Artifacts") { store.activeLens = .artifacts; store.artifactSection = .networks }
+                if !resource.isDefaultNetwork, let op = NativeOperation.named("network delete") {
+                    Divider()
+                    Button("Delete Network…", role: .destructive) { store.present(.operation(NativeRequest(op, arguments: op.example(naming: resource.name)))) }
+                }
+            } else if resource.kind == .volume {
+                if let op = NativeOperation.named("volume inspect") {
+                    Button("Inspect Volume…") { store.present(.operation(NativeRequest(op, arguments: op.example(naming: resource.name)))) }
+                }
+                Button("Open Volumes in Artifacts") { store.activeLens = .artifacts; store.artifactSection = .volumes }
+                if let op = NativeOperation.named("volume delete") {
+                    Divider()
+                    Button("Delete Volume…", role: .destructive) { store.present(.operation(NativeRequest(op, arguments: op.example(naming: resource.name)))) }
+                }
+            } else if resource.detail.hasPrefix("/") {
+                Button("Reveal in Finder") { store.reveal(resource.detail) }
+                Button("Copy Host Path") { store.copy(resource.detail) }
+            }
+        }
         .animation(.easeOut(duration: 0.10), value: hovering)
         .accessibilityIdentifier(resource.accessibilityID)
-        .accessibilityLabel("Read-only mount \(resource.name)")
     }
 }
 
-// MARK: - Docked Floating Optical Workbench Blade
+// MARK: - Matrix Tile
 
-private enum BladeTab: String, CaseIterable, Identifiable {
-    case logs = "Logs"
-    case files = "Files"
-    case stats = "Stats"
-    case inspect = "Inspect"
-    var id: String { rawValue }
-    var icon: String {
-        switch self {
-        case .logs: "text.alignleft"
-        case .files: "folder"
-        case .stats: "waveform.path.ecg"
-        case .inspect: "curlybraces"
-        }
-    }
-}
-
-private struct WorkbenchBlade: View {
+private struct MatrixContainerTile: View {
     @Environment(Store.self) private var store
-    @Environment(\.colorScheme) private var scheme
-    let graph: TopologyGraph
-    let targetID: String?
-    let onSelect: (String) -> Void
-    let onDelete: (ContainerRow) -> Void
-    let onClose: () -> Void
-    @ViewState<BladeTab> private var tab: BladeTab = .logs
-    @ViewState<String> private var latestLogSnapshot = ""
-    @ViewState<Bool> private var copiedContext = false
+    let container: ContainerRow
+    let isSelected: Bool
+    let isSandbox: Bool
+    let busy: Bool
+    let onClick: () -> Void
+    let onOpenTab: (BladeTab) -> Void
+    let onDelete: () -> Void
+    let batchTargets: [ContainerRow]
+    @ViewState<Bool> private var hovering = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let id = targetID, let node = graph.workload(id: id) {
-                containerBlade(node)
-            } else if let id = targetID, let resource = graph.resource(id: id) {
-                resourceBlade(resource)
-            } else {
-                ContentUnavailableView("Select a Node", systemImage: "scope",
-                                       description: Text("Pick any container, port, network or volume in Orbit to inspect live logs, files and dependencies."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .opticalSlab(radius: 16, elevation: .lifted)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("orbit.workbench")
-    }
+        let jewel: Color = isSandbox ? .harborAgent : (container.running ? .harborLive : .harborSub.opacity(0.6))
 
-    @ViewBuilder
-    private func containerBlade(_ node: TopologyGraph.WorkloadNode) -> some View {
-        let c = node.container
-        let busy = store.isBusy(c.id)
-        let jewel: Color = node.isTakenOver ? .harborTakeover : (node.isSandbox ? .harborAgent : (c.running ? .harborLive : .harborSub))
-
-        // Header: status badge is read-only, while actions sit inside an explicit bordered menu button.
-        HStack(spacing: 8) {
-            Circle().fill(jewel).frame(width: 7.5, height: 7.5)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Text(c.name).font(.system(size: 13.5, weight: .bold)).lineLimit(1).textSelection(.enabled)
-                    Text(node.isTakenOver ? "LOCKED" : (node.isSandbox ? "SANDBOX" : "HUMAN"))
-                        .font(.system(size: 8, weight: .bold, design: .monospaced))
-                        .foregroundStyle(jewel)
-                        .padding(.horizontal, 5.5).padding(.vertical, 2)
-                        .background(jewel.opacity(0.14), in: .capsule)
-                }
-                Text(subtitle(for: node)).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Color.harborSub).lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            Menu {
-                Button(node.isSandbox ? "Unmark Agent Sandbox" : "Mark as Agent Sandbox") { store.toggleAgentMark(c) }
-                if c.running { Button("Restart Container") { store.restart(c) }.disabled(busy) }
-                Button("Commit to Image…") { store.present(.commit(c)) }.disabled(busy)
-                Button("Export Filesystem…") { store.export(c) }.disabled(busy)
-                Divider()
-                Button("Delete Container…", role: .destructive) { onDelete(c) }.disabled(busy)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 24, height: 22)
-            }
-            .menuStyle(.button)
-            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-            .menuIndicator(.hidden)
-            .help("More container actions")
-            .accessibilityIdentifier("workbench.more.\(c.name)")
-
-            Button(action: onClose) {
-                Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
-                    .frame(width: 20, height: 22)
-            }
-            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-            .help("Hide workbench")
-            .accessibilityIdentifier("workbench.close")
-        }
-        .padding(.horizontal, 12).padding(.top, 11).padding(.bottom, 9)
-
-        Divider().opacity(0.25)
-
-        // Hero Sandbox Takeover Module
-        if let lease = node.lease {
-            takeoverBanner(container: c, lease: lease)
-                .padding(.horizontal, 11).padding(.top, 9)
-        }
-
-        // Tactile, non-duplicate zero-hover action bar (Start/Stop, Exec, Snap, Copy Context)
-        HStack(spacing: 6) {
-            BladeActionButton(
-                title: c.running ? "Stop" : "Start",
-                systemImage: c.running ? "stop.fill" : "play.fill",
-                key: "S",
-                tone: c.running ? .neutral : .accent(.harborLive),
-                showHint: store.showKeyHints,
-                disabled: busy
-            ) {
-                c.running ? store.stop(c) : store.start(c)
-            }
-            .accessibilityIdentifier("action.toggle.\(c.name)")
-
-            BladeActionButton(
-                title: "Exec",
-                systemImage: "terminal",
-                key: "T",
-                tone: .neutral,
-                showHint: store.showKeyHints,
-                disabled: !c.running || busy
-            ) {
-                store.openShell(c)
-            }
-            .accessibilityIdentifier("action.exec.\(c.name)")
-
-            BladeActionButton(
-                title: "Snap",
-                systemImage: "camera.viewfinder",
-                key: "K",
-                tone: .neutral,
-                showHint: store.showKeyHints,
-                disabled: busy
-            ) {
-                store.present(.commit(c))
-            }
-            .accessibilityIdentifier("action.snapshot.\(c.name)")
-
-            BladeActionButton(
-                title: copiedContext ? "Copied" : "Copy",
-                systemImage: copiedContext ? "checkmark" : "doc.on.doc",
-                key: "C",
-                tone: copiedContext ? .accent(.harborLive) : .accent(.harborAgent),
-                showHint: store.showKeyHints,
-                disabled: false
-            ) {
-                store.copyAgentContext(for: c.id, recentLogs: latestLogSnapshot)
-                copiedContext = true
-                Task { try? await Task.sleep(for: .seconds(1.5)); copiedContext = false }
-            }
-            .help("Copy structured Agent context bundle (⌘⇧C)")
-            .accessibilityIdentifier("action.context.\(c.name)")
-        }
-        .padding(.horizontal, 11).padding(.vertical, 9)
-
-        Divider().opacity(0.22)
-
-        // Tactile segmented pill tabs (Logs / Files / Stats / Inspect)
-        HStack(spacing: 3) {
-            ForEach(BladeTab.allCases) { item in
-                let on = tab == item
-                Button { tab = item } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: item.icon).font(.system(size: 9.5, weight: .semibold))
-                        Text(item.rawValue).font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundStyle(on ? Color.harborInk : Color.harborSub)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
-                    .background(on ? Color.white.opacity(scheme == .dark ? 0.14 : 0.85) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay {
-                        if on {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(Color.white.opacity(scheme == .dark ? 0.24 : 0.95), lineWidth: 0.8)
-                        }
-                    }
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .opticalHoverPill(cornerRadius: 7, active: on)
-                .accessibilityIdentifier("workbench.tab.\(item.rawValue.lowercased())")
-            }
-        }
-        .padding(3)
-        .background(Color.black.opacity(scheme == .dark ? 0.24 : 0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-
-        // Body
-        Group {
-            switch tab {
-            case .logs:
-                BladeLogsView(container: c, latestText: $latestLogSnapshot)
-            case .files:
-                ContainerFilesView(container: c)
-            case .stats:
-                ContainerStatsView(container: c)
-            case .inspect:
-                BladeInspectView(container: c, graph: graph, recentLogs: latestLogSnapshot)
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func takeoverBanner(container: ContainerRow, lease: SandboxLease) -> some View {
-        let taken = lease.takenOver
-        let accent: Color = taken ? .harborTakeover : .harborAgent
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(taken ? "Human Takeover Active" : "Agent holds live lease")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(accent)
-                Group {
-                    if taken {
-                        Text(lease.snapshotReference.map { "TTL frozen · \($0)" } ?? "TTL frozen · ready for exec")
+        Button(action: onClick) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    Circle().fill(jewel).frame(width: 7.5, height: 7.5)
+                    Text(container.name)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if busy {
+                        ProgressView().controlSize(.mini)
                     } else {
-                        LiveLeaseText(lease: lease, prefix: "\(lease.displayOrigin) · ", fallback: "AGENT")
-                    }
-                }
-                .font(.system(size: 9.5, design: .monospaced))
-                .foregroundStyle(Color.harborSub)
-                .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            if taken {
-                Button {
-                    store.releaseTakeover(container, recentLogs: latestLogSnapshot)
-                } label: {
-                    HStack(spacing: 4) {
-                        if store.showKeyHints { KeyHintBadge(key: "G", inline: true) }
-                        Image(systemName: "arrow.uturn.backward").font(.system(size: 9.5, weight: .bold))
-                        Text("Release")
-                    }
-                }
-                .buttonStyle(OpticalButtonStyle(tone: .accent(.harborTakeover), compact: true))
-                .help("Release sandbox lock and copy structured handoff context for the agent")
-                .accessibilityIdentifier("action.release.\(container.name)")
-            } else {
-                Menu {
-                    Button("Take Over (Freeze TTL)") { store.takeOver(container, createSnapshot: false) }
-                    Button("Take Over + Commit Snapshot") { store.takeOver(container, createSnapshot: true) }
-                } label: {
-                    HStack(spacing: 4) {
-                        if store.showKeyHints { KeyHintBadge(key: "G", inline: true) }
-                        Image(systemName: "hand.raised.fill").font(.system(size: 9.5, weight: .bold))
-                        Text("Take Over")
-                    }
-                } primaryAction: {
-                    store.takeOver(container, createSnapshot: false)
-                }
-                .buttonStyle(OpticalButtonStyle(tone: .accent(.harborAgent), compact: true))
-                .help("Take human ownership of this sandbox and freeze auto-cleanup TTL")
-                .accessibilityIdentifier("action.takeover.\(container.name)")
-            }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(accent.opacity(0.36), lineWidth: 1) }
-    }
-
-    /// Dedicated Resource Blast-Radius Blade when a network, volume or mount is focused in Orbit.
-    @ViewBuilder
-    private func resourceBlade(_ resource: TopologyGraph.ResourceNode) -> some View {
-        let dependents = graph.dependents(ofResource: resource.id)
-        let titleTag: String = switch resource.kind {
-        case .network: "NETWORK BUS"
-        case .volume: "VOLUME"
-        case .readOnlyMount: "READ-ONLY MOUNT"
-        case .writableMount: "WRITABLE MOUNT"
-        }
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(titleTag).font(.system(size: 9, weight: .bold)).tracking(0.8).foregroundStyle(Color.harborSub)
-                Text(resource.name).font(.system(size: 14, weight: .bold, design: .monospaced)).lineLimit(1)
-            }
-            Spacer()
-            Button(action: onClose) {
-                Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
-                    .frame(width: 20, height: 22)
-            }
-            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-            .help("Hide workbench")
-            .accessibilityIdentifier("workbench.close")
-        }
-        .padding(.horizontal, 13).padding(.top, 12).padding(.bottom, 9)
-
-        Divider().opacity(0.25)
-
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if !resource.detail.isEmpty {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Path / Subnet").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.harborSub)
-                        Text(resource.detail).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(Color.black.opacity(scheme == .dark ? 0.24 : 0.04), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Blast Radius · \(dependents.count) Attached Container\(dependents.count == 1 ? "" : "s")")
-                        .font(.system(size: 11, weight: .semibold))
-                    ForEach(dependents) { dep in
-                        let edge = graph.edges.first { $0.containerID == dep.id && $0.toID == resource.id }
-                        Button { onSelect(dep.id) } label: {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(dep.isSandbox ? Color.harborAgent : (dep.container.running ? Color.harborLive : Color.harborSub))
-                                    .frame(width: 7, height: 7)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(dep.container.name).font(.system(size: 11.5, weight: .semibold))
-                                    if let label = edge?.label, !label.isEmpty {
-                                        Text(label).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(Color.harborSub)
-                                    }
-                                }
-                                Spacer()
-                                Text(edge?.kind == .mountRO ? "RO" : (edge?.kind == .volumeRW ? "RW" : "NET"))
-                                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(edge?.kind == .volumeRW ? Color.harborTakeover : Color.harborSub)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Color.white.opacity(scheme == .dark ? 0.08 : 0.6), in: .capsule)
-                            }
-                            .padding(.horizontal, 10).padding(.vertical, 8)
-                            .background(Color.white.opacity(scheme == .dark ? 0.05 : 0.55), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .opticalHoverPill(cornerRadius: 9)
+                        PortLinks(mappings: container.portMappings, limit: 1, running: container.running)
+                        Button { container.running ? store.stop(container) : store.start(container) } label: {
+                            Image(systemName: container.running ? "stop.fill" : "play.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(container.running ? Color.harborSub : Color.harborLive)
+                                .frame(width: 22, height: 20)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
                     }
                 }
-
-                HStack(spacing: 8) {
-                    if resource.kind == .network, let op = NativeOperation.named("network inspect") {
-                        Button("Inspect Network") { store.present(.operation(NativeRequest(op, arguments: op.example(naming: resource.name)))) }
-                            .buttonStyle(MiniButtonStyle())
-                    } else if resource.kind == .volume, let op = NativeOperation.named("volume inspect") {
-                        Button("Inspect Volume") { store.present(.operation(NativeRequest(op, arguments: op.example(naming: resource.name)))) }
-                            .buttonStyle(MiniButtonStyle())
-                    }
-                    Button("Copy Topology JSON") { store.copyAgentContext(for: nil) }
-                        .buttonStyle(MiniButtonStyle())
-                }
-            }
-            .padding(12)
-        }
-    }
-
-    private func subtitle(for node: TopologyGraph.WorkloadNode) -> String {
-        let addr = node.container.details?.networks.first(where: { !$0.address.isEmpty })?.address ?? ""
-        if let lease = node.lease {
-            return addr.isEmpty ? lease.displayOrigin : "\(lease.agentName) · \(addr)"
-        }
-        return addr.isEmpty ? node.container.image : "\(node.container.image) · \(addr)"
-    }
-}
-
-private struct BladeActionButton: View {
-    let title: String
-    let systemImage: String
-    let key: String
-    var tone: OpticalButtonStyle.Tone = .neutral
-    let showHint: Bool
-    let disabled: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                if showHint { KeyHintBadge(key: key, inline: true) }
-                Image(systemName: systemImage).font(.system(size: 9.5, weight: .semibold))
-                Text(title).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(OpticalButtonStyle(tone: tone, compact: true))
-        .disabled(disabled)
-    }
-}
-
-/// Streaming logs + inline quick exec command bar inside the Workbench blade.
-private struct BladeLogsView: View {
-    @Environment(Store.self) private var store
-    @Environment(\.colorScheme) private var scheme
-    let container: ContainerRow
-    @Binding var latestText: String
-    @ViewState<Bool> private var follow = false
-    @ViewState<String> private var text = ""
-    @ViewState<UUID> private var source = UUID()
-    @ViewState<Int> private var reloads = 0
-    @ViewState<String> private var inlineCommand = ""
-    @ViewState<Bool> private var execRunning = false
-    @ViewState<Bool> private var copiedLogs = false
-
-    private struct Request: Hashable { let id: String; let follow: Bool; let reloads: Int }
-
-    var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.mini)
-                Spacer()
-                Button { reloads += 1 } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-                    .help("Reload logs")
-                Button {
-                    store.copy(text)
-                    copiedLogs = true
-                    Task { try? await Task.sleep(for: .seconds(1.2)); copiedLogs = false }
-                } label: {
-                    Image(systemName: copiedLogs ? "checkmark" : "doc.on.doc")
-                        .foregroundStyle(copiedLogs ? Color.harborLive : Color.harborInk)
-                }
-                .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-                .help("Copy logs")
-            }
-
-            OutputPanel(text: text, source: source, placeholder: "No log output.")
-                .accessibilityIdentifier("workbench.logs.output")
-
-            // Inline one-shot exec command input (argv split via ArgumentTokenizer, zero shell evaluation).
-            HStack(spacing: 6) {
-                Text("harbor ❯")
-                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Color.harborLive)
-                TextField("exec command (e.g. ls -la /app)", text: $inlineCommand)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11, design: .monospaced))
-                    .disabled(!container.running || execRunning)
-                    .onSubmit(runInlineExec)
-                if execRunning {
-                    ProgressView().controlSize(.mini)
-                }
-                Button { store.openShell(container) } label: {
-                    Image(systemName: "apple.terminal")
-                        .font(.system(size: 11))
+                HStack(spacing: 6) {
+                    Text(container.image)
+                        .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(Color.harborSub)
-                        .frame(width: 22, height: 20)
-                        .opticalHoverPill(cornerRadius: 5)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Text(container.running ? "Running" : container.state.capitalized)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(container.running ? jewel : Color.harborSub)
                 }
-                .buttonStyle(.plain)
-                .disabled(!container.running)
-                .help("Open interactive shell in Terminal")
             }
-            .padding(.horizontal, 9).padding(.vertical, 6)
-            .background(Color.black.opacity(scheme == .dark ? 0.34 : 0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(scheme == .dark ? 0.12 : 0.6), lineWidth: 0.8) }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .opticalSlab(radius: 12, elevation: isSelected ? .lifted : .resting, accent: isSelected ? (isSandbox ? .harborAgent : .harbor) : nil)
+            .contentShape(.rect)
         }
-        .task(id: Request(id: container.id, follow: follow, reloads: reloads)) { await load() }
-    }
-
-    private func runInlineExec() {
-        let trimmed = inlineCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, container.running, !execRunning else { return }
-        let parts: [String]
-        do {
-            parts = try ArgumentTokenizer.split(trimmed)
-        } catch {
-            text += "\n❯ \(trimmed)\n\(error.localizedDescription)\n"
-            latestText = text
-            return
-        }
-        guard !parts.isEmpty else { return }
-        inlineCommand = ""
-        let targetID = container.id
-        let cmd = store.config.nativeCommand(["exec", targetID] + parts)
-        execRunning = true
-        Task {
-            defer { execRunning = false }
-            text += "\n❯ \(trimmed)\n"
-            do {
-                let result = try await Runner.run(cmd, timeout: 30)
-                guard container.id == targetID else { return }
-                text += result.combined + (result.combined.hasSuffix("\n") ? "" : "\n")
-            } catch {
-                guard container.id == targetID else { return }
-                text += error.localizedDescription + "\n"
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .contextMenu {
+            if batchTargets.count > 1 {
+                let stopped = batchTargets.filter { !$0.running && !store.isBusy($0.id) }
+                let running = batchTargets.filter { $0.running && !store.isBusy($0.id) }
+                Button("Start \(stopped.count) Containers") { stopped.forEach { store.start($0) } }.disabled(stopped.isEmpty)
+                Button("Stop \(running.count) Containers") { running.forEach { store.stop($0) } }.disabled(running.isEmpty)
+                Button("Restart \(running.count) Containers") { running.forEach { store.restart($0) } }.disabled(running.isEmpty)
+                Divider()
+                Button("Delete \(batchTargets.count) Containers…", role: .destructive) { onDelete() }
+            } else {
+                ContainerContextMenuItems(container: container, isSandbox: isSandbox, onOpenTab: onOpenTab, onDelete: onDelete)
             }
-            latestText = text
-        }
-    }
-
-    private static let kept = 1_000_000
-    private func load() async {
-        text = ""; latestText = ""; source = UUID()
-        let (chunks, sink) = AsyncStream.makeStream(of: String.self)
-        let reader = Task {
-            for await chunk in chunks {
-                text += chunk
-                if text.utf16.count > Self.kept { text = "[Earlier lines dropped]\n" + String(text.suffix(Self.kept / 2)) }
-                latestText = text
-            }
-        }
-        let command = store.config.nativeCommand(["logs", "-n", "300"] + (follow ? ["--follow"] : []) + [container.id])
-        let limit: UInt64 = follow ? 256 * 1_048_576 : Runner.outputLimit
-        do { _ = try await Runner.run(command, timeout: follow ? 86_400 : 30, outputLimit: limit) { sink.yield($0) } }
-        catch { if !Task.isCancelled { sink.yield("\n" + error.localizedDescription + "\n") } }
-        sink.finish(); await reader.value
-    }
-}
-
-/// Structured Agent Context + raw `container inspect` JSON toggle.
-private struct BladeInspectView: View {
-    @Environment(Store.self) private var store
-    let container: ContainerRow
-    let graph: TopologyGraph
-    let recentLogs: String
-    @ViewState<Bool> private var showRawInspect = false
-    @ViewState<String> private var rawJSON = ""
-
-    var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Picker("Format", selection: $showRawInspect) {
-                    Text("Agent Bundle").tag(false)
-                    Text("Raw Inspect").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                Spacer()
-                Button("Copy") {
-                    store.copy(showRawInspect ? rawJSON : graph.agentContextJSON(for: container.id, recentLogs: recentLogs))
-                }
-                .buttonStyle(MiniButtonStyle())
-            }
-            let content = showRawInspect ? rawJSON : graph.agentContextJSON(for: container.id, recentLogs: recentLogs)
-            OutputPanel(text: content, source: "\(container.id)-\(showRawInspect)", followsEnd: false, placeholder: "Loading…")
-        }
-        .task(id: "\(container.id)-\(showRawInspect)") {
-            guard showRawInspect else { return }
-            rawJSON = ""
-            do { rawJSON = JSONText.pretty(try await store.read(["inspect", container.id])) }
-            catch { rawJSON = error.localizedDescription }
         }
     }
 }

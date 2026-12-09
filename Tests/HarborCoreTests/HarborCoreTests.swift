@@ -461,6 +461,22 @@ final class HarborCoreTests {
         XCTAssertTrue(json.contains("\"takenOver\" : true"))
         XCTAssertTrue(json.contains("\"postgres-17\""))
         XCTAssertTrue(json.contains("local/sb:snap1"))
+        // Plain containers whose names happen to contain "agent" or "sandbox" are never misclassified without labels or user marks.
+        let plainAgentNamed = ContainerRow(id: "grafana-agent", name: "grafana-agent", image: "grafana/agent:latest",
+                                           state: "running", status: "1 CPU", ports: "", portMappings: [], details: ContainerDetails())
+        XCTAssertNil(SandboxLease.detect(for: plainAgentNamed))
+        XCTAssertNotNil(SandboxLease.detect(for: plainAgentNamed, markedAgentIDs: ["grafana-agent"]))
+
+        // Default bridge network attachments do not pollute shared-resource neighbor hints.
+        var defaultA = ContainerDetails(); defaultA.networks = [ContainerDetails.Network(name: "default", address: "192.168.64.2")]
+        var defaultB = ContainerDetails(); defaultB.networks = [ContainerDetails.Network(name: "default", address: "192.168.64.3")]
+        let defaultGraph = TopologyGraph.build(containers: [
+            ContainerRow(id: "a", name: "a", image: "alpine", state: "running", status: "", ports: "", portMappings: [], details: defaultA),
+            ContainerRow(id: "b", name: "b", image: "alpine", state: "running", status: "", ports: "", portMappings: [], details: defaultB)
+        ])
+        XCTAssertEqual(defaultGraph.resource(id: "net:default")?.isDefaultNetwork, true)
+        XCTAssertTrue(defaultGraph.focus(on: "a").neighborNodeIDs.isEmpty)
+
         // Duration parser handles units and raw seconds.
         XCTAssertEqual(SandboxLease.parseDuration("900"), 900)
         XCTAssertEqual(SandboxLease.parseDuration("15m"), 900)
@@ -474,6 +490,7 @@ final class HarborCoreTests {
                        .run(arguments: ["run", "-d", "--env", "SECRET=$(rm -rf /)", "alpine"], image: "alpine"))
         XCTAssertEqual(CommandDeckParser.parse("pull nginx:alpine"), .pull(reference: "nginx:alpine"))
         XCTAssertEqual(CommandDeckParser.parse("takeover sandbox-eval-04"), .takeover(containerName: "sandbox-eval-04"))
+        XCTAssertEqual(CommandDeckParser.parse("snapshot sandbox-eval-04"), .takeover(containerName: "sandbox-eval-04"))
         XCTAssertEqual(CommandDeckParser.parse("exec api-gateway /bin/bash"), .exec(containerName: "api-gateway", shell: ["/bin/bash"]))
         XCTAssertEqual(CommandDeckParser.parse("container system df"), .native(arguments: ["system", "df"]))
         XCTAssertEqual(CommandDeckParser.parse("postgres"), .search(query: "postgres"))

@@ -2,460 +2,784 @@ import SwiftUI
 import AppKit
 import HarborCore
 
-enum ContainerFilter: String, CaseIterable, Identifiable {
-    case all = "All", running = "Running", stopped = "Stopped"
+enum OrbitSort: String, CaseIterable, Identifiable {
+    case state = "Running First"
+    case name = "Name"
+    case image = "Image"
+    case created = "Newest First"
     var id: String { rawValue }
-}
 
-enum ContainerSort: String, CaseIterable, Identifiable {
-    case name = "Name", image = "Image", state = "State", created = "Newest First"
-    var id: String { rawValue }
     func ordered(_ rows: [ContainerRow]) -> [ContainerRow] {
         switch self {
+        case .state: rows.sorted { ($0.running ? 0 : 1, $0.name) < ($1.running ? 0 : 1, $1.name) }
         case .name: rows.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         case .image: rows.sorted { ($0.image, $0.name) < ($1.image, $1.name) }
-        case .state: rows.sorted { ($0.running ? 0 : 1, $0.name) < ($1.running ? 0 : 1, $1.name) }
         case .created: rows.sorted { ($0.details?.created ?? .distantPast) > ($1.details?.created ?? .distantPast) }
         }
     }
 }
 
-enum InspectorTab: String, CaseIterable, Identifiable {
-    case overview = "Overview", logs = "Logs", stats = "Stats", files = "Files", inspect = "Inspect"
+enum BladeTab: String, CaseIterable, Identifiable {
+    case overview = "Overview"
+    case logs = "Logs"
+    case stats = "Stats"
+    case files = "Files"
+    case inspect = "Inspect"
     var id: String { rawValue }
 }
 
-struct ContainersView: View {
-    @Environment(Store.self) private var store
-    @ViewState<String> private var search = ""
-    @ViewState<ContainerFilter> private var filter: ContainerFilter = .all
-    @ViewState<ContainerSort> private var sort: ContainerSort = .name
-    @ViewState<Set<String>> private var selection: Set<String> = []
-    @ViewState<Bool> private var showInspector = false
-    @ViewState<InspectorTab> private var tab: InspectorTab = .overview
-    @ViewState<[ContainerRow]> private var pendingDelete: [ContainerRow] = []
-    /// When the selection last changed, to tell a double-click on a new row from one on the row already shown.
-    @ViewState<Date> private var selectionChanged = Date.distantPast
-
-    private var rows: [ContainerRow] {
-        sort.ordered(store.containers.filter { c in
-            (filter == .all || c.running == (filter == .running))
-                && (search.isEmpty || (c.name + " " + c.image).localizedCaseInsensitiveContains(search))
-        })
-    }
-    /// The inspector follows a single selection.
-    private var selected: ContainerRow? { selection.count == 1 ? store.containers.first { selection.contains($0.id) } : nil }
-
-    var body: some View {
-        // The inspector is a pane of its own beside the page, as in the design; it slides in without
-        // touching the sidebar.
-        HStack(alignment: .top, spacing: 12) {
-            PageScaffold(title: "Containers", subtitle: subtitle) { controls } content: { content }
-            if showInspector {
-                ContainerInspector(container: selected, selectionCount: selection.count, tab: $tab,
-                                   onDelete: { pendingDelete = [$0] }, onClose: { showInspector = false })
-                    .frame(width: 330)
-                    .frame(maxHeight: .infinity)
-                    .glassPanel()
-                    .transition(.move(edge: .trailing))
-            }
-        }
-        .animation(.smooth(duration: 0.32), value: showInspector)
-        // Containers that are gone (deleted here or elsewhere) leave the selection.
-        .onChange(of: store.containers.map(\.id)) { _, ids in selection.formIntersection(ids) }
-        .onChange(of: selection) { _, _ in selectionChanged = Date() }
-        .confirmationDialog(deleteTitle, isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } }),
-                            titleVisibility: .visible) {
-            Button(pendingDelete.contains(where: \.running) ? "Stop and Delete" : "Delete", role: .destructive) { pendingDelete.forEach { store.delete($0) } }
-        } message: { Text("The containers' writable layers are removed. Images and volumes are kept.") }
-    }
-    private var deleteTitle: String {
-        pendingDelete.count == 1 ? "Delete “\(pendingDelete[0].name)”?" : "Delete \(pendingDelete.count) containers?"
-    }
-
-    private var subtitle: String {
-        guard store.engine.isRunning else { return "" }
-        let running = store.containers.filter(\.running).count
-        return "\(running) running · \(store.containers.count) total"
-    }
-
-    @ViewBuilder private var controls: some View {
-        GlassControls {
-            GlassSearchField(text: $search, prompt: "Name or image")
-            HeaderMenu(systemName: "arrow.up.arrow.down", help: "Sort containers") {
-                Picker("Sort By", selection: $sort) { ForEach(ContainerSort.allCases) { Text($0.rawValue).tag($0) } }
-                    .pickerStyle(.inline)
-            }
-            HeaderMenu(systemName: "ellipsis", help: "All native container commands") { NativeActionItems(group: "Containers") }
-            Button(action: toggleInspector) { HeaderIcon(systemName: "sidebar.trailing") }
-                .buttonStyle(.plain)
-                .keyboardShortcut("i", modifiers: [.command, .option])
-                .help("Show or hide details (⌥⌘I)")
-                .accessibilityLabel("Details")
-        }
-        PrimaryActionButton(label: "Run", title: "Run Container (⌘N)") { store.present(.run(RunOptions())) }
-            .disabled(!store.engine.isRunning)
-    }
-
-    @ViewBuilder private var content: some View {
-        if !store.engine.isRunning {
-            EngineSetupView()
-        } else if store.containers.isEmpty {
-            ContentUnavailableView {
-                Label("No Containers", systemImage: "shippingbox")
-            } description: {
-                Text("Run a container from an image. It starts in the background and shows up here.")
-            } actions: {
-                Button("Run Container") { store.present(.run(RunOptions())) }.buttonStyle(.borderedProminent)
-                Button("Pull an Image") { store.present(.pull) }
-            }
-            .huggingGlassPanel(height: 320)
-        } else {
-            // The filter lives in the pane, with the list it filters, as in the design.
-            VStack(spacing: 0) {
-                HStack {
-                    PillPicker(selection: $filter, options: ContainerFilter.allCases)
-                    Spacer()
-                    if let failure = store.containerError {
-                        Label("Not refreshed", systemImage: "exclamationmark.triangle")
-                            .font(.system(size: 11, weight: .medium)).foregroundStyle(.orange)
-                            .help("The last read of the container list failed; showing the previous one.\n\n" + failure)
-                    }
-                }
-                .padding(EdgeInsets(top: 12, leading: 14, bottom: 10, trailing: 14))
-                PaneDivider()
-                if rows.isEmpty {
-                    Group {
-                        if search.isEmpty { ContentUnavailableView("No \(filter.rawValue) Containers", systemImage: "shippingbox") }
-                        else { ContentUnavailableView.search(text: search) }
-                    }
-                    .frame(maxHeight: .infinity)
-                } else {
-                    SelectableRows(items: rows, selection: $selection, rowHeight: ContainerListRow.height,
-                                   onOpen: toggleDetails, onDelete: { pendingDelete = $0 }) { c in
-                        ContainerListRow(container: c)
-                    } menu: { chosen in
-                        if chosen.count == 1, let c = chosen.first { menu(for: c) }
-                        else if !chosen.isEmpty { bulkMenu(for: chosen) }
-                    }
-                }
-            }
-            .huggingGlassPanel(height: rows.isEmpty ? 300 : 60 + CGFloat(rows.count) * ContainerListRow.height)
-        }
-    }
-
-    /// Actions for several selected containers; each one runs as its own job.
-    @ViewBuilder private func bulkMenu(for chosen: [ContainerRow]) -> some View {
-        let stopped = chosen.filter { !$0.running && !store.isBusy($0.id) }
-        let running = chosen.filter { $0.running && !store.isBusy($0.id) }
-        Button("Start \(stopped.count) Containers") { stopped.forEach { store.start($0) } }.disabled(stopped.isEmpty)
-        Button("Stop \(running.count) Containers") { running.forEach { store.stop($0) } }.disabled(running.isEmpty)
-        Button("Restart \(running.count) Containers") { running.forEach { store.restart($0) } }.disabled(running.isEmpty)
-        Divider()
-        Button("Copy IDs") { store.copy(chosen.map(\.id).joined(separator: "\n")) }
-        Divider()
-        Button("Delete \(chosen.count) Containers…", role: .destructive) { pendingDelete = chosen }
-    }
-
-    @ViewBuilder private func menu(for c: ContainerRow) -> some View {
-        let busy = store.isBusy(c.id)
-        if c.running {
-            Button("Stop") { store.stop(c) }.disabled(busy)
-            Button("Restart") { store.restart(c) }.disabled(busy)
-            Button("Open Shell in Terminal") { store.openShell(c) }
-        } else {
-            Button("Start") { store.start(c) }.disabled(busy)
-        }
-        Divider()
-        Button("Show Details") { show(c, .overview) }
-        Button("Show Logs") { show(c, .logs) }
-        Button("Show Stats") { show(c, .stats) }.disabled(!c.running)
-        Button("Browse Files") { show(c, .files) }.disabled(!c.running)
-        ForEach(c.portMappings.compactMap(\.url), id: \.self) { url in Link("Open \(url.host() ?? ""):\(url.port ?? 0)", destination: url) }
-        Button("Copy ID") { store.copy(c.id) }
-        Divider()
-        Button("Commit to Image…") { store.present(.commit(c)) }.disabled(busy)
-        Button("Export Filesystem…") { store.export(c) }.disabled(busy)
-        Divider()
-        Button("Delete…", role: .destructive) { pendingDelete = [c] }.disabled(busy)
-    }
-    private func show(_ c: ContainerRow, _ section: InspectorTab) { selection = [c.id]; tab = section; showInspector = true }
-    /// A double-click (or Return) opens the details; on the container they already show, it closes them.
-    private func toggleDetails(_ c: ContainerRow) {
-        // A double-click's first click selects its row, so a selection that changed within the double-click
-        // interval means this double-click picked a new container, not the one already shown.
-        let justSelected = Date().timeIntervalSince(selectionChanged) < NSEvent.doubleClickInterval + 0.1
-        if showInspector, !justSelected, selection == [c.id] { showInspector = false; return }
-        if !showInspector { tab = .overview }
-        selection = [c.id]; showInspector = true
-    }
-    /// Opening the details with nothing selected shows the first container rather than an empty pane.
-    private func toggleInspector() {
-        if !showInspector, selection.isEmpty, let first = rows.first { selection = [first.id] }
-        showInspector.toggle()
-    }
-}
-
-private struct ContainerListRow: View {
-    static let height: CGFloat = 60
+/// Shared right-click context menu for container nodes in Topology and Matrix modes.
+struct ContainerContextMenuItems: View {
     @Environment(Store.self) private var store
     let container: ContainerRow
-    @Environment(\.rowSelected) private var selected
-    @ViewState<Bool> private var hovering = false
+    let isSandbox: Bool
+    let onOpenTab: (BladeTab) -> Void
+    let onDelete: () -> Void
+
     var body: some View {
         let busy = store.isBusy(container.id)
-        HStack(spacing: 12) {
-            RowIcon(systemName: "shippingbox", active: container.running)
-                .symbolEffect(.pulse, isActive: busy)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(container.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                Text(container.image).font(.system(size: 11)).foregroundStyle(Color.harborSub).lineLimit(1)
-            }
-            .frame(minWidth: 80, alignment: .leading)
-            .layoutPriority(1)
-            Spacer(minLength: 8)
-            // Ports give way first when the inspector makes the list narrow.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { PortLinks(mappings: container.portMappings, running: container.running); StateBadge(state: container.state, running: container.running) }
-                StateBadge(state: container.state, running: container.running)
-            }
-            HStack(spacing: 2) {
-                // The shell is a secondary action: shown on hover, and on the selected row so the keyboard and a
-                // trackpad tap reach it too.
-                Button { store.openShell(container) } label: { Image(systemName: "terminal").frame(width: 24, height: 24).contentShape(.rect) }
-                    .help("Open a shell in Terminal").disabled(!container.running || busy)
-                    .opacity(hovering || selected ? 1 : 0)
-                // Start and stop are what a row is for, so they always show.
-                if busy {
-                    ProgressView().controlSize(.small).frame(width: 24)
-                } else {
-                    Button { container.running ? store.stop(container) : store.start(container) } label: {
-                        Image(systemName: container.running ? "stop.fill" : "play.fill").contentTransition(.symbolEffect(.replace))
-                            .foregroundStyle(container.running ? Color.harborSub : Color.harbor)
-                            .frame(width: 24, height: 24).contentShape(.rect)
-                    }
-                    .help(container.running ? "Stop" : "Start")
-                    .accessibilityLabel(container.running ? "Stop \(container.name)" : "Start \(container.name)")
-                }
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.harborSub)
-            .frame(width: 52, alignment: .trailing)
+        if container.running {
+            Button("Stop") { store.stop(container) }.disabled(busy)
+            Button("Restart") { store.restart(container) }.disabled(busy)
+            Button("Open Shell in Terminal") { store.openShell(container) }
+        } else {
+            Button("Start") { store.start(container) }.disabled(busy)
         }
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.15), value: hovering)
-        .animation(.smooth, value: busy)
+        Divider()
+        Button("Show Overview") { onOpenTab(.overview) }
+        Button("Show Logs") { onOpenTab(.logs) }
+        Button("Show Stats") { onOpenTab(.stats) }.disabled(!container.running)
+        Button("Browse Files") { onOpenTab(.files) }.disabled(!container.running)
+        ForEach(container.portMappings.compactMap(\.url), id: \.self) { url in
+            Link("Open \(url.host() ?? "localhost"):\(url.port ?? 0)", destination: url)
+        }
+        Divider()
+        if isSandbox {
+            Button("Snapshot Sandbox") { store.snapshotSandbox(container) }.disabled(busy)
+        }
+        Button("Commit to Image…") { store.present(.commit(container)) }.disabled(busy)
+        Button("Export Filesystem…") { store.export(container) }.disabled(busy)
+        Button(isSandbox ? "Unmark Agent Sandbox" : "Mark as Agent Sandbox") { store.toggleAgentMark(container) }
+        Button("Copy Context JSON") { store.copyAgentContext(for: container.id) }
+        Button("Copy ID") { store.copy(container.id) }
+        Divider()
+        Button("Delete…", role: .destructive) { onDelete() }.disabled(busy)
     }
 }
 
-private struct ContainerInspector: View {
+// MARK: - Docked Floating 5-Tab Workbench Blade
+
+struct WorkbenchBlade: View {
     @Environment(Store.self) private var store
-    let container: ContainerRow?
-    let selectionCount: Int
-    @Binding var tab: InspectorTab
+    @Environment(\.colorScheme) private var scheme
+    let graph: TopologyGraph
+    let targetID: String?
+    @Binding var tab: BladeTab
+    let onSelect: (String) -> Void
     let onDelete: (ContainerRow) -> Void
     let onClose: () -> Void
+    @ViewState<String> private var latestLogSnapshot = ""
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(container?.name ?? "Details").font(.system(size: 15, weight: .bold)).lineLimit(1).textSelection(.enabled)
-                    if let container {
-                        Text("\(container.image) · \(container.state.capitalized)").font(.system(size: 11)).foregroundStyle(Color.harborSub).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
-                Button(action: onClose) { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).frame(width: 22, height: 22).contentShape(.circle) }
-                    .buttonStyle(.plain).foregroundStyle(Color.harborSub).help("Hide details").accessibilityLabel("Hide details")
-            }
-            if let container {
-                PillPicker(selection: $tab, options: InspectorTab.allCases, small: true)
-                Group {
-                    switch tab {
-                    case .overview: ContainerOverview(container: container)
-                    case .logs: ContainerLogs(container: container)
-                    case .stats: ContainerStatsView(container: container)
-                    case .files: ContainerFilesView(container: container)
-                    case .inspect: ContainerJSON(container: container)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                actions(for: container)
-            } else if selectionCount > 1 {
-                ContentUnavailableView("\(selectionCount) Containers Selected", systemImage: "square.stack",
-                                       description: Text("Right-click the selection to start, stop or delete them together."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(alignment: .leading, spacing: 0) {
+            if let id = targetID, let node = graph.workload(id: id) {
+                containerBlade(node)
+            } else if let id = targetID, let resource = graph.resource(id: id) {
+                resourceBlade(resource)
             } else {
-                ContentUnavailableView("No Selection", systemImage: "sidebar.trailing", description: Text("Select a container to see its details and logs."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView(
+                    "Select a Node",
+                    systemImage: "scope",
+                    description: Text("Pick any container, port, network or volume in Orbit to inspect details, live logs, stats and files.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // The header stays at the top whatever the pane shows below it.
         .frame(maxHeight: .infinity, alignment: .top)
-        .padding(EdgeInsets(top: 16, leading: 16, bottom: 14, trailing: 16))
+        .opticalSlab(radius: 16, elevation: .lifted)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("orbit.workbench")
     }
-    /// The design's small glass buttons at the foot of the pane.
-    private func actions(for c: ContainerRow) -> some View {
+
+    @ViewBuilder
+    private func containerBlade(_ node: TopologyGraph.WorkloadNode) -> some View {
+        let c = node.container
         let busy = store.isBusy(c.id)
-        return HStack(spacing: 8) {
-            if c.running {
-                Button("Stop") { store.stop(c) }.disabled(busy)
-                Button("Restart") { store.restart(c) }.disabled(busy)
-                Button("Open Shell") { store.openShell(c) }
-            } else {
-                Button("Start") { store.start(c) }.disabled(busy)
+        let jewel: Color = node.isSandbox ? .harborAgent : (c.running ? .harborLive : .harborSub)
+
+        // Header: clean container name + optional SANDBOX badge (never labels normal containers HUMAN)
+        HStack(spacing: 8) {
+            Circle().fill(jewel).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(c.name)
+                        .font(.system(size: 13.5, weight: .bold))
+                        .lineLimit(1)
+                        .textSelection(.enabled)
+                    if node.isSandbox {
+                        Text("SANDBOX")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color.harborAgent)
+                            .padding(.horizontal, 6).padding(.vertical, 1.5)
+                            .background(Color.harborAgent.opacity(0.15), in: .capsule)
+                    }
+                }
+                Text(subtitle(for: node))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Color.harborSub)
+                    .lineLimit(1)
             }
-            Spacer(minLength: 0)
-            Button(role: .destructive) { onDelete(c) } label: { Image(systemName: "trash") }
-                .disabled(busy).help("Delete").accessibilityLabel("Delete")
+            Spacer(minLength: 4)
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+            .help("Hide Workbench (⌥⌘I)")
+            .accessibilityIdentifier("workbench.close")
         }
-        .buttonStyle(MiniButtonStyle())
+        .padding(.horizontal, 12).padding(.top, 11).padding(.bottom, 9)
+
+        Divider().opacity(0.22)
+
+        // Honest Sandbox Lease Bar (only when container carries agent lease metadata or user mark)
+        if let lease = node.lease {
+            sandboxBanner(container: c, lease: lease, busy: busy)
+                .padding(.horizontal, 11).padding(.top, 9)
+        }
+
+        // Primary everyday action bar: Start/Stop, Restart, Shell, More (⋯)
+        HStack(spacing: 6) {
+            Button {
+                c.running ? store.stop(c) : store.start(c)
+            } label: {
+                Label(c.running ? "Stop" : "Start", systemImage: c.running ? "stop.fill" : "play.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(OpticalButtonStyle(tone: c.running ? .neutral : .accent(.harborLive), compact: true))
+            .disabled(busy)
+            .accessibilityIdentifier("action.toggle.\(c.name)")
+
+            Button { store.restart(c) } label: {
+                Label("Restart", systemImage: "arrow.clockwise")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+            .disabled(!c.running || busy)
+            .accessibilityIdentifier("action.restart.\(c.name)")
+
+            Button { store.openShell(c) } label: {
+                Label("Shell", systemImage: "terminal")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+            .disabled(!c.running || busy)
+            .accessibilityIdentifier("action.exec.\(c.name)")
+
+            Menu {
+                Button("Commit to Image…") { store.present(.commit(c)) }.disabled(busy)
+                Button("Export Filesystem…") { store.export(c) }.disabled(busy)
+                Divider()
+                Button("Copy Context JSON (⇧⌘C)") { store.copyAgentContext(for: c.id, recentLogs: latestLogSnapshot) }
+                Button("Copy Container ID") { store.copy(c.id) }
+                Button(node.isSandbox ? "Unmark Agent Sandbox" : "Mark as Agent Sandbox") { store.toggleAgentMark(c) }
+                Divider()
+                Button("Delete Container…", role: .destructive) { onDelete(c) }.disabled(busy)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 24, height: 18)
+            }
+            .menuStyle(.button)
+            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+            .menuIndicator(.hidden)
+            .help("More container actions")
+            .accessibilityIdentifier("workbench.more.\(c.name)")
+        }
+        .padding(.horizontal, 11).padding(.vertical, 9)
+
+        Divider().opacity(0.20)
+
+        // 5 Segmented Tabs: Overview | Logs | Stats | Files | Inspect
+        HStack(spacing: 2) {
+            ForEach(BladeTab.allCases) { item in
+                let on = tab == item
+                Button { tab = item } label: {
+                    Text(item.rawValue)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(on ? Color.harborInk : Color.harborSub)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(on ? Color.white.opacity(scheme == .dark ? 0.15 : 0.88) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .opticalHoverPill(cornerRadius: 7, active: on)
+                .accessibilityIdentifier("workbench.tab.\(item.rawValue.lowercased())")
+            }
+        }
+        .padding(3)
+        .background(Color.black.opacity(scheme == .dark ? 0.22 : 0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+
+        Group {
+            switch tab {
+            case .overview:
+                BladeOverviewView(container: c) {
+                    tab = .logs
+                }
+            case .logs:
+                BladeLogsView(container: c, latestText: $latestLogSnapshot)
+            case .stats:
+                ContainerStatsView(container: c)
+            case .files:
+                ContainerFilesView(container: c)
+            case .inspect:
+                BladeInspectView(container: c, graph: graph, recentLogs: latestLogSnapshot)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func sandboxBanner(container: ContainerRow, lease: SandboxLease, busy: Bool) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(lease.displayOrigin)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.harborAgent)
+                    SandboxTTLBadge(lease: lease)
+                }
+                if let snap = lease.snapshotReference {
+                    Text("Last snapshot: \(snap)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(Color.harborSub)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Button("Snapshot") { store.snapshotSandbox(container) }
+                .buttonStyle(OpticalButtonStyle(tone: .accent(.harborAgent), compact: true))
+                .disabled(busy)
+                .help("Commit a point-in-time OCI snapshot image of this sandbox")
+            Button {
+                store.copyAgentContext(for: container.id, recentLogs: latestLogSnapshot)
+            } label: {
+                Image(systemName: "doc.on.doc")
+            }
+            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+            .help("Copy structured diagnostic JSON")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(Color.harborAgent.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.harborAgent.opacity(0.32), lineWidth: 1)
+        }
+    }
+
+    @ViewBuilder
+    private func resourceBlade(_ resource: TopologyGraph.ResourceNode) -> some View {
+        let dependents = graph.dependents(ofResource: resource.id)
+        let titleTag: String = switch resource.kind {
+        case .network: "NETWORK BUS"
+        case .volume: "PERSISTENT VOLUME"
+        case .readOnlyMount: "READ-ONLY MOUNT"
+        case .writableMount: "WRITABLE MOUNT"
+        }
+
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(titleTag).font(.system(size: 10, weight: .bold)).foregroundStyle(Color.harborSub)
+                Text(resource.name).font(.system(size: 14, weight: .bold, design: .monospaced)).lineLimit(1)
+            }
+            Spacer()
+            Button(action: onClose) {
+                Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).frame(width: 22, height: 22)
+            }
+            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+        }
+        .padding(.horizontal, 13).padding(.top, 12).padding(.bottom, 9)
+
+        Divider().opacity(0.22)
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if !resource.detail.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(resource.kind == .network ? "Subnet / Gateway" : "Source / References")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.harborSub)
+                        Text(resource.detail)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                    .spatialWell(radius: 10, padding: 10)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Attached Containers (\(dependents.count))")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    ForEach(dependents) { dep in
+                        let edge = graph.edges.first { $0.containerID == dep.id && $0.toID == resource.id }
+                        Button { onSelect(dep.id) } label: {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(dep.isSandbox ? Color.harborAgent : (dep.container.running ? Color.harborLive : Color.harborSub))
+                                    .frame(width: 7, height: 7)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(dep.container.name).font(.system(size: 12, weight: .semibold))
+                                    if let label = edge?.label, !label.isEmpty {
+                                        Text(label).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Color.harborSub)
+                                    }
+                                }
+                                Spacer()
+                                Text(edge?.kind == .mountRO ? "RO" : (edge?.kind == .volumeRW ? "RW" : "NET"))
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(Color.harborSub)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(Color.white.opacity(scheme == .dark ? 0.08 : 0.65), in: .capsule)
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 8)
+                            .background(Color.white.opacity(scheme == .dark ? 0.05 : 0.55), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .opticalHoverPill(cornerRadius: 9)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    if resource.kind == .network, let op = NativeOperation.named("network inspect") {
+                        Button("Inspect JSON") { store.present(.operation(NativeRequest(op, arguments: op.example(naming: resource.name)))) }
+                            .buttonStyle(MiniButtonStyle())
+                        Button("Manage Networks") { store.activeLens = .artifacts; store.artifactSection = .networks }
+                            .buttonStyle(MiniButtonStyle())
+                    } else if resource.kind == .volume, let op = NativeOperation.named("volume inspect") {
+                        Button("Inspect JSON") { store.present(.operation(NativeRequest(op, arguments: op.example(naming: resource.name)))) }
+                            .buttonStyle(MiniButtonStyle())
+                        Button("Manage Volumes") { store.activeLens = .artifacts; store.artifactSection = .volumes }
+                            .buttonStyle(MiniButtonStyle())
+                    } else if resource.detail.hasPrefix("/") {
+                        Button("Reveal in Finder") { store.reveal(resource.detail) }
+                            .buttonStyle(MiniButtonStyle())
+                    }
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private func subtitle(for node: TopologyGraph.WorkloadNode) -> String {
+        let state = node.container.state.capitalized
+        let addr = node.container.details?.networks.first(where: { !$0.address.isEmpty })?.address ?? ""
+        return addr.isEmpty ? state : "\(state) · \(addr)"
     }
 }
 
-private struct ContainerOverview: View {
+// MARK: - Human-First Overview Tab + Docked Quick Exec Prompt
+
+private struct BladeOverviewView: View {
+    @Environment(Store.self) private var store
+    @Environment(\.colorScheme) private var scheme
     let container: ContainerRow
-    @ViewState<Bool> private var showValues = false
+    let onSwitchToLogs: () -> Void
+    @ViewState<Bool> private var showEnvValues = false
+    @ViewState<String> private var quickCommand = ""
+    @ViewState<String?> private var quickResult: String?
+    @ViewState<Bool> private var execBusy = false
+
     var body: some View {
         let details = container.details
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                InfoSection {
-                    InfoRow("State") { StateBadge(state: container.state, running: container.running) }
-                    InfoRow("Image") { Text(container.image).textSelection(.enabled) }
-                    InfoRow("Resources") { Text(container.status).textSelection(.enabled) }
-                    InfoRow("Ports") {
-                        if container.portMappings.isEmpty { Text("None").foregroundStyle(Color.harborSub) }
-                        else { VStack(alignment: .trailing, spacing: 4) { PortLinks(mappings: container.portMappings, limit: 8, running: container.running) } }
-                    }
-                    if let created = details?.created { InfoRow("Created") { Text(created, format: .relative(presentation: .named)) }.help(created.formatted()) }
-                    if container.running, let started = details?.started { InfoRow("Started") { Text(started, format: .relative(presentation: .named)) }.help(started.formatted()) }
-                    if let platform = details?.platform, !platform.isEmpty { InfoRow("Platform", text: platform) }
-                    InfoRow("ID") { Text(container.id).font(.system(size: 11).monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled) }
-                }
-                if let details {
-                    if !details.command.isEmpty || !details.workingDirectory.isEmpty || !details.user.isEmpty {
-                        InfoSection("Process") {
-                            if !details.command.isEmpty { InfoRow("Command") { Text(details.command.map(Command.quote).joined(separator: " ")).font(.system(size: 11).monospaced()).textSelection(.enabled) } }
-                            if !details.workingDirectory.isEmpty { InfoRow("Directory") { Text(details.workingDirectory).font(.system(size: 11).monospaced()).textSelection(.enabled) } }
-                            if !details.user.isEmpty { InfoRow("User") { Text(details.user).font(.system(size: 11).monospaced()) } }
+        VStack(spacing: 8) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    InfoSection {
+                        InfoRow("State") { StateBadge(state: container.state, running: container.running) }
+                        InfoRow("Image") {
+                            Text(container.image)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                        InfoRow("Resources") { Text(container.status).font(.system(size: 11.5, design: .monospaced)) }
+                        InfoRow("Ports") {
+                            if container.portMappings.isEmpty {
+                                Text("None").foregroundStyle(Color.harborSub)
+                            } else {
+                                VStack(alignment: .trailing, spacing: 3) {
+                                    PortLinks(mappings: container.portMappings, limit: 6, running: container.running)
+                                }
+                            }
+                        }
+                        if let started = details?.started, container.running {
+                            InfoRow("Started") { Text(started, format: .relative(presentation: .named)) }
+                                .help(started.formatted())
+                        } else if let created = details?.created {
+                            InfoRow("Created") { Text(created, format: .relative(presentation: .named)) }
+                                .help(created.formatted())
+                        }
+                        if let platform = details?.platform, !platform.isEmpty {
+                            InfoRow("Platform", text: platform)
                         }
                     }
-                    if !details.networks.isEmpty {
-                        InfoSection("Networks") {
-                            ForEach(details.networks, id: \.self) { network in
-                                InfoRow(network.name) {
-                                    VStack(alignment: .trailing, spacing: 2) {
-                                        Text(network.address.isEmpty ? "Not connected" : network.address).font(.system(size: 11).monospaced()).textSelection(.enabled)
-                                            .foregroundStyle(network.address.isEmpty ? Color.harborSub : Color.primary)
-                                        if !network.hostname.isEmpty { Text(network.hostname).font(.system(size: 11)).foregroundStyle(Color.harborSub).textSelection(.enabled) }
-                                        ForEach(network.aliases, id: \.self) { alias in
-                                            Text(alias).font(.system(size: 11)).foregroundStyle(Color.harborSub).textSelection(.enabled)
-                                                .help(alias.hasPrefix(".") ? "Every name below \(alias.dropFirst())" : "DNS alias")
+
+                    if let details {
+                        if !details.networks.isEmpty {
+                            InfoSection("Networks") {
+                                ForEach(details.networks, id: \.self) { network in
+                                    InfoRow(network.name) {
+                                        VStack(alignment: .trailing, spacing: 2) {
+                                            Text(network.address.isEmpty ? "Attached" : network.address)
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .textSelection(.enabled)
+                                            ForEach(network.aliases, id: \.self) { alias in
+                                                Text(alias)
+                                                    .font(.system(size: 10.5, design: .monospaced))
+                                                    .foregroundStyle(Color.harborSub)
+                                                    .textSelection(.enabled)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    if !details.mounts.isEmpty {
-                        InfoSection("Mounts") {
-                            ForEach(details.mounts, id: \.self) { mount in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: mount.kind == "volume" ? "externaldrive" : mount.kind == "bind" ? "folder" : "memorychip")
-                                            .foregroundStyle(Color.harborSub).accessibilityLabel(mount.kind)
-                                        Text(mount.destination).font(.system(size: 12).monospaced())
-                                        if mount.readOnly { Text("read-only").font(.system(size: 10)).foregroundStyle(Color.harborSub) }
+
+                        if !details.mounts.isEmpty {
+                            InfoSection("Storage & Mounts") {
+                                ForEach(details.mounts, id: \.self) { mount in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: mount.kind == "volume" ? "externaldrive" : mount.kind == "bind" ? "folder" : "memorychip")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(Color.harborSub)
+                                            Text(mount.destination)
+                                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                            Spacer()
+                                            Text(mount.readOnly ? "RO" : "RW")
+                                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(Color.harborSub)
+                                        }
+                                        Text(mount.kind == "tmpfs" ? "tmpfs" : mount.source)
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(Color.harborSub)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                            .textSelection(.enabled)
+                                            .help(mount.source)
                                     }
-                                    Text(mount.kind == "tmpfs" ? "tmpfs" : mount.source).font(.system(size: 11).monospaced()).foregroundStyle(Color.harborSub)
-                                        .lineLimit(2).truncationMode(.middle).textSelection(.enabled).help(mount.source)
+                                    .padding(.vertical, 3)
                                 }
-                                .padding(.vertical, 4).padding(.horizontal, 2)
+                            }
+                        }
+
+                        if !details.command.isEmpty || !details.workingDirectory.isEmpty || !details.user.isEmpty {
+                            InfoSection("Process") {
+                                if !details.command.isEmpty {
+                                    InfoRow("Cmd") {
+                                        Text(details.command.map(Command.quote).joined(separator: " "))
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .lineLimit(2)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                                if !details.workingDirectory.isEmpty {
+                                    InfoRow("Workdir") {
+                                        Text(details.workingDirectory)
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                                if !details.user.isEmpty {
+                                    InfoRow("User") {
+                                        Text(details.user).font(.system(size: 11, design: .monospaced))
+                                    }
+                                }
+                            }
+                        }
+
+                        if !details.environment.isEmpty {
+                            InfoSection(title: "Environment (\(details.environment.count))") {
+                                ForEach(details.environment, id: \.self) { entry in
+                                    let parts = entry.split(separator: "=", maxSplits: 1).map(String.init)
+                                    InfoRow(parts.first ?? entry) {
+                                        Text(showEnvValues ? (parts.count > 1 ? parts[1] : "") : "••••••••")
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .lineLimit(2)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                            } accessory: {
+                                Button(showEnvValues ? "Hide" : "Show") { showEnvValues.toggle() }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Color.harborText)
+                            }
+                        }
+
+                        if !details.labels.isEmpty {
+                            InfoSection("Labels") {
+                                ForEach(details.labels.keys.sorted(), id: \.self) { key in
+                                    InfoRow(key) {
+                                        Text(details.labels[key] ?? "")
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .lineLimit(1)
+                                            .textSelection(.enabled)
+                                    }
+                                }
                             }
                         }
                     }
-                    if !details.environment.isEmpty {
-                        InfoSection(title: "Environment") {
-                            ForEach(details.environment, id: \.self) { entry in
-                                let parts = entry.split(separator: "=", maxSplits: 1).map(String.init)
-                                InfoRow(parts.first ?? entry) {
-                                    Text(showValues ? (parts.count > 1 ? parts[1] : "") : "••••••").font(.system(size: 11).monospaced())
-                                        .lineLimit(3).textSelection(.enabled)
+
+                    if let quickResult {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Quick Exec Output")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Spacer()
+                                Button("Open Logs") { onSwitchToLogs() }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(Color.harborText)
+                                Button { self.quickResult = nil } label: {
+                                    Image(systemName: "xmark").font(.system(size: 9.5, weight: .bold))
                                 }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Color.harborSub)
                             }
-                        } accessory: {
-                            Button(showValues ? "Hide Values" : "Show Values") { showValues.toggle() }
-                                .buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundStyle(Color.harborText)
+                            Text(quickResult)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .lineLimit(8)
+                                .textSelection(.enabled)
                         }
-                    }
-                    if !details.labels.isEmpty {
-                        InfoSection("Labels") {
-                            ForEach(details.labels.keys.sorted(), id: \.self) { key in
-                                InfoRow(key) { Text(details.labels[key] ?? "").font(.system(size: 11).monospaced()).textSelection(.enabled) }
-                            }
-                        }
+                        .spatialWell(radius: 9, padding: 9)
                     }
                 }
             }
+            .scrollIndicators(.automatic)
+
+            InlineExecBar(
+                container: container,
+                commandText: $quickCommand,
+                running: execBusy,
+                onSubmit: runQuickExec
+            )
         }
-        .scrollIndicators(.automatic)
+        .onChange(of: container.id) { _, _ in
+            quickResult = nil
+            showEnvValues = false
+        }
+    }
+
+    private func runQuickExec() {
+        let trimmed = quickCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, container.running, !execBusy else { return }
+        guard let parts = try? ArgumentTokenizer.split(trimmed), !parts.isEmpty else {
+            quickResult = "Invalid quoting in arguments."
+            return
+        }
+        quickCommand = ""
+        let targetID = container.id
+        let cmd = store.config.nativeCommand(["exec", targetID] + parts)
+        execBusy = true
+        Task {
+            defer { execBusy = false }
+            do {
+                let res = try await Runner.run(cmd, timeout: 30)
+                guard container.id == targetID else { return }
+                let out = res.combined.trimmingCharacters(in: .whitespacesAndNewlines)
+                quickResult = out.isEmpty ? "(exit \(res.status), no output)" : out
+            } catch {
+                guard container.id == targetID else { return }
+                quickResult = error.localizedDescription
+            }
+        }
     }
 }
 
-/// Recent logs, optionally followed live.
-private struct ContainerLogs: View {
+/// Shared inline `harbor ❯` argv-safe one-shot exec bar docked at the foot of Overview and Logs.
+struct InlineExecBar: View {
+    @Environment(Store.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    let container: ContainerRow
+    @Binding var commandText: String
+    let running: Bool
+    let onSubmit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("harbor ❯")
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(container.running ? Color.harborLive : Color.harborSub)
+            TextField(container.running ? "exec command (e.g. uname -a)" : "start container to exec", text: $commandText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11, design: .monospaced))
+                .disabled(!container.running || running)
+                .onSubmit(onSubmit)
+            if running {
+                ProgressView().controlSize(.mini)
+            }
+            Button { store.openShell(container) } label: {
+                Image(systemName: "apple.terminal")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.harborSub)
+                    .frame(width: 22, height: 20)
+                    .opticalHoverPill(cornerRadius: 5)
+            }
+            .buttonStyle(.plain)
+            .disabled(!container.running)
+            .help("Open interactive shell in Terminal")
+        }
+        .padding(.horizontal, 9).padding(.vertical, 6)
+        .background(Color.black.opacity(scheme == .dark ? 0.32 : 0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.white.opacity(scheme == .dark ? 0.12 : 0.68), lineWidth: 0.8)
+        }
+    }
+}
+
+// MARK: - Streaming Logs + Inline Exec
+
+private struct BladeLogsView: View {
     @Environment(Store.self) private var store
     let container: ContainerRow
+    @Binding var latestText: String
     @ViewState<Bool> private var follow = false
     @ViewState<String> private var text = ""
     @ViewState<UUID> private var source = UUID()
     @ViewState<Int> private var reloads = 0
+    @ViewState<String> private var inlineCommand = ""
+    @ViewState<Bool> private var execRunning = false
+    @ViewState<Bool> private var copiedLogs = false
+
     private struct Request: Hashable { let id: String; let follow: Bool; let reloads: Int }
+
     var body: some View {
         VStack(spacing: 8) {
-            HStack {
-                Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small)
-                    .help("Keep streaming new lines")
+            HStack(spacing: 8) {
+                Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.mini)
                 Spacer()
-                Button { reloads += 1 } label: { Label("Reload", systemImage: "arrow.clockwise") }.help("Reload")
-                Button { store.copy(text) } label: { Label("Copy", systemImage: "doc.on.doc") }.help("Copy logs")
+                Button { reloads += 1 } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                    .help("Reload logs")
+                Button {
+                    store.copy(text)
+                    copiedLogs = true
+                    Task { try? await Task.sleep(for: .seconds(1.2)); copiedLogs = false }
+                } label: {
+                    Image(systemName: copiedLogs ? "checkmark" : "doc.on.doc")
+                        .foregroundStyle(copiedLogs ? Color.harborLive : Color.harborInk)
+                }
+                .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                .help("Copy logs")
             }
-            .labelStyle(.iconOnly).buttonStyle(.borderless)
+
             OutputPanel(text: text, source: source, placeholder: "No log output.")
+                .accessibilityIdentifier("workbench.logs.output")
+
+            InlineExecBar(
+                container: container,
+                commandText: $inlineCommand,
+                running: execRunning,
+                onSubmit: runInlineExec
+            )
         }
         .task(id: Request(id: container.id, follow: follow, reloads: reloads)) { await load() }
     }
-    /// Followed logs keep at most about this many characters; older lines are dropped as new ones arrive.
+
+    private func runInlineExec() {
+        let trimmed = inlineCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, container.running, !execRunning else { return }
+        let parts: [String]
+        do {
+            parts = try ArgumentTokenizer.split(trimmed)
+        } catch {
+            text += "\n❯ \(trimmed)\n\(error.localizedDescription)\n"
+            latestText = text
+            return
+        }
+        guard !parts.isEmpty else { return }
+        inlineCommand = ""
+        let targetID = container.id
+        let cmd = store.config.nativeCommand(["exec", targetID] + parts)
+        execRunning = true
+        Task {
+            defer { execRunning = false }
+            text += "\n❯ \(trimmed)\n"
+            do {
+                let result = try await Runner.run(cmd, timeout: 30)
+                guard container.id == targetID else { return }
+                text += result.combined + (result.combined.hasSuffix("\n") ? "" : "\n")
+            } catch {
+                guard container.id == targetID else { return }
+                text += error.localizedDescription + "\n"
+            }
+            latestText = text
+        }
+    }
+
     private static let kept = 1_000_000
     private func load() async {
-        text = ""; source = UUID()
+        text = ""; latestText = ""; source = UUID()
         let (chunks, sink) = AsyncStream.makeStream(of: String.self)
         let reader = Task {
             for await chunk in chunks {
                 text += chunk
                 if text.utf16.count > Self.kept { text = "[Earlier lines dropped]\n" + String(text.suffix(Self.kept / 2)) }
+                latestText = text
             }
         }
-        let command = store.config.nativeCommand(["logs", "-n", "500"] + (follow ? ["--follow"] : []) + [container.id])
-        // A followed stream is read as it arrives, so it may run far past the usual 2 MB cap.
+        let command = store.config.nativeCommand(["logs", "-n", "300"] + (follow ? ["--follow"] : []) + [container.id])
         let limit: UInt64 = follow ? 256 * 1_048_576 : Runner.outputLimit
-        // Following lasts as long as the tab shows it; the timeout only bounds a stream nobody stopped.
         do { _ = try await Runner.run(command, timeout: follow ? 86_400 : 30, outputLimit: limit) { sink.yield($0) } }
         catch { if !Task.isCancelled { sink.yield("\n" + error.localizedDescription + "\n") } }
         sink.finish(); await reader.value
     }
 }
 
-private struct ContainerJSON: View {
+// MARK: - Raw Inspect JSON & Agent Bundle Tab
+
+private struct BladeInspectView: View {
     @Environment(Store.self) private var store
     let container: ContainerRow
-    @ViewState<String> private var text = ""
+    let graph: TopologyGraph
+    let recentLogs: String
+    @ViewState<Bool> private var showAgentBundle = false
+    @ViewState<String> private var rawJSON = ""
+
     var body: some View {
-        OutputPanel(text: text, source: container.id, followsEnd: false, placeholder: "Loading…")
-            .task(id: container.id) {
-                text = ""
-                do { text = JSONText.pretty(try await store.read(["inspect", container.id])) } catch { text = error.localizedDescription }
+        VStack(spacing: 8) {
+            HStack {
+                Picker("Format", selection: $showAgentBundle) {
+                    Text("Raw Inspect").tag(false)
+                    Text("Agent Bundle").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                Spacer()
+                Button("Copy") {
+                    store.copy(showAgentBundle ? graph.agentContextJSON(for: container.id, recentLogs: recentLogs) : rawJSON)
+                }
+                .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
             }
+            OutputPanel(
+                text: showAgentBundle ? graph.agentContextJSON(for: container.id, recentLogs: recentLogs) : rawJSON,
+                source: "\(container.id):\(showAgentBundle)",
+                followsEnd: false,
+                placeholder: "Reading inspect JSON…",
+                showLineChrome: false
+            )
+        }
+        .task(id: container.id) {
+            rawJSON = ""
+            do { rawJSON = JSONText.pretty(try await store.read(["inspect", container.id])) }
+            catch { rawJSON = error.localizedDescription }
+        }
     }
 }

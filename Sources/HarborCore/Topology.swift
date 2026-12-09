@@ -81,9 +81,7 @@ public struct SandboxLease: Hashable, Sendable {
         }
     }
 
-    private static let heuristicTokens = ["claude", "codex", "cursor", "opencode", "aider", "sandbox", "agent"]
-
-    /// Derives a lease when the container carries agent labels, matches agent naming heuristics, or was marked by the user.
+    /// Derives a lease only when the container carries explicit agent labels or was marked by the user.
     public static func detect(for container: ContainerRow, markedAgentIDs: Set<String> = [],
                               takenOverIDs: Set<String> = [], snapshots: [String: String] = [:]) -> SandboxLease? {
         let labels = container.details?.labels ?? [:]
@@ -93,15 +91,12 @@ public struct SandboxLease: Hashable, Sendable {
         let explicitAgent = labels[Label.agent]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let explicitSession = labels[Label.session]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let ttl = parseDuration(labels[Label.ttl])
-        let loweredName = container.name.lowercased()
 
         let detectedAgent: String?
-        if actor == "agent" || !explicitAgent.isEmpty {
+        if actor == "agent" || !explicitAgent.isEmpty || ttl != nil {
             detectedAgent = explicitAgent.isEmpty ? "agent" : explicitAgent
         } else if markedAgentIDs.contains(container.id) {
             detectedAgent = "agent"
-        } else if let token = heuristicTokens.first(where: { loweredName.contains($0) }) {
-            detectedAgent = token
         } else {
             detectedAgent = nil
         }
@@ -187,6 +182,7 @@ public struct TopologyGraph: Hashable, Sendable {
         public var detail: String
         public var attachedContainerIDs: [String]
         public var hasWritableAttachment: Bool
+        public var isDefaultNetwork: Bool { kind == .network && name == "default" }
         public var accessibilityID: String {
             switch kind {
             case .network: "network.\(name)"
@@ -370,7 +366,9 @@ public struct TopologyGraph: Hashable, Sendable {
                 primaryEdges.insert(edge.id)
                 primaryNodes.insert(edge.fromID)
                 primaryNodes.insert(edge.toID)
-                if edge.toID.hasPrefix("net:") || edge.toID.hasPrefix("vol:") || edge.toID.hasPrefix("mount:") {
+                if (edge.toID.hasPrefix("net:") && edge.toID != "net:default")
+                    || edge.toID.hasPrefix("vol:")
+                    || edge.toID.hasPrefix("mount:") {
                     touchedResources.insert(edge.toID)
                 }
             }
@@ -496,7 +494,7 @@ public enum CommandDeckParser {
             return .run(arguments: args, image: image)
         case "pull" where rest.count == 1 && ImageReference.isValid(rest[0]):
             return .pull(reference: rest[0])
-        case "takeover" where !rest.isEmpty:
+        case "takeover" where !rest.isEmpty, "snapshot" where !rest.isEmpty:
             return .takeover(containerName: rest[0])
         case "exec" where !rest.isEmpty:
             let shell = rest.count > 1 ? Array(rest.dropFirst()) : ["/bin/sh"]
@@ -513,7 +511,7 @@ public enum CommandDeckParser {
         switch intent {
         case .run(let args, _): "container " + args.map(Command.quote).joined(separator: " ")
         case .pull(let ref): "container image pull " + Command.quote(ref)
-        case .takeover(let name): "lock agent lease · freeze TTL · focus \(name)"
+        case .takeover(let name): "snapshot sandbox · focus \(name)"
         case .exec(let name, let shell): "container exec -it \(Command.quote(name)) " + shell.map(Command.quote).joined(separator: " ")
         case .native(let args): "container " + args.map(Command.quote).joined(separator: " ")
         case .search: nil

@@ -3,7 +3,7 @@ import AppKit
 import HarborCore
 
 extension Page {
-    /// The read-only listing at the top of a generic resource page.
+    /// The read-only listing at the top of a resource stage.
     var listing: [String] { switch self {
     case .build: ["builder", "status"]; case .networks: ["network", "list"]; case .volumes: ["volume", "list"]
     case .machines: ["machine", "list"]; case .kubernetes: ["cluster", "list"]; case .registries: ["registry", "list"]
@@ -26,19 +26,6 @@ extension Page {
     } }
 }
 
-extension Page {
-    /// The page's own create form, opened from its header's primary button.
-    var createAction: (title: String, route: SheetRoute)? {
-        switch self {
-        case .networks: ("Create Network", .createNetwork)
-        case .volumes: ("Create Volume", .createVolume)
-        case .kubernetes: ("Create Cluster", .createCluster)
-        case .build: ("Build Image", .build(BuildOptions()))
-        default: nil
-        }
-    }
-}
-
 extension NativeOperation {
     var symbol: String { switch path.last ?? "" {
     case "list", "df": "list.bullet"; case "inspect", "status", "version", "property": "info.circle"
@@ -51,92 +38,103 @@ extension NativeOperation {
     } }
 }
 
-/// A raw CLI listing (parsed into a table when it is aligned) plus the page's catalog actions.
-struct ResourceView: View {
-    private enum ClusterViewMode: String, CaseIterable, Identifiable {
-        case clusters = "Clusters", nodes = "Nodes"
-        var id: String { rawValue }
-    }
+/// Spatial resource stage used inside `Artifacts` and `Machines` lenses: parsed CLI table with Orbit dependency links + native command tiles.
+struct SpatialResourceStage: View {
     @Environment(Store.self) private var store
     let page: Page
+    var forceClusterNodes: Bool = false
     @ViewState<String?> private var failure: String?
-    @ViewState<ClusterViewMode> private var clusterView: ClusterViewMode = .clusters
+
     private var listingArguments: [String] {
-        page == .kubernetes && clusterView == .nodes ? ["cluster", "list", "--nodes"] : page.listing
+        page == .kubernetes && forceClusterNodes ? ["cluster", "list", "--nodes"] : page.listing
     }
-    /// The store keeps the last read, so the page opens with it and refreshes in place instead of growing from a spinner.
+
     private var output: String? { store.listing(listingArguments) }
+
     var body: some View {
-        PageScaffold(title: page.title, subtitle: "container " + listingArguments.joined(separator: " ")) {
-            GlassControls {
-                Button { Task { await load() } } label: { HeaderIcon(systemName: "arrow.clockwise") }
-                    .buttonStyle(.plain).help("Read the list again").accessibilityLabel("Reload")
-                if let group = page.group {
-                    HeaderMenu(systemName: "ellipsis", help: "All native \(group.lowercased()) commands") { NativeActionItems(group: group) }
+        VStack(alignment: .leading, spacing: 14) {
+            listingCard
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("\(page.group ?? page.title) Operations")
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Text("container " + listingArguments.joined(separator: " "))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Color.harborSub)
                 }
-            }
-            if let create = page.createAction {
-                PrimaryActionButton(label: page == .build ? "Build" : "Create", title: create.title, systemImage: page == .build ? "hammer" : "plus") {
-                    store.present(create.route)
-                }
-                    .disabled(!store.engine.isRunning)
-            }
-        } content: {
-            VStack(alignment: .leading, spacing: 16) {
-                listing
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Actions").font(.system(size: 13, weight: .semibold))
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 10)], spacing: 10) {
-                        ForEach(NativeOperation.operations(in: page.group ?? "")) { OperationTile(operation: $0) }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 10)], spacing: 10) {
+                    ForEach(NativeOperation.operations(in: page.group ?? "")) {
+                        OperationTile(operation: $0)
                     }
-                    if let note = page.note { Text(note).font(.caption).foregroundStyle(Color.harborSub) }
                 }
-                .card()
+                if let note = page.note {
+                    Text(note)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.harborSub)
+                }
             }
-            .paneScroll()
+            .card()
         }
-        // Reload after any job finishes: it may have created or deleted what this page lists.
-        .task(id: "\(store.changeCount) \(store.engine.isRunning) \(clusterView.rawValue)") {
+        .paneScroll()
+        .task(id: "\(store.changeCount) \(store.engine.isRunning) \(listingArguments.joined(separator: "_"))") {
             await load()
         }
     }
-    @ViewBuilder private var listing: some View {
+
+    @ViewBuilder
+    private var listingCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if page == .kubernetes {
-                PillPicker(selection: $clusterView, options: ClusterViewMode.allCases, small: true)
-            }
             if let failure {
-                Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(Color.harborTakeover).textSelection(.enabled).lineLimit(6)
-                Text("A stopped engine, an older CLI or a missing plugin can cause this.").font(.caption).foregroundStyle(Color.harborSub)
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.harborTakeover)
+                    .textSelection(.enabled)
+                    .lineLimit(6)
+                Text("A stopped engine, an older CLI or a missing plugin can cause this.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.harborSub)
             } else if let output {
                 if let table = TextTable.parse(output) {
-                    if table.rows.isEmpty { Text("Nothing here yet.").foregroundStyle(Color.harborSub) }
-                    else { ResourceTable(table: table, actions: page.rowActions.compactMap(NativeOperation.named), usedBy: usedBy) }
+                    if table.rows.isEmpty {
+                        Text("Nothing configured yet.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.harborSub)
+                    } else {
+                        ResourceTable(
+                            page: page,
+                            table: table,
+                            actions: page.rowActions.compactMap(NativeOperation.named),
+                            usedBy: usedBy
+                        )
+                    }
                 } else {
                     ScrollView(.horizontal) {
-                        Text(output.isEmpty ? "No output." : output).font(.callout.monospaced()).textSelection(.enabled)
+                        Text(output.isEmpty ? "No output." : output)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textSelection(.enabled)
                     }
                 }
             } else {
-                // Only before the very first read; the store reads every page's listing once the engine is up.
-                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                ProgressView().frame(maxWidth: .infinity, minHeight: 110)
             }
         }
         .card()
         .animation(.smooth, value: output)
     }
-    /// Containers that use a listed network or volume, from their configuration; nil on other pages.
-    private var usedBy: ((String) -> [String])? {
+
+    private var usedBy: ((String) -> [ContainerRow])? {
         let containers = store.containers
         switch page {
         case .volumes:
-            return { name in containers.filter { c in c.details?.volumeNames.contains(name) == true }.map(\.name) }
+            return { name in containers.filter { $0.details?.volumeNames.contains(name) == true } }
         case .networks:
-            return { name in containers.filter { c in c.details?.networks.contains { network in network.name == name } == true }.map(\.name) }
+            return { name in containers.filter { $0.details?.networks.contains(where: { $0.name == name }) == true } }
         default:
             return nil
         }
     }
+
     private func load() async {
         do { try await store.readListing(listingArguments); failure = nil }
         catch { if !Task.isCancelled { failure = error.localizedDescription } }
@@ -145,40 +143,79 @@ struct ResourceView: View {
 
 private struct ResourceTable: View {
     @Environment(Store.self) private var store
+    let page: Page
     let table: TextTable
     let actions: [NativeOperation]
-    var usedBy: ((String) -> [String])?
+    var usedBy: ((String) -> [ContainerRow])?
+
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
+        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 9) {
             GridRow {
                 ForEach(table.columns.indices, id: \.self) { i in
-                    Text(table.columns[i].capitalized).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.harborSub)
+                    Text(table.columns[i].capitalized)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.harborSub)
                 }
-                if usedBy != nil { Text("Used By").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.harborSub) }
+                if usedBy != nil {
+                    Text("Used By")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.harborSub)
+                }
             }
             PaneDivider().padding(.horizontal, -14)
             ForEach(table.rows.indices, id: \.self) { r in
+                let resourceName = table.rows[r].first ?? ""
                 GridRow {
                     ForEach(table.columns.indices, id: \.self) { i in
-                        Text(table.rows[r][i]).font(.system(size: 12, weight: i == 0 ? .semibold : .regular)).lineLimit(1).textSelection(.enabled)
+                        Text(table.rows[r][i])
+                            .font(.system(size: 12, weight: i == 0 ? .semibold : .regular, design: i == 0 ? .monospaced : .default))
+                            .lineLimit(1)
+                            .textSelection(.enabled)
                     }
                     if let usedBy {
-                        let names = usedBy(table.rows[r].first ?? "")
-                        Text(names.isEmpty ? "—" : names.joined(separator: ", ")).font(.system(size: 12)).foregroundStyle(Color.harborSub)
-                            .lineLimit(1).help(names.joined(separator: ", "))
-                    }
-                    // A cluster lists one row per node; its actions go on the first.
-                    if !actions.isEmpty, let name = table.rows[r].first, !name.isEmpty, r == 0 || table.rows[r - 1].first != name {
-                        Menu {
-                            ForEach(actions) { op in
-                                Button(op.title) { store.present(.operation(NativeRequest(op, arguments: op.example(naming: name)))) }
+                        let users = usedBy(resourceName)
+                        if users.isEmpty {
+                            Text("—").font(.system(size: 12)).foregroundStyle(Color.harborSub)
+                        } else {
+                            Button {
+                                let resID = page == .volumes ? "vol:\(resourceName)" : "net:\(resourceName)"
+                                store.activeLens = .orbit
+                                store.selectedOrbitTarget = store.topology.resource(id: resID) != nil ? resID : users[0].id
+                            } label: {
+                                Text(users.map(\.name).joined(separator: ", "))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(Color.harborLive)
+                                    .lineLimit(1)
                             }
-                        } label: { Image(systemName: "ellipsis.circle").foregroundStyle(Color.harborSub) }
-                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                        .help("Actions for \(name)")
+                            .buttonStyle(.plain)
+                            .help("Focus in Orbit: " + users.map(\.name).joined(separator: ", "))
+                        }
+                    }
+                    if !actions.isEmpty, !resourceName.isEmpty, r == 0 || table.rows[r - 1].first != resourceName {
+                        HStack(spacing: 5) {
+                            ForEach(actions) { op in
+                                Button(shortVerb(for: op)) {
+                                    store.present(.operation(NativeRequest(op, arguments: op.example(naming: resourceName))))
+                                }
+                                .buttonStyle(OpticalButtonStyle(tone: op.destructive ? .destructive : .neutral, compact: true))
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    private func shortVerb(for op: NativeOperation) -> String {
+        switch op.path.last ?? "" {
+        case "inspect": "Inspect"
+        case "delete": "Delete"
+        case "logout": "Log Out"
+        case "logs": "Logs"
+        case "stop": "Stop"
+        case "set-default": "Default"
+        case "write-config": "kubeconfig"
+        default: op.title
         }
     }
 }
@@ -191,18 +228,32 @@ struct OperationTile: View {
     var body: some View {
         Button { store.present(.operation(NativeRequest(operation))) } label: {
             HStack(spacing: 10) {
-                Image(systemName: operation.symbol).foregroundStyle(operation.destructive ? Color.harborDanger : Color.harbor).frame(width: 20)
+                Image(systemName: operation.symbol)
+                    .foregroundStyle(operation.destructive ? Color.harborDanger : Color.harbor)
+                    .frame(width: 20)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(operation.title).font(.system(size: 12, weight: .semibold))
-                    Text("container " + operation.id).font(.system(size: 11).monospaced()).foregroundStyle(Color.harborSub).lineLimit(1)
+                    Text("container " + operation.id)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Color.harborSub)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if operation.admin { Image(systemName: "lock").foregroundStyle(Color.harborSub).help("Asks for an administrator password in Terminal") }
-                else if operation.terminal { Image(systemName: "arrow.up.forward.app").foregroundStyle(Color.harborSub).help("Opens in Terminal") }
+                if operation.admin {
+                    Image(systemName: "lock").foregroundStyle(Color.harborSub)
+                        .help("Asks for an administrator password in Terminal")
+                } else if operation.terminal {
+                    Image(systemName: "arrow.up.forward.app").foregroundStyle(Color.harborSub)
+                        .help("Opens in Terminal")
+                }
             }
             .padding(12)
-            .background(Color.white.opacity(scheme == .dark ? (hovering ? 0.1 : 0.05) : (hovering ? 0.6 : 0.35)), in: .rect(cornerRadius: 12, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(scheme == .dark ? 0.08 : 0.6)) }
+            .background(Color.white.opacity(scheme == .dark ? (hovering ? 0.10 : 0.05) : (hovering ? 0.72 : 0.48)),
+                        in: .rect(cornerRadius: 11, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Color.white.opacity(scheme == .dark ? 0.10 : 0.75))
+            }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -231,41 +282,73 @@ struct NativeActionsMenu: View {
     }
 }
 
-struct CatalogView: View {
+/// Modal catalog of all 67 native commands + custom command launcher.
+struct CatalogModalView: View {
     @Environment(Store.self) private var store
+    @Environment(\.colorScheme) private var scheme
     @ViewState<String> private var search = ""
     @ViewState<String> private var custom = ""
+
     var body: some View {
-        PageScaffold(title: "All Commands", subtitle: "\(NativeOperation.all.count) native commands") {
-            GlassControls { GlassSearchField(text: $search, prompt: "Commands") }
-        } content: {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Custom Command").font(.system(size: 13, weight: .semibold))
-                    HStack(spacing: 8) {
-                        Text("container").font(.body.monospaced()).foregroundStyle(Color.harborSub)
-                        TextField("Arguments", text: $custom, prompt: Text("system status")).textFieldStyle(.plain).font(.body.monospaced()).onSubmit(openCustom)
-                        Button("Open", action: openCustom).buttonStyle(MiniButtonStyle()).disabled(custom.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                    .card(padding: 10)
-                    Text("Quotes group words; there are no pipes, redirects or expansion. Harbor shows the local help before anything runs.")
-                        .font(.caption).foregroundStyle(Color.harborSub)
-                }
-                .card()
-                ForEach(NativeOperation.groups, id: \.self) { group in
-                    let ops = NativeOperation.operations(in: group).filter { search.isEmpty || ($0.title + " " + $0.id + " " + group).localizedCaseInsensitiveContains(search) }
-                    if !ops.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(group).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.harborSub).padding(.horizontal, 10).padding(.bottom, 2)
-                            ForEach(ops) { CatalogRow(operation: $0) }
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 11.5)).foregroundStyle(Color.harborSub)
+                    TextField("Search \(NativeOperation.all.count) commands…", text: $search)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                    if !search.isEmpty {
+                        Button { search = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(Color.harborSub)
                         }
-                        .card(padding: 8)
+                        .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.black.opacity(scheme == .dark ? 0.28 : 0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                HStack(spacing: 6) {
+                    Text("container")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color.harborSub)
+                    TextField("custom args (e.g. system status)", text: $custom)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .onSubmit(openCustom)
+                    Button("Open", action: openCustom)
+                        .buttonStyle(OpticalButtonStyle(tone: .primary, compact: true))
+                        .disabled(custom.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Color.black.opacity(scheme == .dark ? 0.28 : 0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            .paneScroll()
+            .padding(14)
+
+            Divider().opacity(0.22)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(NativeOperation.groups, id: \.self) { group in
+                        let ops = NativeOperation.operations(in: group).filter {
+                            search.isEmpty || ($0.title + " " + $0.id + " " + group).localizedCaseInsensitiveContains(search)
+                        }
+                        if !ops.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(group)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(Color.harborSub)
+                                    .padding(.horizontal, 6)
+                                ForEach(ops) { CatalogRow(operation: $0) }
+                            }
+                            .spatialWell(radius: 11, padding: 8)
+                        }
+                    }
+                }
+                .padding(14)
+            }
         }
     }
+
     private func openCustom() {
         let text = custom.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return }
@@ -280,15 +363,19 @@ private struct CatalogRow: View {
     var body: some View {
         Button { store.present(.operation(NativeRequest(operation))) } label: {
             HStack(spacing: 10) {
-                Image(systemName: operation.symbol).foregroundStyle(operation.destructive ? Color.harborDanger : Color.harbor).frame(width: 20)
-                Text(operation.title).font(.system(size: 13, weight: .medium))
+                Image(systemName: operation.symbol)
+                    .foregroundStyle(operation.destructive ? Color.harborDanger : Color.harbor)
+                    .frame(width: 20)
+                Text(operation.title).font(.system(size: 12.5, weight: .medium))
                 Spacer()
-                Text("container " + operation.id).font(.system(size: 11).monospaced()).foregroundStyle(Color.harborSub)
+                Text("container " + operation.id)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Color.harborSub)
                 if operation.admin { Image(systemName: "lock").foregroundStyle(Color.harborSub) }
                 else if operation.terminal { Image(systemName: "arrow.up.forward.app").foregroundStyle(Color.harborSub) }
             }
             .padding(.horizontal, 10).frame(height: 32)
-            .background(hovering ? Color.harbor.opacity(0.1) : .clear, in: .rect(cornerRadius: 9, style: .continuous))
+            .background(hovering ? Color.harbor.opacity(0.12) : .clear, in: .rect(cornerRadius: 8, style: .continuous))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -297,7 +384,6 @@ private struct CatalogRow: View {
 }
 
 /// Edit a native command's arguments, check them against the local help, then run it.
-/// Running stays disabled until the help is confirmed to belong to this subcommand.
 struct NativeOperationSheet: View {
     enum HelpState { case loading, verified, unavailable }
     @Environment(Store.self) private var store
@@ -311,33 +397,48 @@ struct NativeOperationSheet: View {
     private var operation: NativeOperation { request.operation }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Arguments").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.harborSub)
-                Spacer()
-                helpBadge
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Arguments").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.harborSub)
+                    Spacer()
+                    helpBadge
+                }
+                SpatialTextField("Arguments", text: $arguments, monospaced: true)
+                HStack(spacing: 8) {
+                    SpatialTextField("Working directory (optional)", text: $directory, monospaced: true)
+                    Button("Choose…", action: chooseDirectory)
+                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                }
+                Toggle("Run in Terminal, for interactive input or streaming logs", isOn: $terminal)
+                    .font(.system(size: 12))
+                    .disabled(operation.terminal)
+                notes
             }
-            TextField("Arguments", text: $arguments, prompt: Text("Arguments"), axis: .vertical)
-                .lineLimit(2...4).font(.body.monospaced()).textFieldStyle(.roundedBorder)
-            HStack {
-                TextField("Working directory", text: $directory, prompt: Text("Working directory (optional)")).textFieldStyle(.roundedBorder)
-                Button("Choose…", action: chooseDirectory).buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-            }
-            Toggle("Run in Terminal, for interactive input or logs that never end", isOn: $terminal).disabled(operation.terminal)
-            notes
+            .spatialWell(radius: 11, padding: 12)
+
             if let validation {
-                Label(validation, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.harborTakeover).font(.callout)
+                Label(validation, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Color.harborTakeover)
+                    .font(.system(size: 12))
             }
-            OutputPanel(text: help, source: operation.id, followsEnd: false, placeholder: "Reading local help…")
+
+            OutputPanel(text: help, source: operation.id, followsEnd: false, placeholder: "Reading local help…", showLineChrome: false)
+
             HStack(spacing: 10) {
-                Button("Copy Command", action: copyCommand).buttonStyle(OpticalButtonStyle(tone: .neutral))
+                Button("Copy Command", action: copyCommand)
+                    .buttonStyle(OpticalButtonStyle(tone: .neutral))
                 Spacer()
-                Button("Cancel", role: .cancel) { store.dismissSheet() }.buttonStyle(OpticalButtonStyle(tone: .neutral)).keyboardShortcut(.cancelAction)
+                Button("Cancel", role: .cancel) { store.dismissSheet() }
+                    .buttonStyle(OpticalButtonStyle(tone: .neutral))
+                    .keyboardShortcut(.cancelAction)
                 Button(terminal ? "Open in Terminal" : "Run", action: attempt)
-                    .buttonStyle(OpticalButtonStyle(tone: .primary)).keyboardShortcut(.defaultAction).disabled(helpState != .verified)
+                    .buttonStyle(OpticalButtonStyle(tone: .primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(helpState != .verified)
             }
         }
-        .padding(18)
+        .padding(16)
         .task { arguments = request.arguments; terminal = operation.terminal; await loadHelp() }
         .animation(.smooth, value: validation)
     }
@@ -347,22 +448,28 @@ struct NativeOperationSheet: View {
         case .loading:
             ProgressView().controlSize(.small)
         case .verified:
-            Label("Help verified", systemImage: "checkmark.seal.fill").foregroundStyle(Color.harborLive).font(.callout)
+            Label("Help verified", systemImage: "checkmark.seal.fill")
+                .foregroundStyle(Color.harborLive)
+                .font(.system(size: 11.5, weight: .medium))
         case .unavailable:
             HStack(spacing: 8) {
-                Label("Not available in this CLI", systemImage: "xmark.seal").foregroundStyle(Color.harborTakeover).font(.callout)
-                Button { Task { await loadHelp() } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless).help("Read the help again")
+                Label("Not available in this CLI", systemImage: "xmark.seal")
+                    .foregroundStyle(Color.harborTakeover)
+                    .font(.system(size: 11.5, weight: .medium))
+                Button { Task { await loadHelp() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless)
+                    .help("Read the help again")
             }
         }
     }
     @ViewBuilder private var notes: some View {
         if operation.admin {
             Label("Runs with sudo in Terminal, where macOS asks for your password. Harbor never sees it.", systemImage: "lock")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.system(size: 11)).foregroundStyle(Color.harborSub)
         }
         if operation.path == ["cluster", "create"] || operation.path == ["cluster", "write-config"] {
             Label("Updates your kubeconfig as the official CLI does; check the cluster name.", systemImage: "info.circle")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.system(size: 11)).foregroundStyle(Color.harborSub)
         }
     }
     private func loadHelp() async {
@@ -412,7 +519,6 @@ struct NativeOperationSheet: View {
             store.dismissSheet()
             store.openInTerminal(command, admin: operation.admin, title: operation.title)
         } else {
-            // Replaces this sheet with the job's output.
             store.perform(operation.title, command: command, showOutput: true, timeout: 1800)
         }
     }

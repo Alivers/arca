@@ -1,472 +1,498 @@
 import SwiftUI
+import AppKit
 import HarborCore
 
-/// Second top-level lens: cold artifacts, heavy environments and system tooling, differentiated by physical archetype
-/// rather than a uniform grid of identical cards.
-struct LibraryView: View {
+// MARK: - Lens 2: Artifacts (Images, Volumes, Networks, Builder, Registries)
+
+struct ArtifactsLensView: View {
     @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var scheme
     @ViewState<String> private var imageSearch = ""
 
-    private var filteredImages: [ImageRow] {
-        imageSearch.isEmpty ? store.images : store.images.filter { $0.reference.localizedCaseInsensitiveContains(imageSearch) }
-    }
-
     var body: some View {
+        @Bindable var bindableStore = store
         Group {
-            if let focus = store.libraryFocus {
-                focusedDetail(focus)
+            if !store.engine.isRunning {
+                EngineSetupView()
             } else {
-                overview
-            }
-        }
-    }
-
-    private func focusedDetail(_ focus: LibraryFocus) -> some View {
-        Group {
-            switch focus {
-            case .engine: EngineView()
-            case .commands: CatalogView()
-            case .images: ImagesView()
-            case .networks, .volumes, .build, .machines, .kubernetes, .registries:
-                ResourceView(page: focus.page).id(focus.page)
-            }
-        }
-        .environment(\.libraryBack, { store.libraryFocus = nil })
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var overview: some View {
-        VStack(spacing: 12) {
-            // Main 2-column differentiated inventory:
-            // Left: OCI Images layered catalog (high-frequency artifacts)
-            // Right: Hardware Chassis (Linux Machines & Kubernetes) + Volumes/Networks mirroring Orbit's visual language
-            HStack(alignment: .top, spacing: 14) {
-                imagesCatalog
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                VStack(spacing: 12) {
-                    environmentsChassis
-                    dataAndMeshPair
-                        .frame(maxHeight: .infinity)
+                VStack(spacing: 11) {
+                    artifactsSubbar
+                    Group {
+                        switch store.artifactSection {
+                        case .images:
+                            SpatialImagesStage(search: $imageSearch)
+                        case .volumes:
+                            SpatialResourceStage(page: .volumes)
+                        case .networks:
+                            SpatialResourceStage(page: .networks)
+                        case .builder:
+                            SpatialResourceStage(page: .build)
+                        case .registries:
+                            SpatialResourceStage(page: .registries)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
-                .frame(width: 410)
-                .frame(maxHeight: .infinity)
+                .animation(.easeOut(duration: 0.15), value: store.artifactSection)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // Bottom System Instrument Shelf (Builder / Registries / Engine / All 67 CLI)
-            utilityRail
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.overview")
+        .accessibilityIdentifier("artifacts.lens")
     }
 
-    // MARK: 1. OCI Images Layered Catalog
-
-    private var imagesCatalog: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 8) {
-                        Text("OCI Images").font(.system(size: 14, weight: .bold))
-                        Text("\(store.images.count) local")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(Color.harborSub)
+    private var artifactsSubbar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 3) {
+                ForEach(ArtifactSection.allCases) { section in
+                    let on = store.artifactSection == section
+                    Button { store.artifactSection = section } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: section.icon).font(.system(size: 10.5, weight: .semibold))
+                            Text(sectionLabel(section)).font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(on ? Color.harborInk : Color.harborSub)
+                        .padding(.horizontal, 11).padding(.vertical, 4.5)
+                        .background(on ? Color.white.opacity(scheme == .dark ? 0.15 : 0.90) : .clear, in: .capsule)
+                        .opticalHoverPill(cornerRadius: 999, active: on)
                     }
-                    if let warning = store.imageWarning {
-                        Text(warning).font(.system(size: 10)).foregroundStyle(Color.harborTakeover).lineLimit(1)
-                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("artifacts.tab.\(section.rawValue.lowercased())")
                 }
-                Spacer()
-                HStack(spacing: 5) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 10.5)).foregroundStyle(Color.harborSub)
+            }
+            .padding(3)
+            .glassEffect(.clear.interactive(), in: .capsule)
+
+            if store.artifactSection == .images {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Color.harborSub)
                     TextField("Filter images…", text: $imageSearch)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 11))
-                        .frame(width: 110)
+                        .font(.system(size: 11.5))
+                        .frame(width: 140)
                     if !imageSearch.isEmpty {
                         Button { imageSearch = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(Color.harborSub)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Clear image filter")
-                    }
-                }
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(Color.black.opacity(scheme == .dark ? 0.28 : 0.05), in: .capsule)
-
-                Button("Pull") { store.present(.pull) }
-                    .buttonStyle(MiniButtonStyle())
-                    .disabled(!store.engine.isRunning)
-                    .accessibilityIdentifier("library.images.pull")
-                Button("Build") { store.present(.build(BuildOptions())) }
-                    .buttonStyle(MiniButtonStyle())
-                    .disabled(!store.engine.isRunning)
-                    .accessibilityIdentifier("library.images.build")
-                Button { store.libraryFocus = .images } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 18, height: 15)
-                }
-                .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-                .help("Open full Images manager")
-                .accessibilityIdentifier("library.images.expand")
-            }
-
-            if !store.engine.isRunning {
-                ContentUnavailableView {
-                    Label("Engine Not Running", systemImage: "square.3.layers.3d")
-                } description: {
-                    Text("Start Apple Container to inspect and pull local OCI images.")
-                } actions: {
-                    Button("Set Up Engine") { store.libraryFocus = .engine }
-                        .buttonStyle(OpticalButtonStyle(tone: .primary))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if filteredImages.isEmpty {
-                ContentUnavailableView {
-                    Label("No Images", systemImage: "square.3.layers.3d")
-                } description: {
-                    Text(imageSearch.isEmpty ? "Pull or build an OCI image to populate the catalog." : "No images match “\(imageSearch)”.")
-                } actions: {
-                    if imageSearch.isEmpty {
-                        Button("Pull Image") { store.present(.pull) }
-                            .buttonStyle(OpticalButtonStyle(tone: .primary))
-                    } else {
-                        Button("Clear Filter") { imageSearch = "" }
-                            .buttonStyle(OpticalButtonStyle(tone: .neutral))
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(filteredImages) { image in
-                            ImageLayerCard(image: image) { chosen in
-                                store.confirm(
-                                    title: "Delete “\(chosen.reference)”?",
-                                    message: "Containers that still use an image keep it from being deleted.",
-                                    confirmTitle: "Delete",
-                                    destructive: true
-                                ) { store.delete(chosen) }
-                            }
-                        }
-                    }
-                    .padding(.trailing, 2)
-                }
-                .scrollIndicators(.automatic)
-            }
-        }
-        .padding(14)
-        .opticalSlab(radius: 16, elevation: .resting)
-    }
-
-    // MARK: 2. Heavy Environments Hardware Chassis (Linux Machines & Kubernetes)
-
-    private var environmentsChassis: some View {
-        let machineCount = tableRowCount(for: ["machine", "list"])
-        let clusterCount = tableRowCount(for: ["cluster", "list"])
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text("Environments").font(.system(size: 13, weight: .bold))
-                Text("VM & Cluster").font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Color.harborSub)
-                Spacer()
-                Text("CHASSIS")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Color.harborSub)
-                    .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(Color.white.opacity(scheme == .dark ? 0.08 : 0.6), in: .capsule)
-            }
-
-            chassisModule(
-                title: "Linux Machines",
-                specs: machineCount > 0 ? "\(machineCount) CONFIGURED · ARM64 VIRTUALIZATION" : "ISOLATED LINUX VM · HOME MOUNT OFF BY DEFAULT",
-                actionTitle: "Manage",
-                identifier: "library.chassis.machines"
-            ) { store.libraryFocus = .machines }
-
-            chassisModule(
-                title: "Kubernetes Clusters",
-                specs: clusterCount > 0 ? "\(clusterCount) CLUSTER\(clusterCount == 1 ? "" : "S") · LOCAL KUBECONFIG" : "EXPERIMENTAL · SHARED IMAGE STORE READY",
-                actionTitle: "Manage",
-                identifier: "library.chassis.kubernetes"
-            ) { store.libraryFocus = .kubernetes }
-        }
-        .padding(13)
-        .opticalChassis(radius: 15)
-    }
-
-    private func chassisModule(title: String, specs: String, actionTitle: String, identifier: String, action: @escaping () -> Void) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.harborInk)
-                Text(specs).font(.system(size: 9, design: .monospaced)).foregroundStyle(Color.harborSub).lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            Button(actionTitle, action: action)
-                .buttonStyle(MiniButtonStyle())
-                .accessibilityIdentifier(identifier)
-        }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(Color.black.opacity(scheme == .dark ? 0.26 : 0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(scheme == .dark ? 0.10 : 0.65), lineWidth: 0.8) }
-    }
-
-    // MARK: 3. Volumes (Stacked Platter) & Networks (Bus Rail) Matching Orbit Metaphors
-
-    private var dataAndMeshPair: some View {
-        let volumes = parsedNames(for: ["volume", "list"])
-        let networks = parsedNames(for: ["network", "list"])
-        let dark = scheme == .dark
-
-        return HStack(spacing: 11) {
-            // Volumes — Stacked Platter style
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("VOLUMES · \(volumes.count)")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .tracking(0.8)
-                        .foregroundStyle(Color.harborSub)
-                    Spacer()
-                    Button { store.present(.createVolume) } label: { Image(systemName: "plus").font(.system(size: 10, weight: .bold)) }
-                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-                        .disabled(!store.engine.isRunning).help("Create Volume")
-                }
-                if volumes.isEmpty {
-                    Text("No named volumes").font(.system(size: 10.5)).foregroundStyle(Color.harborSub)
-                } else {
-                    ForEach(volumes.prefix(4), id: \.self) { name in
-                        let resID = "vol:\(name)"
-                        let refs = store.topology.dependents(ofResource: resID).count
-                        Button {
-                            if store.topology.resource(id: resID) != nil {
-                                store.activeLens = .orbit
-                                store.libraryFocus = nil
-                                store.selectedOrbitTarget = resID
-                            } else {
-                                store.libraryFocus = .volumes
-                            }
-                        } label: {
-                            HStack {
-                                Text(name).font(.system(size: 11, weight: .semibold, design: .monospaced)).lineLimit(1)
-                                Spacer()
-                                if refs > 0 {
-                                    Text("\(refs) ref").font(.system(size: 9, design: .monospaced)).foregroundStyle(Color.harborSub)
-                                }
-                            }
-                            .padding(.horizontal, 6).padding(.vertical, 3)
-                            .opticalHoverPill(cornerRadius: 6)
+                            Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(Color.harborSub)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                Spacer(minLength: 0)
-                Button("All Volumes →") { store.libraryFocus = .volumes }
-                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-                    .accessibilityIdentifier("library.volumes.open")
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .glassEffect(.clear.interactive(), in: .capsule)
             }
-            .padding(11)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(dark ? Color(hex: 0x1A1F2E).opacity(0.82) : Color.white.opacity(0.80), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(dark ? 0.24 : 0.92), lineWidth: 1) }
-            .background {
-                let s = RoundedRectangle(cornerRadius: 12, style: .continuous)
-                ZStack {
-                    s.fill(dark ? Color(hex: 0x121622) : Color(hex: 0xDDE5F2)).padding(.horizontal, 6).offset(y: 7)
-                    s.fill(dark ? Color(hex: 0x161B29) : Color(hex: 0xE7EDF8)).padding(.horizontal, 3).offset(y: 3.5)
-                }
-                .allowsHitTesting(false)
-            }
-            .padding(.bottom, 7)
 
-            // Networks — Cyan Bus Spine style
-            let busShape = UnevenRoundedRectangle(topLeadingRadius: 6, bottomLeadingRadius: 6, bottomTrailingRadius: 13, topTrailingRadius: 13, style: .continuous)
-            HStack(spacing: 0) {
-                Rectangle().fill(Color.harborBus).frame(width: 4)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("NETWORKS · \(networks.count)")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .tracking(0.8)
-                            .foregroundStyle(Color.harborBus)
-                        Spacer()
-                        Button { store.present(.createNetwork) } label: { Image(systemName: "plus").font(.system(size: 10, weight: .bold)) }
-                            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-                            .disabled(!store.engine.isRunning).help("Create Network")
+            Spacer()
+
+            if store.artifactSection == .images {
+                HStack(spacing: 2) {
+                    Button { store.present(.build(BuildOptions())) } label: {
+                        Label("Build", systemImage: "hammer")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .opticalHoverPill(cornerRadius: 999)
                     }
-                    if networks.isEmpty {
-                        Text("Default bridge").font(.system(size: 10.5)).foregroundStyle(Color.harborSub)
-                    } else {
-                        ForEach(networks.prefix(4), id: \.self) { name in
-                            let resID = "net:\(name)"
-                            let refs = store.topology.dependents(ofResource: resID).count
-                            Button {
-                                if store.topology.resource(id: resID) != nil {
-                                    store.activeLens = .orbit
-                                    store.libraryFocus = nil
-                                    store.selectedOrbitTarget = resID
-                                } else {
-                                    store.libraryFocus = .networks
-                                }
-                            } label: {
-                                HStack {
-                                    Text(name).font(.system(size: 11, weight: .semibold, design: .monospaced)).lineLimit(1)
-                                    Spacer()
-                                    if refs > 0 {
-                                        Text("\(refs)").font(.system(size: 9, design: .monospaced)).foregroundStyle(Color.harborBus)
-                                    }
-                                }
-                                .padding(.horizontal, 6).padding(.vertical, 3)
-                                .opticalHoverPill(cornerRadius: 6)
-                            }
-                            .buttonStyle(.plain)
-                        }
+                    .buttonStyle(.plain)
+                    .help("Build Image from Dockerfile (⇧⌘B)")
+
+                    Menu {
+                        Button("Load Archive…") { store.loadImages() }
+                        Divider()
+                        Button("Remove Dangling Images…") { confirmPruneImages(all: false) }
+                        Button("Remove All Unused Images…") { confirmPruneImages(all: true) }
+                        Divider()
+                        NativeActionsMenu(group: "Images")
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .padding(.horizontal, 9).padding(.vertical, 6)
                     }
-                    Spacer(minLength: 0)
-                    Button("All Networks →") { store.libraryFocus = .networks }
-                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-                        .accessibilityIdentifier("library.networks.open")
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .help("Image archives and cleanup")
                 }
-                .padding(11)
+                .padding(.horizontal, 3)
+                .glassEffect(.clear.interactive(), in: .capsule)
+            } else if let group = currentPage.group {
+                HStack(spacing: 2) {
+                    Button {
+                        Task { try? await store.readListing(currentPage.listing) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .padding(.horizontal, 9).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Reload")
+
+                    Menu {
+                        NativeActionItems(group: group)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .padding(.horizontal, 9).padding(.vertical, 6)
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .help("All native \(group.lowercased()) commands")
+                }
+                .padding(.horizontal, 3)
+                .glassEffect(.clear.interactive(), in: .capsule)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(
-                LinearGradient(
-                    colors: [Color.harborBus.opacity(dark ? 0.14 : 0.10), dark ? Color(hex: 0x161A26).opacity(0.75) : Color.white.opacity(0.78)],
-                    startPoint: .leading, endPoint: .trailing
-                ),
-                in: busShape
-            )
-            .clipShape(busShape)
-            .overlay { busShape.strokeBorder(Color.harborBus.opacity(0.35), lineWidth: 1) }
-            .padding(.bottom, 7)
         }
     }
 
-    // MARK: 4. Bottom System Instrument Rail
-
-    private var utilityRail: some View {
-        HStack(spacing: 8) {
-            railItem(icon: "hammer", title: "Builder", detail: store.listing(["builder", "status"]) == nil ? "status" : "ready", id: "library.rail.builder") {
-                store.libraryFocus = .build
-            }
-            railItem(icon: "server.rack", title: "Registries", detail: "\(tableRowCount(for: ["registry", "list"])) active", id: "library.rail.registries") {
-                store.libraryFocus = .registries
-            }
-            railItem(icon: "cpu", title: "Engine", detail: store.installedVersion ?? (store.engine.isRunning ? "running" : "setup"), id: "library.rail.engine") {
-                store.libraryFocus = .engine
-            }
-            railItem(icon: "terminal", title: "All \(NativeOperation.all.count) CLI", detail: "catalog", id: "library.rail.commands") {
-                store.libraryFocus = .commands
-            }
+    private var currentPage: Page {
+        switch store.artifactSection {
+        case .images: .images
+        case .volumes: .volumes
+        case .networks: .networks
+        case .builder: .build
+        case .registries: .registries
         }
-        .padding(6)
-        .opticalSlab(radius: 14, elevation: .resting)
     }
 
-    private func railItem(icon: String, title: String, detail: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.harborInk.opacity(0.82))
-                Text(title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.harborInk).lineLimit(1)
-                Text(detail).font(.system(size: 10, design: .monospaced)).foregroundStyle(Color.harborSub).lineLimit(1)
-                Spacer(minLength: 2)
-                Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Color.harborSub.opacity(0.85))
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 22)
+    private func sectionLabel(_ section: ArtifactSection) -> String {
+        switch section {
+        case .images:
+            return "Images (\(store.images.count))"
+        case .volumes:
+            return "Volumes (\(tableCount(["volume", "list"])))"
+        case .networks:
+            return "Networks (\(tableCount(["network", "list"])))"
+        case .builder:
+            return "Builder"
+        case .registries:
+            let n = tableCount(["registry", "list"])
+            return n > 0 ? "Registries (\(n))" : "Registries"
         }
-        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-        .accessibilityIdentifier(id)
     }
 
-    private func parsedNames(for args: [String]) -> [String] {
-        guard let raw = store.listing(args), let table = TextTable.parse(raw) else { return [] }
-        return table.rows.compactMap(\.first).filter { !$0.isEmpty }
+    private func tableCount(_ args: [String]) -> Int {
+        guard let raw = store.listing(args), let table = TextTable.parse(raw) else { return 0 }
+        return table.rows.filter { !($0.first ?? "").isEmpty }.count
     }
 
-    private func tableRowCount(for args: [String]) -> Int {
-        parsedNames(for: args).count
+    private func confirmPruneImages(all: Bool) {
+        store.confirm(
+            title: all ? "Remove all unused images?" : "Remove dangling images?",
+            message: all ? "Every image no container uses is deleted, including ones you pulled but have not run yet."
+                         : "Untagged images left behind by builds and pulls are deleted.",
+            confirmTitle: "Remove",
+            destructive: true
+        ) { store.pruneImages(all: all) }
     }
 }
 
-/// OCI image row with compact repository + tag/digest pill formatting and zero-hover Run / Menu actions.
-private struct ImageLayerCard: View {
+// MARK: - Lens 3: Machines (Kubernetes Cluster Topology & Linux VMs)
+
+private struct K8sAnchorKey: PreferenceKey {
+    static var defaultValue: [String: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+struct MachinesLensView: View {
+    private enum K8sViewMode: String, CaseIterable, Identifiable {
+        case topology = "Topology"
+        case nodes = "Nodes Table"
+        var id: String { rawValue }
+    }
+
     @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var scheme
-    let image: ImageRow
-    let onDelete: (ImageRow) -> Void
+    @ViewState<K8sViewMode> private var k8sMode: K8sViewMode = .topology
 
     var body: some View {
-        let busy = store.isBusy("image " + image.reference)
-        let display = ImageReference.displayParts(image.reference, digest: image.digest)
-        let users = store.containers.filter { ImageReference.sameImage($0.image, image.reference) }
-        let subtitleParts = [
-            image.size,
-            (!display.isDigestBadge && !image.digest.isEmpty) ? ImageReference.shortDigest(image.digest) : nil,
-            display.registry
-        ].compactMap { $0 }.filter { !$0.isEmpty }
-
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(display.name)
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Color.harborInk)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if !display.badge.isEmpty {
-                        Text(display.badge)
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(Color.harborSub)
-                            .padding(.horizontal, 6).padding(.vertical, 1.5)
-                            .background(Color.harborSub.opacity(0.14), in: .capsule)
-                            .lineLimit(1)
-                    }
-                    if !users.isEmpty {
-                        Text(users.count == 1 ? "In use" : "\(users.count) in use")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(Color.harborLive)
-                            .padding(.horizontal, 6).padding(.vertical, 1.5)
-                            .background(Color.harborLive.opacity(0.16), in: .capsule)
-                            .help(users.map(\.name).joined(separator: ", "))
-                    }
-                }
-                .help(image.reference)
-                Text(subtitleParts.joined(separator: " · "))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(Color.harborSub)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            if busy {
-                ProgressView().controlSize(.mini)
+        Group {
+            if !store.engine.isRunning {
+                EngineSetupView()
             } else {
-                Button("Run") { store.present(.run(RunOptions(image: image.reference))) }
-                    .buttonStyle(MiniButtonStyle())
-                    .accessibilityIdentifier("library.image.run.\(image.reference)")
-                Menu {
-                    Button("Tag…") { store.present(.tag(image)) }
-                    Button("Inspect JSON") { store.inspect(image) }
-                    Button("Copy Reference") { store.copy(image.reference) }
-                    Button("Save Archive…") { store.save([image]) }
-                    Divider()
-                    Button("Delete…", role: .destructive) { onDelete(image) }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .frame(width: 22, height: 16)
+                VStack(spacing: 11) {
+                    machinesSubbar
+                    Group {
+                        switch store.machineSection {
+                        case .kubernetes:
+                            kubernetesStage
+                        case .linux:
+                            SpatialResourceStage(page: .machines)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
-                .menuStyle(.button)
-                .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-                .menuIndicator(.hidden)
+                .animation(.easeOut(duration: 0.15), value: store.machineSection)
+                .animation(.easeOut(duration: 0.15), value: k8sMode)
             }
         }
-        .padding(.horizontal, 11).padding(.vertical, 9)
-        .background(Color.black.opacity(scheme == .dark ? 0.28 : 0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(scheme == .dark ? 0.10 : 0.7), lineWidth: 0.8) }
+        .task(id: "\(store.changeCount) \(store.engine.isRunning) \(store.machineSection.rawValue)") {
+            try? await store.readListing(["cluster", "list"])
+            try? await store.readListing(["cluster", "list", "--nodes"])
+            try? await store.readListing(["machine", "list"])
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("machines.lens")
+    }
+
+    private var machinesSubbar: some View {
+        let group = store.machineSection == .kubernetes ? "Kubernetes" : "Linux Machines"
+        return HStack(spacing: 8) {
+            HStack(spacing: 3) {
+                ForEach(MachineSection.allCases) { section in
+                    let on = store.machineSection == section
+                    Button { store.machineSection = section } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: section.icon).font(.system(size: 10.5, weight: .semibold))
+                            Text(section.rawValue).font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(on ? Color.harborInk : Color.harborSub)
+                        .padding(.horizontal, 12).padding(.vertical, 4.5)
+                        .background(on ? Color.white.opacity(scheme == .dark ? 0.15 : 0.90) : .clear, in: .capsule)
+                        .opticalHoverPill(cornerRadius: 999, active: on)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("machines.tab.\(section.rawValue.lowercased())")
+                }
+            }
+            .padding(3)
+            .glassEffect(.clear.interactive(), in: .capsule)
+
+            Spacer()
+
+            if store.machineSection == .kubernetes {
+                HStack(spacing: 3) {
+                    ForEach(K8sViewMode.allCases) { item in
+                        let on = k8sMode == item
+                        Button { k8sMode = item } label: {
+                            Text(item.rawValue)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(on ? Color.harborInk : Color.harborSub)
+                                .padding(.horizontal, 10).padding(.vertical, 4.5)
+                                .background(on ? Color.white.opacity(scheme == .dark ? 0.15 : 0.90) : .clear, in: .capsule)
+                                .opticalHoverPill(cornerRadius: 999, active: on)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .glassEffect(.clear.interactive(), in: .capsule)
+            }
+
+            HStack(spacing: 2) {
+                Button {
+                    Task {
+                        if store.machineSection == .kubernetes {
+                            try? await store.readListing(["cluster", "list"])
+                            try? await store.readListing(["cluster", "list", "--nodes"])
+                        } else {
+                            try? await store.readListing(["machine", "list"])
+                        }
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .padding(.horizontal, 9).padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+                .help("Reload")
+
+                Menu {
+                    NativeActionItems(group: group)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .padding(.horizontal, 9).padding(.vertical, 6)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .help("All native \(group.lowercased()) commands")
+            }
+            .padding(.horizontal, 3)
+            .glassEffect(.clear.interactive(), in: .capsule)
+        }
+    }
+
+    // MARK: - Spatial Kubernetes Cluster Topology
+
+    private struct ParsedCluster: Identifiable {
+        var id: String { name }
+        let name: String
+        let nodesCount: String
+        let version: String
+        let state: String
+        var nodes: [(name: String, role: String, state: String, specs: String)]
+    }
+
+    private var parsedClusters: [ParsedCluster] {
+        guard let raw = store.listing(["cluster", "list"]), let table = TextTable.parse(raw) else { return [] }
+        let nodeTable = store.listing(["cluster", "list", "--nodes"]).flatMap(TextTable.parse)
+        return table.rows.compactMap { row in
+            guard let name = row.first, !name.isEmpty else { return nil }
+            let count = row.indices.contains(1) ? row[1] : ""
+            let ver = row.indices.contains(2) ? row[2] : ""
+            let state = row.indices.contains(3) ? row[3] : ""
+            var memberNodes: [(String, String, String, String)] = []
+            if let nodeTable {
+                for nRow in nodeTable.rows where nRow.first == name && nRow.count >= 4 {
+                    let nName = nRow[1]
+                    let role = nRow[2]
+                    let nState = nRow[3]
+                    let cpus = nRow.indices.contains(4) && !nRow[4].isEmpty ? "\(nRow[4]) CPU" : ""
+                    let mem = nRow.indices.contains(5) && !nRow[5].isEmpty ? nRow[5] : ""
+                    let specs = [cpus, mem].filter { !$0.isEmpty }.joined(separator: " · ")
+                    memberNodes.append((nName, role, nState, specs))
+                }
+            }
+            return ParsedCluster(name: name, nodesCount: count, version: ver, state: state, nodes: memberNodes)
+        }
+    }
+
+    @ViewBuilder
+    private var kubernetesStage: some View {
+        if k8sMode == .nodes {
+            SpatialResourceStage(page: .kubernetes, forceClusterNodes: true)
+        } else if parsedClusters.isEmpty {
+            VStack(spacing: 16) {
+                Image(systemName: "hexagon")
+                    .font(.system(size: 36, weight: .light))
+                    .foregroundStyle(Color.harborSub)
+                VStack(spacing: 6) {
+                    Text("No Kubernetes Clusters").font(.system(size: 17, weight: .semibold))
+                    Text("Create a local Kubernetes cluster with Apple Container's experimental cluster plugin. Enable Share local image store to run locally built images without pushing to a registry.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.harborSub)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 460)
+                }
+                Button("Create Cluster") { store.present(.createCluster) }
+                    .buttonStyle(OpticalButtonStyle(tone: .primary))
+            }
+            .padding(32)
+            .opticalSlab(radius: 18, elevation: .resting)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            GeometryReader { geo in
+                ScrollView {
+                    VStack(spacing: 28) {
+                        ForEach(parsedClusters) { cluster in
+                            clusterTopologyRow(cluster)
+                        }
+                        if let note = Page.kubernetes.note {
+                            Text(note)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.harborSub)
+                                .frame(maxWidth: 680, alignment: .leading)
+                                .padding(.top, 8)
+                        }
+                    }
+                    .padding(20)
+                    .frame(minWidth: geo.size.width, minHeight: max(geo.size.height - 16, 300))
+                }
+            }
+        }
+    }
+
+    private func clusterTopologyRow(_ cluster: ParsedCluster) -> some View {
+        let controlNodes = cluster.nodes.filter { $0.role.contains("control-plane") }
+        let workers = cluster.nodes.filter { !$0.role.contains("control-plane") }
+        let cpID = "k8s:\(cluster.name):cp"
+
+        return HStack(alignment: .center, spacing: 0) {
+            Spacer(minLength: 16)
+
+            // Cluster Control Plane Node
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(cluster.state.lowercased().contains("running") ? Color.harborLive : Color.harborTakeover)
+                        .frame(width: 7.5, height: 7.5)
+                    Text(cluster.name)
+                        .font(.system(size: 13, weight: .bold))
+                    Spacer(minLength: 6)
+                    Text(cluster.version)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(Color.harborSub)
+                }
+                Text("\(controlNodes.first?.role ?? "control-plane") · \(cluster.state)")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(Color.harborSub)
+                if let specs = controlNodes.first?.specs, !specs.isEmpty {
+                    Text(specs)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(Color.harborBus)
+                }
+                HStack(spacing: 6) {
+                    if let op = NativeOperation.named("cluster write-config") {
+                        Button("kubeconfig") {
+                            store.present(.operation(NativeRequest(op, arguments: op.example(naming: cluster.name))))
+                        }
+                        .buttonStyle(MiniButtonStyle())
+                    }
+                    if let op = NativeOperation.named("cluster delete") {
+                        Button("Delete") {
+                            store.present(.operation(NativeRequest(op, arguments: op.example(naming: cluster.name))))
+                        }
+                        .buttonStyle(OpticalButtonStyle(tone: .destructive, compact: true))
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .padding(12)
+            .frame(width: 224, alignment: .leading)
+            .opticalSlab(radius: 13, elevation: .lifted, accent: .harborBus)
+            .anchorPreference(key: K8sAnchorKey.self, value: .bounds) { [cpID: $0] }
+
+            if !workers.isEmpty {
+                Spacer(minLength: 72)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(workers, id: \.name) { worker in
+                        let wID = "k8s:\(cluster.name):\(worker.name)"
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(worker.state.lowercased().contains("running") ? Color.harborLive : Color.harborSub)
+                                    .frame(width: 6.5, height: 6.5)
+                                Text(worker.name)
+                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                    .lineLimit(1)
+                            }
+                            Text(worker.specs.isEmpty ? worker.state : "\(worker.state) · \(worker.specs)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(Color.harborSub)
+                        }
+                        .padding(.horizontal, 11).padding(.vertical, 8)
+                        .frame(width: 186, alignment: .leading)
+                        .opticalSlab(radius: 11, elevation: .resting)
+                        .anchorPreference(key: K8sAnchorKey.self, value: .bounds) { [wID: $0] }
+                    }
+                }
+            }
+
+            Spacer(minLength: 16)
+        }
+        .backgroundPreferenceValue(K8sAnchorKey.self) { anchors in
+            GeometryReader { proxy in
+                Canvas { context, _ in
+                    guard let cpAnchor = anchors[cpID] else { return }
+                    let cpRect = proxy[cpAnchor]
+                    let start = CGPoint(x: cpRect.maxX, y: cpRect.midY)
+                    for worker in workers {
+                        let wID = "k8s:\(cluster.name):\(worker.name)"
+                        guard let wAnchor = anchors[wID] else { continue }
+                        let wRect = proxy[wAnchor]
+                        let end = CGPoint(x: wRect.minX, y: wRect.midY)
+                        let dx = max(24, (end.x - start.x) * 0.52)
+                        var path = Path()
+                        path.move(to: start)
+                        path.addCurve(to: end, control1: CGPoint(x: start.x + dx, y: start.y), control2: CGPoint(x: end.x - dx, y: end.y))
+                        context.stroke(path, with: .color(Color.harborBus.opacity(0.20)), style: StrokeStyle(lineWidth: 5.5, lineCap: .round))
+                        context.stroke(path, with: .color(Color.harborBus.opacity(0.90)), style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
     }
 }

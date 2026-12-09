@@ -255,21 +255,111 @@ struct RowIcon: View {
     }
 }
 
-/// An editable list of single-line entries, such as port mappings, for grouped forms.
+/// An editable list of single-line entries, such as port mappings, for spatial glass forms.
 struct EntryListEditor: View {
     struct Entry: Identifiable, Hashable { var id = UUID(); var text = "" }
     @Binding var entries: [Entry]
     let placeholder: String
     let addTitle: String
     var body: some View {
-        ForEach($entries) { $entry in
-            HStack {
-                TextField(addTitle, text: $entry.text, prompt: Text(placeholder)).labelsHidden().font(.body.monospaced())
-                Button { withAnimation(.smooth) { entries.removeAll { $0.id == entry.id } } } label: { Image(systemName: "minus.circle.fill") }
-                    .buttonStyle(.borderless).foregroundStyle(.secondary).help("Remove")
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach($entries) { $entry in
+                HStack(spacing: 8) {
+                    SpatialTextField(placeholder, text: $entry.text, monospaced: true)
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) { entries.removeAll { $0.id == entry.id } }
+                    } label: {
+                        Image(systemName: "minus.circle.fill")
+                            .foregroundStyle(Color.harborSub)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove")
+                }
+            }
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) { entries.append(Entry()) }
+            } label: {
+                Label(addTitle, systemImage: "plus")
+            }
+            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+        }
+    }
+}
+
+/// Unified glass-well section used inside modal forms, replacing opaque system `.grouped` Form boxes.
+struct SpatialFormSection<Content: View>: View {
+    let title: String
+    var footer: String? = nil
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(Color.harborInk)
+                .padding(.horizontal, 2)
+            VStack(alignment: .leading, spacing: 10) {
+                content
+            }
+            .spatialWell(radius: 11, padding: 13)
+            if let footer, !footer.isEmpty {
+                Text(footer)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.harborSub)
+                    .padding(.horizontal, 3)
             }
         }
-        Button { withAnimation(.smooth) { entries.append(Entry()) } } label: { Label(addTitle, systemImage: "plus.circle") }
-            .buttonStyle(.borderless)
+    }
+}
+
+/// Labeled horizontal row inside a `SpatialFormSection`.
+struct SpatialFieldRow<Control: View>: View {
+    let label: String
+    var labelWidth: CGFloat = 114
+    @ViewBuilder var control: Control
+
+    init(_ label: String, labelWidth: CGFloat = 114, @ViewBuilder control: () -> Control) {
+        self.label = label
+        self.labelWidth = labelWidth
+        self.control = control()
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.harborInk)
+                .frame(width: labelWidth, alignment: .leading)
+            control
+        }
+    }
+}
+
+/// Recessed translucent text input matching Harbor's optical glass modals.
+struct SpatialTextField: View {
+    @Environment(\.colorScheme) private var scheme
+    let prompt: String
+    @Binding var text: String
+    var monospaced: Bool = false
+
+    init(_ prompt: String, text: Binding<String>, monospaced: Bool = false) {
+        self.prompt = prompt
+        self._text = text
+        self.monospaced = monospaced
+    }
+
+    var body: some View {
+        let dark = scheme == .dark
+        TextField(prompt, text: $text, prompt: Text(prompt))
+            .textFieldStyle(.plain)
+            .font(monospaced ? .system(size: 11.5, design: .monospaced) : .system(size: 12))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(Color.black.opacity(dark ? 0.30 : 0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color.white.opacity(dark ? 0.12 : 0.72), lineWidth: 0.8)
+            }
     }
 }

@@ -77,11 +77,17 @@ struct CommandDeckOverlay: View {
             list.append(DeckItem(id: "global:run", tag: "FORM", tagColor: .harborSub, title: "Run Container…", detail: "⌘N", accessibilityID: "commandDeck.formRun") {
                 close(); store.present(.run(RunOptions()))
             })
-            list.append(DeckItem(id: "global:topology", tag: "EXPORT", tagColor: .harborAgent, title: "Copy Full Topology JSON for Agent", detail: "JSON", accessibilityID: "commandDeck.copyTopology") {
-                store.copyAgentContext(for: nil); close()
+            list.append(DeckItem(id: "global:artifacts", tag: "LENS", tagColor: .harborSub, title: "Switch to Artifacts (Images, Volumes, Networks, Builder)", detail: "⌘2", accessibilityID: "commandDeck.artifacts") {
+                store.activeLens = .artifacts; close()
             })
-            list.append(DeckItem(id: "global:library", tag: "LENS", tagColor: .harborSub, title: "Switch to Library (Images, VMs, K8s, 67 CLI)", detail: "⌘2", accessibilityID: "commandDeck.library") {
-                store.activeLens = .library; store.libraryFocus = nil; close()
+            list.append(DeckItem(id: "global:machines", tag: "LENS", tagColor: .harborSub, title: "Switch to Machines (Kubernetes & Linux VMs)", detail: "⌘3", accessibilityID: "commandDeck.machines") {
+                store.activeLens = .machines; close()
+            })
+            list.append(DeckItem(id: "global:catalog", tag: "CLI", tagColor: .harborSub, title: "Browse All \(NativeOperation.all.count) Native Commands…", detail: "Catalog", accessibilityID: "commandDeck.catalog") {
+                close(); store.present(.catalog)
+            })
+            list.append(DeckItem(id: "global:topology", tag: "EXPORT", tagColor: .harborAgent, title: "Copy Full Topology JSON", detail: "JSON", accessibilityID: "commandDeck.copyTopology") {
+                store.copyAgentContext(for: nil); close()
             })
         } else {
             appendWorkloadItems(into: &list)
@@ -104,17 +110,15 @@ struct CommandDeckOverlay: View {
 
     private func appendSandboxItems(into list: inout [DeckItem]) {
         for sb in matchingSandboxes {
-            let taken = sb.isTakenOver
             list.append(DeckItem(
                 id: "sb:\(sb.id)",
-                tag: taken ? "RELEASE" : "TAKEOVER",
-                tagColor: taken ? .harborTakeover : .harborAgent,
-                title: taken ? "Release \(sb.container.name) back to \(sb.lease?.agentName ?? "agent")"
-                             : "Take over \(sb.container.name) (freeze TTL)",
+                tag: "SNAPSHOT",
+                tagColor: .harborAgent,
+                title: "Snapshot sandbox \(sb.container.name) to local image",
                 detail: sb.lease?.remainingLabel() ?? "SANDBOX",
-                accessibilityID: "commandDeck.takeover.\(sb.container.name)"
+                accessibilityID: "commandDeck.snapshot.\(sb.container.name)"
             ) {
-                if taken { store.releaseTakeover(sb.container) } else { store.takeOver(sb.container) }
+                store.snapshotSandbox(sb.container)
                 close()
             })
         }
@@ -131,7 +135,6 @@ struct CommandDeckOverlay: View {
                 accessibilityID: "commandDeck.focus.\(node.container.name)"
             ) {
                 store.activeLens = .orbit
-                store.libraryFocus = nil
                 store.selectedOrbitTarget = node.id
                 close()
             })
@@ -152,7 +155,7 @@ struct CommandDeckOverlay: View {
                         Text("❯")
                             .font(.system(size: 14, weight: .bold, design: .monospaced))
                             .foregroundStyle(Color.harborAgent)
-                        TextField("run, takeover, exec, pull, or search containers & 67 commands…", text: $query)
+                        TextField("run, pull, exec, snapshot, or search containers & 67 commands…", text: $query)
                             .textFieldStyle(.plain)
                             .font(.system(size: 13.5, design: .monospaced))
                             .focused($focused)

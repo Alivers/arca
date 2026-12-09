@@ -23,7 +23,7 @@ struct NativeRequest: Identifiable {
 enum SheetRoute: Identifiable {
     case run(RunOptions), pull, operation(NativeRequest), output(Job)
     case build(BuildOptions), tag(ImageRow), createNetwork, createVolume
-    case commit(ContainerRow), createCluster, settings
+    case commit(ContainerRow), createCluster, settings, catalog, engine
     var id: String { switch self {
     case .run: "run"
     case .pull: "pull"
@@ -36,7 +36,16 @@ enum SheetRoute: Identifiable {
     case .commit(let container): "commit " + container.id
     case .createCluster: "cluster"
     case .settings: "settings"
+    case .catalog: "catalog"
+    case .engine: "engine"
     } }
+    /// Form modals with user input lock backdrop clicks so an accidental click outside never discards half-filled fields.
+    var dismissesOnBackdropTap: Bool {
+        switch self {
+        case .output, .settings, .catalog, .engine: true
+        case .run, .pull, .operation, .build, .tag, .createNetwork, .createVolume, .commit, .createCluster: false
+        }
+    }
 }
 
 /// Unified in-window confirmation prompt rendered cleanly over the main Harbor window.
@@ -49,31 +58,50 @@ struct ConfirmationRequest: Identifiable {
     let action: @MainActor () -> Void
 }
 
-/// Top-level spatial lenses: Orbit (live topology + workbench) and Library (cold artifacts, VMs and tooling).
+/// Top-level spatial lenses: Orbit (live wired topology & matrix), Artifacts (images, volumes, networks, builder & registries),
+/// and Machines (Kubernetes clusters & Linux VMs).
 enum HarborLens: String, CaseIterable, Identifiable {
     case orbit = "Orbit"
-    case library = "Library"
+    case artifacts = "Artifacts"
+    case machines = "Machines"
     var id: String { rawValue }
-}
-
-/// Optional focused drill-down inside Library when the user opens a full resource manager (e.g. Images, Engine, Commands).
-enum LibraryFocus: String, Identifiable, Hashable {
-    case engine, commands, networks, volumes, build, machines, kubernetes, registries, images
-    var id: String { rawValue }
-    var title: String {
+    var icon: String {
         switch self {
-        case .engine: "Engine"; case .commands: "All Commands"
-        case .networks: "Networks"; case .volumes: "Volumes"; case .build: "Builder"
-        case .machines: "Linux Machines"; case .kubernetes: "Kubernetes"; case .registries: "Registries"
-        case .images: "Images"
+        case .orbit: "point.3.connected.trianglepath.dotted"
+        case .artifacts: "square.3.layers.3d"
+        case .machines: "server.rack"
         }
     }
-    var page: Page {
+}
+
+/// Active resource sub-focus inside the Artifacts spatial lens.
+enum ArtifactSection: String, CaseIterable, Identifiable {
+    case images = "Images"
+    case volumes = "Volumes"
+    case networks = "Networks"
+    case builder = "Builder"
+    case registries = "Registries"
+    var id: String { rawValue }
+    var icon: String {
         switch self {
-        case .engine: .engine; case .commands: .commands
-        case .networks: .networks; case .volumes: .volumes; case .build: .build
-        case .machines: .machines; case .kubernetes: .kubernetes; case .registries: .registries
-        case .images: .images
+        case .images: "square.3.layers.3d"
+        case .volumes: "externaldrive"
+        case .networks: "network"
+        case .builder: "hammer"
+        case .registries: "lock.shield"
+        }
+    }
+}
+
+/// Active environment sub-focus inside the Machines spatial lens.
+enum MachineSection: String, CaseIterable, Identifiable {
+    case kubernetes = "Kubernetes"
+    case linux = "Linux VMs"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .kubernetes: "hexagon"
+        case .linux: "desktopcomputer"
         }
     }
 }
@@ -143,26 +171,20 @@ enum Preference {
     var confirmation: ConfirmationRequest?
     /// A page another part of the app wants the window to show, such as Images after a dropped archive.
     var requestedPage: Page?
-    /// Active top-level spatial lens (`Orbit` or `Library`).
+    /// Active top-level spatial lens (`Orbit`, `Artifacts` or `Machines`).
     var activeLens: HarborLens = .orbit
-    /// Optional expanded sub-view inside Library (nil shows the layered Library overview).
-    var libraryFocus: LibraryFocus?
+    /// Active section inside the `Artifacts` lens.
+    var artifactSection: ArtifactSection = .images
+    /// Active section inside the `Machines` lens.
+    var machineSection: MachineSection = .kubernetes
+    /// Whether the top-left Engine floating control cabin is open.
+    var enginePopoverOpen = false
     /// Currently focused container or resource ID in Orbit.
     var selectedOrbitTarget: String?
     /// Whether the floating Command Deck (⌘K) overlay is open.
     var commandDeckOpen = false
-    /// Whether the floating Activity tray is expanded (user clicked the bottom-right Activity pill).
+    /// Whether the floating Activity tray is expanded (user clicked the HUD Activity pill).
     var activityExpanded = false
-    /// Whether the compact Activity peek card is temporarily elevated above the bottom-right pill.
-    var activityPeeking = false
-    /// Pauses Activity auto-collapse while the pointer is hovering over the peek card.
-    var activityHovering = false {
-        didSet {
-            if activityHovering { activityCollapseTask?.cancel() }
-            else if activityPeeking && runningJobs.isEmpty { scheduleActivityCollapse(after: 2.0) }
-        }
-    }
-    @ObservationIgnored private var activityCollapseTask: Task<Void, Never>?
     /// Whether deterministic keyboard / agent keycap hints are shown on nodes and actions.
     var showKeyHints: Bool = UserDefaults.standard.object(forKey: Preference.keyHints) as? Bool ?? false {
         didSet { UserDefaults.standard.set(showKeyHints, forKey: Preference.keyHints) }
@@ -333,7 +355,7 @@ enum Preference {
         let job = Job(title: title, subject: subject)
         jobs.insert(job, at: 0)
         if jobs.count > 40 { jobs.removeLast(jobs.count - 40) }
-        if showOutput { present(.output(job)) } else { peekActivity(autoCollapse: false) }
+        if showOutput { present(.output(job)) }
         job.task = Task { [self] in
             do { try await work(job); if job.output.isEmpty { job.output = "Done." }; job.status = .succeeded }
             catch {
@@ -366,39 +388,28 @@ enum Preference {
         switch job.status {
         case .failed:
             banner = job
-            peekActivity(autoCollapse: true, duration: 5.0)
         case .succeeded where !(showOutput && isShowing(job)):
             banner = job
-            peekActivity(autoCollapse: true, duration: 3.5)
             Task { try? await Task.sleep(for: .seconds(4)); if banner === job { banner = nil } }
         default:
-            if runningJobs.isEmpty { scheduleActivityCollapse(after: 2.0) }
-        }
-    }
-
-    func peekActivity(autoCollapse: Bool = true, duration: Double = 3.5) {
-        guard !activityExpanded else { return }
-        activityPeeking = true
-        if autoCollapse { scheduleActivityCollapse(after: duration) }
-        else { activityCollapseTask?.cancel() }
-    }
-
-    func scheduleActivityCollapse(after seconds: Double = 3.5) {
-        activityCollapseTask?.cancel()
-        activityCollapseTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, let self else { return }
-            if !self.activityHovering && self.runningJobs.isEmpty {
-                self.activityPeeking = false
-            }
+            break
         }
     }
 
     func collapseActivity() {
-        activityPeeking = false
         activityExpanded = false
-        activityHovering = false
-        activityCollapseTask?.cancel()
+    }
+    func toggleActivity() {
+        let next = !activityExpanded
+        commandDeckOpen = false
+        enginePopoverOpen = false
+        activityExpanded = next
+    }
+    func toggleEnginePopover() {
+        let next = !enginePopoverOpen
+        commandDeckOpen = false
+        activityExpanded = false
+        enginePopoverOpen = next
     }
     func clearFinishedJobs() { jobs.removeAll { !$0.isRunning }; banner = nil }
     /// A job that ends while Harbor is in the background posts a notification, if it failed or took a while.
@@ -422,6 +433,7 @@ enum Preference {
     func present(_ route: SheetRoute) {
         presentation += 1
         commandDeckOpen = false
+        enginePopoverOpen = false
         confirmation = nil
         collapseActivity()
         sheet = route
@@ -432,6 +444,7 @@ enum Preference {
     }
     func confirm(title: String, message: String, confirmTitle: String, destructive: Bool = true, action: @escaping @MainActor () -> Void) {
         commandDeckOpen = false
+        enginePopoverOpen = false
         collapseActivity()
         confirmation = ConfirmationRequest(title: title, message: message, confirmTitle: confirmTitle, destructive: destructive, action: action)
     }
@@ -441,6 +454,7 @@ enum Preference {
     func openCommandDeck() {
         sheet = nil
         confirmation = nil
+        enginePopoverOpen = false
         collapseActivity()
         commandDeckOpen = true
     }
@@ -656,16 +670,25 @@ enum Preference {
         recordNote("Copied structured context for \(label)")
     }
 
+    /// Commits a real point-in-time OCI image snapshot of an agent sandbox via `container commit`.
+    func snapshotSandbox(_ container: ContainerRow) {
+        let stamp = Int(Date().timeIntervalSince1970)
+        let safeName = container.name.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        let reference = "local/\(safeName.isEmpty ? "sandbox" : safeName):snap-\(stamp)"
+        takeoverSnapshots[container.id] = reference
+        persistSandboxState()
+        do { try commit(container, as: reference) } catch { report("Snapshot \(container.name)", error) }
+    }
+
     /// Jumps to the first active agent sandbox in Orbit.
     func focusFirstSandbox() {
         activeLens = .orbit
-        libraryFocus = nil
         if let sb = topology.workloads.first(where: \.isSandbox) {
             selectedOrbitTarget = sb.id
         }
     }
 
-    /// Records a lightweight local event (takeover, context copy) in the Activity list & capsule.
+    /// Records a lightweight local event (snapshot, context copy) in the Activity list & capsule.
     func recordNote(_ title: String, subject: String? = nil) {
         let job = Job(title: title, subject: subject)
         job.output = title
@@ -673,7 +696,6 @@ enum Preference {
         jobs.insert(job, at: 0)
         if jobs.count > 40 { jobs.removeLast(jobs.count - 40) }
         banner = job
-        peekActivity(autoCollapse: true, duration: 3.5)
         Task { try? await Task.sleep(for: .seconds(4)); if banner === job { banner = nil } }
     }
 
@@ -687,7 +709,9 @@ enum Preference {
             pull(reference)
         case .takeover(let name):
             if let target = containers.first(where: { $0.name.localizedCaseInsensitiveContains(name) || $0.id == name }) {
-                takeOver(target)
+                activeLens = .orbit
+                selectedOrbitTarget = target.id
+                snapshotSandbox(target)
             } else {
                 recordNote("No container matching \(name)")
             }

@@ -6,21 +6,20 @@ This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **App
 
 ## Using Harbor
 
-- **Floating glass panes.** No title bar: the sidebar, the page and its details are separate panes of glass floating over a colorful backdrop, with the window's buttons inside the sidebar. A sidebar groups Workloads, Resources, Environments and System (⌘1–⌘9 jump between pages). Each page has its title, search and actions at the top and opens details in a pane beside it.
-- **Aurora Ice, in clear glass.** Ice, lilac and mint by day, deep indigo by night, with violet for selection and actions.
-  - Glass needs something behind it, so Harbor draws its own backdrop: soft aurora blocks by default. Settings › Appearance offers the harbor from the design, your desktop picture lined up with the screen, or a picture you choose.
-  - Panes are clear glass: the backdrop lightly blurred under a lilac tint strong enough for small text, bright edges, a slanted sheen and a soft shadow. Settings switches them to whiter crystal glass with more blur and an inner glow.
-  - Floating controls, such as the header buttons and the activity capsule, are the system's clear Liquid Glass. With Reduce Transparency on, the panes are solid.
-- **Nothing blocks.** Starting, stopping, building or pulling runs in the background, and several jobs can run at once; only the resource a job changes is locked. The Activity pill at the bottom of the window shows what is running, then how it ended. A failure stays until you dismiss it or open its output.
-- **Output where it matters.** Logs, inspect output, reports and raw catalog commands open their output right away. Lifecycle actions don't open anything unless they fail.
-- **Containers.** Filter by running or stopped and sort by name, image, state or age. Click a published port to open it in the browser. Rows show actions on hover, and right-click gives you the rest; select several rows to start, stop, restart or delete them together. Double-click a row (again to close), or use the details button (⌥⌘I), for:
-  - **Overview**: command, working directory, user, networks with their addresses, mounts, environment (values hidden until you show them) and labels.
-  - **Logs**: recent output, with live `--follow` streaming.
-  - **Stats**: live CPU, memory and network charts.
-  - **Files**: browse the container's folders, download files, and upload by picking or dropping files.
-  - **Inspect**: the raw JSON.
-
-  Deleting a running container stops it first, after you confirm. A container's menu also exports its filesystem as a tar archive and commits it to a new image.
+- **Chromeless spatial workbench.** No title bar or traditional resource-tree sidebar: three Liquid Glass HUD capsules float at the top of a quiet spatial stage (`Orbit`, `Artifacts`, `Machines`). The top-left capsule holds the window controls and an in-place **Engine** control cabin; the top-right capsule holds **`⌘K` Command Deck**, the inline morphing **Activity** pill, and the contextual primary action.
+- **Unified optical glass.** Floating glass surfaces refract a calm studio dot-field backdrop (`Spatial Optics` by default), or your choice of `Aurora`, `Harbor`, `Desktop Picture`, or `Custom Picture` in Settings › Appearance, with `Clear` or `Crystal` panel styles. Form modals use matching translucent wells and lock outside backdrop clicks so half-filled inputs are never lost by accident.
+- **Orbit: compact nodes, sweeping optical wires, and spatial Matrix.**
+  - **Topology mode**: compact, content-hugging port pills, container chips, and network/volume/mount nodes float directly on the open field so wide negative space belongs to sweeping Bezier optical wires (emerald directional ingress, cyan network bus, solid violet RW volume, dashed RO mount, plus shared-resource neighbor highlights). Stopped containers collapse neatly into a bottom-left pill until expanded; hover actions and right-click context menus operate directly on every node.
+  - **Matrix mode**: switch in-place for multi-select (`⌘`/`⇧`) batch start, stop, restart, sort, and delete without leaving Orbit.
+  - **5-tab Workbench blade (`⌥⌘I`)**:
+    - **Overview**: state, image, resources, clickable published ports, networks and DNS aliases, mounts, process command/workdir/user, masked environment variables (`Show` / `Hide`), labels, and a docked `harbor ❯` one-shot `container exec` prompt.
+    - **Logs**: recent output with live `--follow` streaming and inline `harbor ❯` command execution.
+    - **Stats**: live CPU, memory and network Swift Charts.
+    - **Files**: browse the container's folders, download files, and upload by picking or dropping files.
+    - **Inspect**: raw `container inspect` JSON or structured `Agent Bundle` diagnostic JSON.
+  - **Low-noise Agent Sandboxes**: containers carrying `harbor.actor=agent` / `harbor.agent` / `harbor.ttl` labels (or marked explicitly from the context menu) display live lease countdowns and one-click `Snapshot` (`container commit`) without cluttering ordinary container names.
+- **Artifacts & Machines lenses.** `Artifacts` unifies OCI Images (with search, multi-select archive/delete, and one-click jump to Orbit users), Volumes, Networks, Builder, and Registries. `Machines` renders Kubernetes Clusters as wired Control-Plane → Worker-Node topologies (plus a Nodes Table view) alongside Linux VMs.
+- **Nothing blocks.** Starting, stopping, building or pulling runs in the background, and several jobs can run at once; only the resource a job changes is locked. The HUD Activity pill shows live progress and opens the full job history tray.
 - **Run Container form.** Pick a network and named volumes from lists, mount a folder, and set Delete-when-stopped, architecture (to run amd64 images), init process, read-only root, entrypoint, working directory, user, labels and DNS aliases (extra names such as `api.test`, or `.gateway.test` for every name below it).
 - **Images.** Build from a Dockerfile, tag, push, inspect, save to and load from archives, and remove dangling or unused images. Each image shows when it was created and which containers use it.
 - **Kubernetes.** A Create Cluster form with worker nodes (with separate worker CPU and memory sizing), shared local image store (`--shared-image-store`), pod network choice, resources and node image, plus Clusters / Nodes views.

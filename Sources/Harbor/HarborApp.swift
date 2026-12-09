@@ -51,23 +51,24 @@ struct HarborCommands: Commands {
         }
         CommandGroup(after: .toolbar) {
             Button("Command Deck") { store.toggleCommandDeck() }.keyboardShortcut("k")
-            Button("Toggle Key Hints") { store.showKeyHints.toggle() }.keyboardShortcut("/")
             Button("Copy Agent Context JSON") { store.copyAgentContext(for: store.selectedOrbitTarget) }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
             Divider()
             Button("Refresh") { Task { await store.refresh() } }.keyboardShortcut("r")
         }
         CommandMenu("Go") {
-            Button("Orbit") { store.activeLens = .orbit; store.libraryFocus = nil }.keyboardShortcut("1")
-            Button("Library") { store.activeLens = .library; store.libraryFocus = nil }.keyboardShortcut("2")
+            Button("Orbit") { store.activeLens = .orbit }.keyboardShortcut("1")
+            Button("Artifacts") { store.activeLens = .artifacts }.keyboardShortcut("2")
+            Button("Machines") { store.activeLens = .machines }.keyboardShortcut("3")
             Divider()
-            Button("Images") { store.requestedPage = .images }.keyboardShortcut("3")
-            Button("Networks") { store.requestedPage = .networks }.keyboardShortcut("4")
-            Button("Volumes") { store.requestedPage = .volumes }.keyboardShortcut("5")
-            Button("Linux Machines") { store.requestedPage = .machines }.keyboardShortcut("6")
-            Button("Kubernetes") { store.requestedPage = .kubernetes }.keyboardShortcut("7")
-            Button("Engine") { store.requestedPage = .engine }.keyboardShortcut("8")
-            Button("All Commands") { store.requestedPage = .commands }
+            Button("Images") { store.activeLens = .artifacts; store.artifactSection = .images }.keyboardShortcut("4")
+            Button("Volumes") { store.activeLens = .artifacts; store.artifactSection = .volumes }.keyboardShortcut("5")
+            Button("Networks") { store.activeLens = .artifacts; store.artifactSection = .networks }.keyboardShortcut("6")
+            Button("Kubernetes") { store.activeLens = .machines; store.machineSection = .kubernetes }.keyboardShortcut("7")
+            Button("Linux Machines") { store.activeLens = .machines; store.machineSection = .linux }.keyboardShortcut("8")
+            Divider()
+            Button("Engine") { store.toggleEnginePopover() }.keyboardShortcut("e", modifiers: [.command, .shift])
+            Button("All Commands…") { store.present(.catalog) }
         }
     }
 }

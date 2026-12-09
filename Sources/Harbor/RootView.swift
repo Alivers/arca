@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import HarborCore
 
-/// Resource page definitions shared with `ResourceView`, `Store.prefetchPages` and Library drill-downs.
+/// Resource page definitions shared with `Store.prefetchPages`, menu routing, and CLI table helpers.
 enum Page: String, CaseIterable, Identifiable {
     case containers, images, networks, volumes, build, machines, kubernetes, engine, registries, commands
     var id: String { rawValue }
@@ -25,8 +25,8 @@ enum Page: String, CaseIterable, Identifiable {
     } }
 }
 
-/// Chromeless spatial shell: 2 top-level lenses (`Orbit` and `Library`), floating Liquid Glass HUD capsules,
-/// bottom Command Deck (`⌘K`), auto-collapsing optical Activity peek/tray, and unified Spatial Optical modals.
+/// Chromeless spatial shell: 3 spatial lenses (`Orbit`, `Artifacts`, `Machines`), top floating Liquid Glass HUD,
+/// in-place Engine control cabin, inline morphing Activity pill, Command Deck (`⌘K`), and protected glass modals.
 struct RootView: View {
     @Environment(Store.self) private var store
     @Environment(Backdrop.self) private var backdrop
@@ -36,31 +36,37 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: 12) {
+            VStack(spacing: 11) {
                 TopSpatialHUD()
                 stage
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                BottomSpatialDock()
             }
             .padding(14)
 
-            // Click-outside scrim only when the full Activity tray is expanded; auto-peek stays non-blocking.
-            if store.activityExpanded {
+            if store.enginePopoverOpen || store.activityExpanded {
                 Color.clear
                     .contentShape(.rect)
-                    .onTapGesture { store.collapseActivity() }
-                    .zIndex(24)
+                    .onTapGesture {
+                        store.enginePopoverOpen = false
+                        store.collapseActivity()
+                    }
+                    .zIndex(22)
             }
 
-            // Auto-collapsing Activity Peek card OR expanded Activity Tray, anchored above the bottom-right pill.
-            if store.activityExpanded || store.activityPeeking {
+            if store.enginePopoverOpen {
+                EngineSpatialPopover()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .transition(.opacity.combined(with: .offset(y: -6)))
+                    .zIndex(26)
+            }
+
+            if store.activityExpanded {
                 ActivitySpatialOverlay()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .transition(.opacity.combined(with: .offset(y: 8)))
-                    .zIndex(25)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .transition(.opacity.combined(with: .offset(y: -6)))
+                    .zIndex(26)
             }
 
-            // Unified Spatial Optical Modal overlay (replaces jarring opaque system sheets).
             if let route = store.sheet {
                 SpatialModalOverlay(route: route)
                     .transition(.opacity)
@@ -89,12 +95,11 @@ struct RootView: View {
         .animation(.easeOut(duration: 0.16), value: store.commandDeckOpen)
         .animation(.easeOut(duration: 0.16), value: store.confirmation?.id)
         .animation(.easeOut(duration: 0.16), value: store.sheet?.id)
-        .animation(.easeOut(duration: 0.18), value: store.activityPeeking)
-        .animation(.easeOut(duration: 0.18), value: store.activityExpanded)
+        .animation(.easeOut(duration: 0.16), value: store.enginePopoverOpen)
+        .animation(.easeOut(duration: 0.16), value: store.activityExpanded)
         .animation(.easeOut(duration: 0.16), value: store.activeLens)
-        .animation(.easeOut(duration: 0.16), value: store.libraryFocus)
         .task(id: MirrorKey(dark: scheme == .dark, glass: glassStyle, revision: backdrop.revision)) {
-            backdrop.renderMirror(dark: scheme == .dark, glass: GlassStyle(rawValue: glassStyle) ?? .clear)
+            await backdrop.renderTextures(dark: scheme == .dark, glass: GlassStyle(rawValue: glassStyle) ?? .clear)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await store.refresh() }
@@ -112,38 +117,40 @@ struct RootView: View {
         switch store.activeLens {
         case .orbit:
             OrbitView()
-        case .library:
-            LibraryView()
+        case .artifacts:
+            ArtifactsLensView()
+        case .machines:
+            MachinesLensView()
         }
     }
 
     private func route(_ page: Page) {
         switch page {
         case .containers:
-            store.activeLens = .orbit; store.libraryFocus = nil
+            store.activeLens = .orbit
         case .images:
-            store.activeLens = .library; store.libraryFocus = .images
-        case .engine:
-            store.activeLens = .library; store.libraryFocus = .engine
-        case .commands:
-            store.activeLens = .library; store.libraryFocus = .commands
-        case .networks:
-            store.activeLens = .library; store.libraryFocus = .networks
+            store.activeLens = .artifacts; store.artifactSection = .images
         case .volumes:
-            store.activeLens = .library; store.libraryFocus = .volumes
+            store.activeLens = .artifacts; store.artifactSection = .volumes
+        case .networks:
+            store.activeLens = .artifacts; store.artifactSection = .networks
         case .build:
-            store.activeLens = .library; store.libraryFocus = .build
-        case .machines:
-            store.activeLens = .library; store.libraryFocus = .machines
-        case .kubernetes:
-            store.activeLens = .library; store.libraryFocus = .kubernetes
+            store.activeLens = .artifacts; store.artifactSection = .builder
         case .registries:
-            store.activeLens = .library; store.libraryFocus = .registries
+            store.activeLens = .artifacts; store.artifactSection = .registries
+        case .kubernetes:
+            store.activeLens = .machines; store.machineSection = .kubernetes
+        case .machines:
+            store.activeLens = .machines; store.machineSection = .linux
+        case .engine:
+            store.present(.engine)
+        case .commands:
+            store.present(.catalog)
         }
     }
 }
 
-// MARK: - Layer 2: Top Floating Liquid Glass HUD
+// MARK: - Top Floating Liquid Glass HUD
 
 private struct TopSpatialHUD: View {
     @Environment(Store.self) private var store
@@ -151,37 +158,42 @@ private struct TopSpatialHUD: View {
 
     var body: some View {
         let sandboxes = store.topology.workloads.filter(\.isSandbox)
-        let takenOverCount = sandboxes.filter(\.isTakenOver).count
+        let running = store.runningJobs
+        let latest = running.first ?? store.banner
 
         HStack(spacing: 12) {
-            // Left capsule: native traffic lights + clickable Engine status pill
+            // Left capsule: native traffic lights + in-place Engine cabin trigger
             HStack(spacing: 8) {
                 WindowControls().frame(width: 54, height: 16)
                 Rectangle().fill(Color.white.opacity(scheme == .dark ? 0.14 : 0.45)).frame(width: 1, height: 14)
-                Button {
-                    store.activeLens = .library
-                    store.libraryFocus = .engine
-                } label: {
+                Button { store.toggleEnginePopover() } label: {
                     HStack(spacing: 6) {
-                        Circle().fill(engineColor).frame(width: 7, height: 7)
+                        Circle()
+                            .fill(engineColor)
+                            .frame(width: 7.5, height: 7.5)
+                            .shadow(color: store.engine.isRunning ? engineColor.opacity(0.65) : .clear, radius: 4)
                         Text("Harbor").font(.system(size: 12, weight: .semibold))
                         if let version = store.installedVersion {
-                            Text(version).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Color.harborSub)
+                            Text(version).font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.harborSub)
                         } else if !store.engine.isRunning {
-                            Text(engineLabel).font(.system(size: 10.5)).foregroundStyle(Color.harborSub)
+                            Text(engineLabel).font(.system(size: 11)).foregroundStyle(Color.harborSub)
                         }
                         if store.availableUpdate != nil {
                             Image(systemName: "arrow.down.circle.fill")
-                                .font(.system(size: 10))
+                                .font(.system(size: 11))
                                 .foregroundStyle(Color.harborAgent)
                         }
-                        Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Color.harborSub.opacity(0.6))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(Color.harborSub.opacity(0.75))
+                            .rotationEffect(.degrees(store.enginePopoverOpen ? 180 : 0))
                     }
-                    .padding(.horizontal, 7).padding(.vertical, 4)
-                    .opticalHoverPill(cornerRadius: 999)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(store.enginePopoverOpen ? Color.white.opacity(scheme == .dark ? 0.14 : 0.82) : .clear, in: .capsule)
+                    .opticalHoverPill(cornerRadius: 999, active: store.enginePopoverOpen)
                 }
                 .buttonStyle(.plain)
-                .help("Open Engine status and updates")
+                .help("Engine status, updates and system controls")
                 .accessibilityIdentifier("hud.engine")
             }
             .padding(.leading, 12).padding(.trailing, 6)
@@ -190,25 +202,23 @@ private struct TopSpatialHUD: View {
 
             Spacer(minLength: 8)
 
-            // Center capsule: clean 2-lens switcher (Orbit | Library)
+            // Center capsule: 3 unified spatial lenses (Orbit | Artifacts | Machines)
             HStack(spacing: 3) {
                 ForEach(HarborLens.allCases) { lens in
                     let on = store.activeLens == lens
-                    Button {
-                        store.activeLens = lens
-                        if lens == .library { store.libraryFocus = nil }
-                    } label: {
+                    Button { store.activeLens = lens } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: lens == .orbit ? "circle.hexagongrid" : "square.stack.3d.up")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text(lens.rawValue).font(.system(size: 11.5, weight: .semibold))
+                            Image(systemName: lens.icon)
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(lens.rawValue)
+                                .font(.system(size: 12, weight: .semibold))
                         }
                         .foregroundStyle(on ? Color.harborInk : Color.harborSub)
                         .padding(.horizontal, 13).padding(.vertical, 5)
                         .background(on ? Color.white.opacity(scheme == .dark ? 0.16 : 0.92) : .clear, in: .capsule)
                         .overlay {
                             if on {
-                                Capsule().strokeBorder(Color.white.opacity(scheme == .dark ? 0.28 : 0.98), lineWidth: 0.8)
+                                Capsule().strokeBorder(Color.white.opacity(scheme == .dark ? 0.26 : 0.98), lineWidth: 0.8)
                             }
                         }
                         .opticalHoverPill(cornerRadius: 999, active: on)
@@ -224,51 +234,75 @@ private struct TopSpatialHUD: View {
 
             Spacer(minLength: 8)
 
-            // Right capsule: Agent status button + Key Hints toggle + Settings + primary Run button
+            // Right capsule: optional Sandbox pill + ⌘K + inline morphing Activity + contextual Primary CTA
             HStack(spacing: 6) {
                 if !sandboxes.isEmpty {
-                    let accent: Color = takenOverCount > 0 ? .harborTakeover : .harborAgent
                     Button { store.focusFirstSandbox() } label: {
                         HStack(spacing: 5) {
-                            Circle().fill(accent).frame(width: 6.5, height: 6.5)
-                            Text(takenOverCount > 0 ? "\(takenOverCount) Taken Over" : "\(sandboxes.count) Agent Lease")
+                            Circle().fill(Color.harborAgent).frame(width: 6.5, height: 6.5)
+                            Text("\(sandboxes.count) Sandbox\(sandboxes.count == 1 ? "" : "es")")
                         }
                     }
-                    .buttonStyle(OpticalButtonStyle(tone: .accent(accent), compact: true))
-                    .help("Jump to active agent sandbox in Orbit")
+                    .buttonStyle(OpticalButtonStyle(tone: .accent(.harborAgent), compact: true, capsule: true))
+                    .help("Focus active agent sandbox in Orbit")
                     .accessibilityIdentifier("hud.agentStatus")
                 }
 
-                Button { store.showKeyHints.toggle() } label: {
-                    Image(systemName: "keyboard")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(store.showKeyHints ? Color.harborInk : Color.harborSub)
-                        .frame(width: 28, height: 26)
-                        .background(store.showKeyHints ? Color.white.opacity(scheme == .dark ? 0.16 : 0.82) : .clear, in: .capsule)
-                        .opticalHoverPill(cornerRadius: 999, active: store.showKeyHints)
-                }
-                .buttonStyle(.plain)
-                .help("Toggle Key Hints (⌘/)")
-                .accessibilityIdentifier("hud.keyHints")
-
-                Button { store.present(.settings) } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Color.harborSub)
-                        .frame(width: 28, height: 26)
+                Button { store.openCommandDeck() } label: {
+                    Text("⌘K")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Color.harborInk)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Color.white.opacity(scheme == .dark ? 0.08 : 0.65), in: .capsule)
                         .opticalHoverPill(cornerRadius: 999)
                 }
                 .buttonStyle(.plain)
-                .help("Settings (⌘,)")
-                .accessibilityIdentifier("hud.settings")
+                .help("Open Command Deck (⌘K)")
+                .accessibilityIdentifier("hud.commandDeck")
 
-                Button { store.present(.run(RunOptions())) } label: {
-                    Label("Run", systemImage: "plus")
+                Button { store.toggleActivity() } label: {
+                    HStack(spacing: 6) {
+                        if let active = running.first {
+                            ProgressView().controlSize(.mini)
+                            Text(active.title)
+                                .font(.system(size: 11, weight: .semibold))
+                                .lineLimit(1)
+                                .frame(maxWidth: 140)
+                            if running.count > 1 {
+                                Text("+\(running.count - 1)")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(Color.harborSub)
+                            }
+                        } else if let job = latest {
+                            JobStatusIcon(status: job.status)
+                            Text(job.status == .failed ? "\(job.title) failed" : job.title)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(job.status == .failed ? Color.harborDanger : Color.harborInk)
+                                .lineLimit(1)
+                                .frame(maxWidth: 140)
+                        } else {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Color.harborSub)
+                            Text("Idle")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Color.harborSub)
+                        }
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 4.5)
+                    .background(
+                        store.activityExpanded
+                            ? Color.white.opacity(scheme == .dark ? 0.16 : 0.85)
+                            : ((latest?.status == .failed && running.isEmpty) ? Color.harborDanger.opacity(0.16) : .clear),
+                        in: .capsule
+                    )
+                    .opticalHoverPill(cornerRadius: 999, active: store.activityExpanded)
                 }
-                .buttonStyle(OpticalButtonStyle(tone: .primary, compact: true))
-                .disabled(!store.engine.isRunning)
-                .help("Run Container (⌘N)")
-                .accessibilityIdentifier("hud.run")
+                .buttonStyle(.plain)
+                .help("Recent background jobs and command output")
+                .accessibilityIdentifier("hud.activity")
+
+                contextualPrimaryAction
             }
             .padding(.leading, 8).padding(.trailing, 5)
             .frame(height: 36)
@@ -277,10 +311,57 @@ private struct TopSpatialHUD: View {
         .background { WindowDragArea() }
     }
 
+    @ViewBuilder
+    private var contextualPrimaryAction: some View {
+        let info = primarySpec
+        Button(action: info.action) {
+            Label(info.label, systemImage: info.icon)
+        }
+        .buttonStyle(OpticalButtonStyle(tone: .primary, compact: true, capsule: true))
+        .disabled(!store.engine.isRunning)
+        .help(info.help)
+        .accessibilityIdentifier("hud.primaryAction")
+    }
+
+    private var primarySpec: (label: String, icon: String, help: String, action: () -> Void) {
+        switch store.activeLens {
+        case .orbit:
+            return ("Run", "plus", "Run Container (⌘N)", { store.present(.run(RunOptions())) })
+        case .artifacts:
+            switch store.artifactSection {
+            case .images:
+                return ("Pull", "arrow.down", "Pull Image (⇧⌘P)", { store.present(.pull) })
+            case .volumes:
+                return ("Create", "plus", "Create Volume", { store.present(.createVolume) })
+            case .networks:
+                return ("Create", "plus", "Create Network", { store.present(.createNetwork) })
+            case .builder:
+                return ("Build", "hammer", "Build Image (⇧⌘B)", { store.present(.build(BuildOptions())) })
+            case .registries:
+                return ("Log In", "person.badge.key", "Log In to Registry", {
+                    if let op = NativeOperation.named("registry login") {
+                        store.present(.operation(NativeRequest(op)))
+                    }
+                })
+            }
+        case .machines:
+            switch store.machineSection {
+            case .kubernetes:
+                return ("Create", "plus", "Create Kubernetes Cluster", { store.present(.createCluster) })
+            case .linux:
+                return ("Create", "plus", "Create Linux Machine", {
+                    if let op = NativeOperation.named("machine create") {
+                        store.present(.operation(NativeRequest(op)))
+                    }
+                })
+            }
+        }
+    }
+
     private var engineLabel: String {
         switch store.engine {
         case .checking: "Connecting…"
-        case .missingCLI: "Not installed"
+        case .missingCLI: "Setup"
         case .stopped: "Stopped"
         case .running: "Running"
         }
@@ -295,137 +376,167 @@ private struct TopSpatialHUD: View {
     }
 }
 
-// MARK: - Layer 2: Bottom Floating Command Deck & Activity Pill
+// MARK: - In-Place Engine Floating Control Cabin
 
-private struct BottomSpatialDock: View {
+private struct EngineSpatialPopover: View {
     @Environment(Store.self) private var store
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let running = store.runningJobs
-        let latest = running.first ?? store.banner ?? store.jobs.first
-
-        HStack(spacing: 12) {
-            Button { store.openCommandDeck() } label: {
-                HStack(spacing: 8) {
-                    Text("⌘K")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color.harborInk)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.black.opacity(scheme == .dark ? 0.28 : 0.08), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    Text("run, takeover, exec, pull, 67 commands…")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Color.harborInk.opacity(0.78))
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    Text("OPEN")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+        let busy = store.isBusy("engine")
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(store.engine.isRunning ? Color.harborLive : Color.harborTakeover)
+                    .frame(width: 9, height: 9)
+                    .shadow(color: store.engine.isRunning ? Color.harborLive.opacity(0.7) : .clear, radius: 5)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Apple Container" + (store.installedVersion.map { " \($0)" } ?? ""))
+                        .font(.system(size: 13, weight: .bold))
+                    Text(statusHeadline)
+                        .font(.system(size: 11))
                         .foregroundStyle(Color.harborSub)
                 }
-                .frame(maxWidth: 400)
-                .frame(height: 22)
-            }
-            .buttonStyle(OpticalButtonStyle(tone: .neutral, capsule: true))
-            .accessibilityIdentifier("dock.commandDeck")
-
-            Spacer(minLength: 8)
-
-            Button {
-                store.commandDeckOpen = false
-                if store.activityExpanded {
-                    store.collapseActivity()
-                } else {
-                    store.activityPeeking = false
-                    store.activityExpanded = true
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    if let active = running.first {
-                        ProgressView().controlSize(.mini)
-                        Text(active.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.harborInk).lineLimit(1)
-                        if running.count > 1 {
-                            Text("+\(running.count - 1)").font(.system(size: 10, design: .monospaced)).foregroundStyle(Color.harborSub)
-                        }
-                    } else if let job = latest {
-                        JobStatusIcon(status: job.status)
-                        Text(job.status == .failed ? "\(job.title) failed" : job.title)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(job.status == .failed ? Color.harborDanger : Color.harborInk)
-                            .lineLimit(1)
-                    } else {
-                        Image(systemName: "clock.arrow.circlepath").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.harborInk.opacity(0.85))
-                        Text("Activity").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.harborInk)
+                Spacer()
+                if store.engine.isRunning {
+                    Button("Stop") {
+                        store.enginePopoverOpen = false
+                        store.confirm(
+                            title: "Stop Apple Container?",
+                            message: "All running containers stop with it.",
+                            confirmTitle: "Stop Engine",
+                            destructive: true
+                        ) { store.stopEngine() }
                     }
-                    Image(systemName: store.activityExpanded ? "chevron.down" : "chevron.up")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(Color.harborSub)
+                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                    .disabled(busy)
+                } else if store.engine.isInstalled {
+                    Button(busy ? "Starting…" : "Start") {
+                        store.startEngine()
+                    }
+                    .buttonStyle(OpticalButtonStyle(tone: .primary, compact: true))
+                    .disabled(busy)
                 }
-                .frame(height: 22)
             }
-            .buttonStyle(OpticalButtonStyle(tone: (latest?.status == .failed && running.isEmpty) ? .destructive : .neutral, capsule: true))
-            .frame(maxWidth: 340, alignment: .trailing)
-            .accessibilityIdentifier("dock.activity")
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("CLI").font(.system(size: 11)).foregroundStyle(Color.harborSub)
+                    Spacer()
+                    Text(store.config.container)
+                        .font(.system(size: 11, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                HStack {
+                    Text("Workloads").font(.system(size: 11)).foregroundStyle(Color.harborSub)
+                    Spacer()
+                    Text("\(store.containers.filter(\.running).count) running · \(store.images.count) images")
+                        .font(.system(size: 11, design: .monospaced))
+                }
+            }
+            .spatialWell(radius: 10, padding: 10)
+
+            if let update = store.availableUpdate {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(Color.harborAgent)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Release \(update.version) available")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Open Engine Details to update safely")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Color.harborSub)
+                    }
+                    Spacer()
+                    Button("View") { store.present(.engine) }
+                        .buttonStyle(OpticalButtonStyle(tone: .primary, compact: true))
+                }
+                .spatialWell(radius: 10, padding: 10)
+            }
+
+            HStack(spacing: 6) {
+                quickOp("Status", id: "system status")
+                quickOp("Disk", id: "system df")
+                quickOp("Logs", id: "system logs")
+                quickOp("DNS", id: "system dns list")
+            }
+
+            Divider().opacity(0.22)
+
+            HStack(spacing: 6) {
+                Button {
+                    store.present(.engine)
+                } label: {
+                    Label("Engine", systemImage: "cpu")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+
+                Button {
+                    store.present(.catalog)
+                } label: {
+                    Label("All \(NativeOperation.all.count) CLI", systemImage: "terminal")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+
+                Button {
+                    store.present(.settings)
+                } label: {
+                    Label("Settings", systemImage: "slider.horizontal.3")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+            }
+        }
+        .padding(14)
+        .frame(width: 348)
+        .opticalSlab(radius: 16, elevation: .lifted)
+        .padding(.leading, 14)
+        .padding(.top, 56)
+        .onExitCommand { store.enginePopoverOpen = false }
+        .accessibilityIdentifier("engine.popover")
+    }
+
+    @ViewBuilder
+    private func quickOp(_ label: String, id: String) -> some View {
+        if let op = NativeOperation.named(id) {
+            Button(label) {
+                store.present(.operation(NativeRequest(op)))
+            }
+            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var statusHeadline: String {
+        switch store.engine {
+        case .checking: "Connecting to runtime…"
+        case .missingCLI: "CLI not installed yet"
+        case .stopped: "Engine stopped"
+        case .running: "Engine running on Apple silicon"
         }
     }
 }
 
-// MARK: - Auto-Collapsing Optical Activity Peek & Expanded Tray
+// MARK: - Top-Right Anchored Optical Activity Tray
 
 private struct ActivitySpatialOverlay: View {
     @Environment(Store.self) private var store
 
     var body: some View {
-        Group {
-            if store.activityExpanded {
-                ActivityList()
-                    .frame(width: 390)
-                    .opticalSlab(radius: 16, elevation: .lifted)
-                    .padding(.trailing, 14)
-                    .padding(.bottom, 58)
-                    .onExitCommand { store.collapseActivity() }
-                    .accessibilityIdentifier("activity.tray")
-            } else if let job = store.runningJobs.first ?? store.banner ?? store.jobs.first {
-                // Compact auto-collapsing peek card: pauses timer while hovered, folds back down after 3.5s.
-                HStack(spacing: 10) {
-                    JobStatusIcon(status: job.status)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(job.status == .failed ? "\(job.title) failed" : job.title)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(job.status == .failed ? Color.harborDanger : Color.harborInk)
-                            .lineLimit(1)
-                        Text(job.isRunning ? "Running in background…" : "Auto-collapses in a moment")
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(Color.harborSub)
-                    }
-                    Spacer(minLength: 6)
-                    if !job.output.isEmpty {
-                        Button("Output") {
-                            store.collapseActivity()
-                            store.present(.output(job))
-                        }
-                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-                    }
-                    Button { store.collapseActivity() } label: {
-                        Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
-                    }
-                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
-                    .help("Collapse")
-                }
-                .padding(.horizontal, 13).padding(.vertical, 10)
-                .frame(width: 356)
-                .opticalSlab(radius: 14, elevation: .lifted, accent: job.status == .failed ? .harborDanger : nil)
-                .padding(.trailing, 14)
-                .padding(.bottom, 58)
-                .onHover { store.activityHovering = $0 }
-                .onDisappear { store.activityHovering = false }
-                .accessibilityIdentifier("activity.peek")
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        ActivityList()
+            .frame(width: 384)
+            .opticalSlab(radius: 16, elevation: .lifted)
+            .padding(.trailing, 14)
+            .padding(.top, 56)
+            .onExitCommand { store.collapseActivity() }
+            .accessibilityIdentifier("activity.tray")
     }
 }
 
-// MARK: - Unified Spatial Optical Modal Overlay (No Abrupt System Gray Sheets)
+// MARK: - Unified Spatial Optical Modal Overlay (With Form Backdrop-Tap Protection)
 
 private struct SpatialModalOverlay: View {
     @Environment(Store.self) private var store
@@ -437,31 +548,32 @@ private struct SpatialModalOverlay: View {
             ZStack {
                 Color.black.opacity(scheme == .dark ? 0.50 : 0.24)
                     .ignoresSafeArea()
-                    .onTapGesture { store.dismissSheet() }
+                    .onTapGesture {
+                        if route.dismissesOnBackdropTap { store.dismissSheet() }
+                    }
 
                 VStack(spacing: 0) {
-                    // Unified spatial modal header bar
                     HStack(spacing: 10) {
                         Image(systemName: route.icon)
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color.harborAgent)
+                            .foregroundStyle(Color.harbor)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(route.title).font(.system(size: 13.5, weight: .bold))
+                            Text(route.title).font(.system(size: 14, weight: .bold))
                             if let subtitle = route.subtitle {
-                                Text(subtitle).font(.system(size: 10, design: .monospaced)).foregroundStyle(Color.harborSub)
+                                Text(subtitle).font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.harborSub)
                             }
                         }
                         Spacer()
                         Button { store.dismissSheet() } label: {
                             HStack(spacing: 4) {
-                                Text("ESC").font(.system(size: 9, weight: .bold, design: .monospaced))
-                                Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                                Text("ESC").font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                Image(systemName: "xmark").font(.system(size: 9.5, weight: .bold))
                             }
                         }
                         .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
                         .accessibilityIdentifier("modal.close")
                     }
-                    .padding(.horizontal, 16).padding(.vertical, 11)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
                     .background(Color.white.opacity(scheme == .dark ? 0.04 : 0.45))
 
                     Divider().opacity(0.24)
@@ -495,6 +607,8 @@ private extension SheetRoute {
         case .commit: "Commit to Image"
         case .createCluster: "Create Kubernetes Cluster"
         case .settings: "Settings"
+        case .catalog: "All Native Commands"
+        case .engine: "Apple Container Engine"
         }
     }
     var subtitle: String? {
@@ -509,6 +623,8 @@ private extension SheetRoute {
         case .commit(let c): c.name
         case .createCluster: "container cluster create"
         case .settings: "Appearance, background behavior and CLI path"
+        case .catalog: "\(NativeOperation.all.count) verified Apple Container CLI operations"
+        case .engine: "Runtime lifecycle, updates and system operations"
         case .output: nil
         }
     }
@@ -525,6 +641,8 @@ private extension SheetRoute {
         case .commit: "camera.viewfinder"
         case .createCluster: "hexagon"
         case .settings: "slider.horizontal.3"
+        case .catalog: "terminal"
+        case .engine: "cpu"
         }
     }
     var preferredWidth: CGFloat {
@@ -533,15 +651,17 @@ private extension SheetRoute {
         case .createNetwork, .createVolume: 540
         case .run, .build, .createCluster: 620
         case .settings: 640
-        case .operation: 760
+        case .engine: 720
+        case .operation, .catalog: 760
         case .output: 820
         }
     }
     var preferredHeight: CGFloat {
         switch self {
         case .pull, .tag, .commit: 310
-        case .createNetwork, .createVolume: 460
+        case .createNetwork, .createVolume: 440
         case .output, .settings: 560
+        case .engine, .catalog: 640
         case .run, .build, .createCluster, .operation: 680
         }
     }
@@ -562,18 +682,20 @@ private struct SheetView: View {
         case .commit(let container): CommitContainerSheet(container: container)
         case .createCluster: CreateClusterSheet()
         case .settings: SettingsView()
+        case .catalog: CatalogModalView()
+        case .engine: EngineModalView()
         }
     }
 }
 
-/// Unified in-window confirmation prompt matching `SpatialModalOverlay`'s optical glass styling and click-outside dismissal.
+/// Unified in-window confirmation prompt matching `SpatialModalOverlay`'s optical glass styling.
 private struct SpatialConfirmOverlay: View {
     @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var scheme
     let request: ConfirmationRequest
 
     var body: some View {
-        let accent: Color = request.destructive ? .harborDanger : .harborAgent
+        let accent: Color = request.destructive ? .harborDanger : .harbor
         ZStack {
             Color.black.opacity(scheme == .dark ? 0.52 : 0.26)
                 .ignoresSafeArea()

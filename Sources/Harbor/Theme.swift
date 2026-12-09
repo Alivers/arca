@@ -23,8 +23,8 @@ extension Color {
     static let harborTakeover = Color(light: 0xB45309, dark: 0xF5B963)
     /// Optical cyan routing spine for network buses.
     static let harborBus = Color(light: 0x0284C7, dark: 0x67D4E8)
-    /// Cool silver platter accent for persistent volumes.
-    static let harborDisk = Color(light: 0x475569, dark: 0xCBD5F0)
+    /// Cool violet-silver platter accent for persistent volumes.
+    static let harborDisk = Color(light: 0x7C3AED, dark: 0xC084FC)
     /// Crisp rose for destructive actions and blast-radius highlights.
     static let harborDanger = Color(light: 0xE11D48, dark: 0xFB7185)
 
@@ -255,11 +255,14 @@ private struct PaneShadow: NSViewRepresentable {
 }
 
 /// The blurred backdrop behind a pane with the glass drawn over it.
+/// `BackdropMirror` rounds its Core Animation layer natively on the GPU (`cornerCurve = .continuous`) so SwiftUI never
+/// wraps the AppKit mirror view inside an offscreen `CAShapeLayer` mask.
 private struct PaneGlass<Surface: View>: View {
+    var radius: CGFloat
     @ViewBuilder var surface: Surface
     var body: some View {
         ZStack {
-            BackdropMirror()
+            BackdropMirror(radius: radius)
             surface
         }
         .allowsHitTesting(false)
@@ -290,19 +293,19 @@ struct GlassPanel: ViewModifier {
                     .environment(\.insidePane, true)
                     .background(Color(nsColor: .windowBackgroundColor), in: shape)
                     .overlay { shape.strokeBorder(Color.primary.opacity(0.12)).allowsHitTesting(false) }
-            } else if backdrop?.style == .spatial || backdrop?.mirror == nil {
+            } else if backdrop?.style == .spatial || backdrop?.hasMirror != true {
                 content.opticalSlab(radius: radius, elevation: .resting)
             } else if style == GlassStyle.crystal.rawValue {
                 content
                     .environment(\.insidePane, true)
-                    .background { PaneGlass { CrystalSurface(radius: radius, dark: dark) } }
                     .clipShape(shape)
+                    .background { PaneGlass(radius: radius) { CrystalSurface(radius: radius, dark: dark) } }
                     .background { PaneShadow(radius: radius, blur: 24, offset: 20, opacity: dark ? 0.4 : 0.26) }
             } else {
                 content
                     .environment(\.insidePane, true)
-                    .background { PaneGlass { ClearSurface(radius: radius, dark: dark) } }
                     .clipShape(shape)
+                    .background { PaneGlass(radius: radius) { ClearSurface(radius: radius, dark: dark) } }
                     .background { PaneShadow(radius: radius, blur: 17, offset: 14, opacity: dark ? 0.4 : 0.22) }
             }
         }
@@ -332,31 +335,55 @@ extension View {
     func opticalChassis(radius: CGFloat = 14) -> some View {
         modifier(OpticalChassisModifier(radius: radius))
     }
+    /// Recessed translucent well used inside floating panes and modal forms.
+    func spatialWell(radius: CGFloat = 10, padding: CGFloat = 12) -> some View {
+        modifier(SpatialWellModifier(radius: radius, padding: padding))
+    }
+}
+
+private struct SpatialWellModifier: ViewModifier {
+    var radius: CGFloat
+    var padding: CGFloat
+    @Environment(\.colorScheme) private var scheme
+    func body(content: Content) -> some View {
+        let dark = scheme == .dark
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(dark ? Color.white.opacity(0.05) : Color.white.opacity(0.62), in: shape)
+            .overlay {
+                shape.strokeBorder(Color.white.opacity(dark ? 0.10 : 0.82), lineWidth: 0.85)
+                    .allowsHitTesting(false)
+            }
+    }
 }
 
 /// Z-axis depth state for spatial optical components. Never scales text so typography stays razor-sharp.
 enum OpticalElevation: Equatable {
     case recessed, resting, lifted
     var yOffset: CGFloat {
-        switch self { case .recessed: 2; case .resting: 0; case .lifted: -4 }
+        switch self { case .recessed: 1; case .resting: 0; case .lifted: -2 }
     }
     var lipThickness: CGFloat {
-        switch self { case .recessed: 1; case .resting: 2.5; case .lifted: 4 }
+        switch self { case .recessed: 0.5; case .resting: 1.5; case .lifted: 2.5 }
     }
     var opacity: Double {
-        switch self { case .recessed: 0.56; case .resting: 1; case .lifted: 1 }
+        switch self { case .recessed: 0.52; case .resting: 1; case .lifted: 1 }
     }
 }
 
-/// Sculptural 3D optical glass slab: pure GPU-composited translucent surface, diagonal catchlight,
-/// subtle cyan/violet prism side bevels, physical lower glass thickness edge and zero per-frame layout thrashing.
+/// Unified optical glass surface: supports BackdropMirror refraction on custom/aurora backdrops and fast GPU
+/// translucent glass on the Spatial backdrop, with a clean specular top edge and restrained elevation shadow.
 private struct OpticalSlabModifier: ViewModifier {
     var radius: CGFloat
     var elevation: OpticalElevation
     var accent: Color?
     @AppStorage(Preference.glassStyle) private var glassStyle = GlassStyle.clear.rawValue
+    @Environment(Backdrop.self) private var backdrop: Backdrop?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.insidePane) private var nested
 
     func body(content: Content) -> some View {
         let dark = scheme == .dark
@@ -365,32 +392,25 @@ private struct OpticalSlabModifier: ViewModifier {
         let lifted = elevation == .lifted
         content
             .environment(\.insidePane, true)
+            .clipShape(shape)
             .background {
                 if reduceTransparency {
                     shape.fill(Color(nsColor: .windowBackgroundColor))
+                } else if !nested, let backdrop, backdrop.style != .spatial, backdrop.hasMirror {
+                    PaneGlass(radius: radius) {
+                        if crystal { CrystalSurface(radius: radius, dark: dark) }
+                        else { ClearSurface(radius: radius, dark: dark) }
+                    }
                 } else {
                     ZStack {
-                        // Fast native GPU material tint + subtle specular gradient (no 4K NSImage or GeometryReader).
                         shape.fill(crystal ? .regularMaterial : (dark ? .ultraThinMaterial : .regularMaterial))
                         shape.fill(
                             LinearGradient(
                                 colors: dark
-                                    ? [Color(hex: lifted ? 0x262E44 : 0x181D2B).opacity(lifted ? (crystal ? 0.86 : 0.80) : (crystal ? 0.80 : 0.72)),
-                                       Color(hex: lifted ? 0x171C2B : 0x10141F).opacity(lifted ? (crystal ? 0.90 : 0.86) : (crystal ? 0.84 : 0.78))]
-                                    : [Color.white.opacity(lifted ? (crystal ? 0.88 : 0.82) : (crystal ? 0.76 : 0.66)),
-                                       Color(hex: 0xEEF2FA).opacity(lifted ? (crystal ? 0.78 : 0.70) : (crystal ? 0.66 : 0.56))],
-                                startPoint: .topLeading, endPoint: .bottomTrailing
-                            )
-                        )
-                        // Diagonal specular catchlight sheen.
-                        shape.fill(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .white.opacity(dark ? (lifted ? 0.18 : 0.11) : 0.65), location: 0),
-                                    .init(color: .white.opacity(dark ? 0.02 : 0.14), location: 0.34),
-                                    .init(color: .clear, location: 0.58),
-                                    .init(color: .white.opacity(dark ? 0.06 : 0.36), location: 1)
-                                ],
+                                    ? [Color(hex: lifted ? 0x222A42 : 0x161D31).opacity(lifted ? (crystal ? 0.88 : 0.82) : (crystal ? 0.82 : 0.76)),
+                                       Color(hex: lifted ? 0x151B2E : 0x101525).opacity(lifted ? (crystal ? 0.92 : 0.88) : (crystal ? 0.86 : 0.80))]
+                                    : [Color.white.opacity(lifted ? (crystal ? 0.92 : 0.86) : (crystal ? 0.82 : 0.74)),
+                                       Color(hex: 0xEEF3FC).opacity(lifted ? (crystal ? 0.84 : 0.78) : (crystal ? 0.74 : 0.66))],
                                 startPoint: .topLeading, endPoint: .bottomTrailing
                             )
                         )
@@ -398,30 +418,20 @@ private struct OpticalSlabModifier: ViewModifier {
                     .allowsHitTesting(false)
                 }
             }
-            .clipShape(shape)
             .overlay {
                 if reduceTransparency {
                     shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
                         .allowsHitTesting(false)
+                } else if let accent {
+                    shape.strokeBorder(accent.opacity(lifted ? 0.82 : 0.55), lineWidth: lifted ? 1.35 : 1.05)
+                        .allowsHitTesting(false)
                 } else {
                     ZStack {
-                        // Subtle chromatic prism rim (cyan left, violet right) + crisp top bevel.
+                        shape.strokeBorder(Color.white.opacity(dark ? (lifted ? 0.22 : 0.14) : 0.82), lineWidth: 1)
                         shape.strokeBorder(
                             LinearGradient(
-                                colors: [
-                                    Color(hex: 0x8CE4FF).opacity(dark ? (lifted ? 0.34 : 0.18) : 0.38),
-                                    (accent ?? .white).opacity(dark ? (lifted ? 0.55 : 0.24) : 0.88),
-                                    Color(hex: 0xD8B4FF).opacity(dark ? (lifted ? 0.30 : 0.16) : 0.32)
-                                ],
-                                startPoint: .leading, endPoint: .trailing
-                            ),
-                            lineWidth: lifted ? 1.15 : 1
-                        )
-                        // Top specular highlight edge.
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [.white.opacity(dark ? (lifted ? 0.52 : 0.28) : 0.96), .clear],
-                                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.18)
+                                colors: [.white.opacity(dark ? (lifted ? 0.36 : 0.24) : 0.96), .clear],
+                                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.22)
                             ),
                             lineWidth: 1
                         )
@@ -429,32 +439,11 @@ private struct OpticalSlabModifier: ViewModifier {
                     .allowsHitTesting(false)
                 }
             }
-            // Physical 3D extruded lower glass thickness lip (pure vector shape, zero blur cost).
             .background {
                 if !reduceTransparency {
                     shape
-                        .fill(
-                            LinearGradient(
-                                colors: dark
-                                    ? [Color(hex: 0x9AD8FF).opacity(lifted ? 0.32 : 0.18),
-                                       Color(hex: 0x6F84B5).opacity(lifted ? 0.28 : 0.16),
-                                       Color(hex: 0xCCB0FF).opacity(lifted ? 0.30 : 0.16)]
-                                    : [Color.white.opacity(0.85),
-                                       Color(hex: 0x8CA2D0).opacity(lifted ? 0.50 : 0.34),
-                                       Color.white.opacity(0.82)],
-                                startPoint: .leading, endPoint: .trailing
-                            )
-                        )
-                        .offset(y: elevation.lipThickness)
-                        .allowsHitTesting(false)
-                }
-            }
-            // Grounded contact shadow without animated blur thrashing.
-            .background {
-                if !reduceTransparency {
-                    shape
-                        .fill(Color.black.opacity(dark ? (lifted ? 0.42 : 0.26) : (lifted ? 0.12 : 0.07)))
-                        .offset(y: lifted ? 7 : 4)
+                        .fill((accent ?? .black).opacity(accent != nil ? (dark ? 0.22 : 0.14) : (dark ? (lifted ? 0.38 : 0.24) : (lifted ? 0.11 : 0.06))))
+                        .offset(y: lifted ? 5 : 3)
                         .allowsHitTesting(false)
                 }
             }
@@ -579,7 +568,7 @@ struct OpticalButtonStyle: ButtonStyle {
 
         private var foreground: Color {
             switch tone {
-            case .primary: return dark ? Color(hex: 0x0B0E18) : .white
+            case .primary: return .white
             case .accent(let color): return color
             case .destructive: return .harborDanger
             case .neutral: return .harborInk
@@ -589,15 +578,9 @@ struct OpticalButtonStyle: ButtonStyle {
         private func fill(hovering: Bool, pressed: Bool) -> AnyShapeStyle {
             switch tone {
             case .primary:
-                if dark {
-                    let top = Color.white.opacity(pressed ? 0.82 : (hovering ? 0.98 : 0.90))
-                    let bot = Color(hex: 0xDCE5FF).opacity(pressed ? 0.74 : (hovering ? 0.90 : 0.82))
-                    return AnyShapeStyle(LinearGradient(colors: [top, bot], startPoint: .top, endPoint: .bottom))
-                } else {
-                    let top = Color(hex: 0x242B42).opacity(hovering ? 0.95 : 1)
-                    let bot = Color(hex: 0x131726)
-                    return AnyShapeStyle(LinearGradient(colors: [top, bot], startPoint: .top, endPoint: .bottom))
-                }
+                let top = Color(hex: dark ? 0x6C63FF : 0x5B52F0).opacity(pressed ? 0.88 : (hovering ? 1.0 : 0.95))
+                let bot = Color(hex: dark ? 0x5147E5 : 0x453CD8).opacity(pressed ? 0.88 : (hovering ? 1.0 : 0.96))
+                return AnyShapeStyle(LinearGradient(colors: [top, bot], startPoint: .top, endPoint: .bottom))
             case .accent(let color):
                 let boost = pressed ? 0.28 : (hovering ? 0.24 : 0.16)
                 return AnyShapeStyle(LinearGradient(
@@ -624,7 +607,7 @@ struct OpticalButtonStyle: ButtonStyle {
             switch tone {
             case .accent(let color): return color.opacity(hovering ? 0.72 : 0.45)
             case .destructive: return Color.harborDanger.opacity(hovering ? 0.72 : 0.45)
-            case .primary: return Color.white.opacity(dark ? 0.95 : 0.35)
+            case .primary: return Color.white.opacity(hovering ? 0.55 : 0.42)
             case .neutral: return Color.white.opacity(dark ? (hovering ? 0.42 : 0.26) : 0.98)
             }
         }

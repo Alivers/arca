@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 import HarborCore
 
 /// Shared bottom bar for form sheets: the first problem on the left, Cancel and the action on the right.
-private struct SheetFooter: View {
+struct SheetFooter: View {
     @Environment(Store.self) private var store
     let problem: String?
     var showProblem = true
@@ -13,7 +13,11 @@ private struct SheetFooter: View {
     var body: some View {
         HStack(spacing: 10) {
             if showProblem, let problem {
-                Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.harborTakeover).lineLimit(2).transition(.opacity)
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.harborTakeover)
+                    .lineLimit(2)
+                    .transition(.opacity)
             }
             Spacer()
             Button("Cancel", role: .cancel) { store.dismissSheet() }
@@ -24,7 +28,6 @@ private struct SheetFooter: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(problem != nil)
         }
-        .font(.callout)
         .padding(14)
         .animation(.easeOut(duration: 0.16), value: problem)
     }
@@ -37,53 +40,93 @@ struct BuildImageSheet: View {
     @ViewState<BuildOptions> private var options: BuildOptions
     @ViewState<[Entry]> private var tags: [Entry]
     @ViewState<[Entry]> private var buildArgs: [Entry] = []
+
     init(options: BuildOptions) {
         _options = ViewState(initialValue: options)
         let suggested = options.context.isEmpty ? "" : "local/" + URL(fileURLWithPath: options.context).lastPathComponent.lowercased() + ":dev"
         _tags = ViewState(initialValue: [Entry(text: options.tags.first ?? suggested)])
     }
+
     private var resolved: BuildOptions {
         var result = options
         result.tags = tags.map(\.text); result.buildArgs = buildArgs.map(\.text)
         return result
     }
+
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                Section {
-                    LabeledContent("Context") {
-                        HStack {
-                            Text(options.context.isEmpty ? "None" : options.context).foregroundStyle(options.context.isEmpty ? .secondary : .primary)
-                                .lineLimit(1).truncationMode(.middle)
-                            Button("Choose…") { choose(folder: true) }.buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    SpatialFormSection(title: "Source", footer: "You can also drop a folder or a Dockerfile directly onto the Harbor window.") {
+                        SpatialFieldRow("Context") {
+                            HStack(spacing: 8) {
+                                Text(options.context.isEmpty ? "No folder chosen" : options.context)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(options.context.isEmpty ? Color.harborSub : Color.harborInk)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                Button("Choose…") { choose(folder: true) }
+                                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                            }
+                        }
+                        Divider().opacity(0.18)
+                        SpatialFieldRow("Dockerfile") {
+                            HStack(spacing: 8) {
+                                Text(options.dockerfile.isEmpty ? "Dockerfile or Containerfile in context" : options.dockerfile)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(options.dockerfile.isEmpty ? Color.harborSub : Color.harborInk)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                if !options.dockerfile.isEmpty {
+                                    Button("Clear") { options.dockerfile = "" }
+                                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                                }
+                                Button("Choose…") { choose(folder: false) }
+                                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                            }
                         }
                     }
-                    LabeledContent("Dockerfile") {
+
+                    SpatialFormSection(title: "Tags") {
+                        EntryListEditor(entries: $tags, placeholder: "local/app:dev", addTitle: "Add Tag")
+                    }
+
+                    SpatialFormSection(title: "Build Arguments") {
+                        EntryListEditor(entries: $buildArgs, placeholder: "KEY=value", addTitle: "Add Build Argument")
+                    }
+
+                    SpatialFormSection(title: "Options") {
+                        SpatialFieldRow("Target stage") {
+                            SpatialTextField("Last stage", text: $options.target, monospaced: true)
+                        }
+                        Divider().opacity(0.18)
+                        SpatialFieldRow("Platform") {
+                            Picker("Platform", selection: $options.platform) {
+                                Text("This Mac (linux/arm64)").tag("")
+                                Text("linux/amd64").tag("linux/amd64")
+                            }
+                            .labelsHidden()
+                            Spacer()
+                        }
+                        Divider().opacity(0.18)
                         HStack {
-                            Text(options.dockerfile.isEmpty ? "Dockerfile or Containerfile in the context" : options.dockerfile)
-                                .foregroundStyle(options.dockerfile.isEmpty ? .secondary : .primary).lineLimit(1).truncationMode(.middle)
-                            if !options.dockerfile.isEmpty { Button("Clear") { options.dockerfile = "" }.buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true)) }
-                            Button("Choose…") { choose(folder: false) }.buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                            Text("Pull newer base images").font(.system(size: 12, weight: .medium))
+                            Spacer()
+                            Toggle("", isOn: $options.pull).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        }
+                        Divider().opacity(0.18)
+                        HStack {
+                            Text("Build without cache").font(.system(size: 12, weight: .medium))
+                            Spacer()
+                            Toggle("", isOn: $options.noCache).labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }
                     }
-                } header: { Text("Source") } footer: { Text("You can also drop a folder or a Dockerfile onto the Harbor window.") }
-                Section {
-                    EntryListEditor(entries: $tags, placeholder: "local/app:dev", addTitle: "Add Tag")
-                } header: { Text("Tags") }
-                Section {
-                    EntryListEditor(entries: $buildArgs, placeholder: "KEY=value", addTitle: "Add Build Argument")
-                } header: { Text("Build Arguments") }
-                Section {
-                    TextField("Target stage", text: $options.target, prompt: Text("Last stage"))
-                    Picker("Platform", selection: $options.platform) {
-                        Text("This Mac (linux/arm64)").tag("")
-                        Text("linux/amd64").tag("linux/amd64")
-                    }
-                    Toggle("Pull newer base images", isOn: $options.pull)
-                    Toggle("Build without cache", isOn: $options.noCache)
-                } header: { Text("Options") }
+                }
+                .padding(18)
             }
-            .formStyle(.grouped)
+
             Divider().opacity(0.24)
             SheetFooter(problem: store.engine.isRunning ? resolved.problem : "Start the engine first.", action: "Build") {
                 guard (try? store.build(resolved)) != nil else { return }
@@ -91,6 +134,7 @@ struct BuildImageSheet: View {
             }
         }
     }
+
     private func choose(folder: Bool) {
         let panel = NSOpenPanel()
         panel.title = folder ? "Choose the Build Context" : "Choose a Dockerfile"
@@ -120,13 +164,26 @@ struct TagImageSheet: View {
     }
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
-                LabeledContent("Image") { Text(image.reference).font(.body.monospaced()).textSelection(.enabled) }
-                TextField("New name", text: $target, prompt: Text("registry.example.com/team/app:1.0"))
-                    .textFieldStyle(.roundedBorder).font(.body.monospaced())
-                Text("The image keeps its current name too. Push the new name to publish it.").font(.callout).foregroundStyle(Color.harborSub)
+            VStack(alignment: .leading, spacing: 12) {
+                SpatialFieldRow("Current", labelWidth: 88) {
+                    Text(image.reference)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    Spacer()
+                }
+                Divider().opacity(0.18)
+                SpatialFieldRow("New tag", labelWidth: 88) {
+                    SpatialTextField("registry.example.com/team/app:1.0", text: $target, monospaced: true)
+                }
+                Text("The image keeps its current name too. Push the new name to publish it.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.harborSub)
             }
-            .padding(20)
+            .spatialWell(radius: 11, padding: 14)
+            .padding(18)
+
             Spacer(minLength: 0)
             Divider().opacity(0.24)
             SheetFooter(problem: problem, showProblem: !target.isEmpty && target != image.repository + ":", action: "Tag") {
@@ -138,7 +195,7 @@ struct TagImageSheet: View {
     }
 }
 
-/// Commit to Image: a new image from a container's root filesystem (`container commit`, 1.6.0).
+/// Commit to Image: a new image from a container's root filesystem (`container commit`).
 struct CommitContainerSheet: View {
     @Environment(Store.self) private var store
     let container: ContainerRow
@@ -146,15 +203,25 @@ struct CommitContainerSheet: View {
     private var trimmed: String { reference.trimmingCharacters(in: .whitespacesAndNewlines) }
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
-                LabeledContent("Container") { Text(container.name).font(.body.monospaced()).textSelection(.enabled) }
-                TextField("Image name", text: $reference, prompt: Text("local/web:snapshot"))
-                    .textFieldStyle(.roundedBorder).font(.body.monospaced())
-                Text((container.running ? "The container keeps running; the CLI takes a snapshot of it first. " : "")
-                     + "The image holds the container's own files; volumes and mounted folders are not part of it. It starts the container's command unless you give another.")
-                    .font(.callout).foregroundStyle(Color.harborSub)
+            VStack(alignment: .leading, spacing: 12) {
+                SpatialFieldRow("Container", labelWidth: 88) {
+                    Text(container.name)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .textSelection(.enabled)
+                    Spacer()
+                }
+                Divider().opacity(0.18)
+                SpatialFieldRow("Image tag", labelWidth: 88) {
+                    SpatialTextField("local/web:snapshot", text: $reference, monospaced: true)
+                }
+                Text((container.running ? "The container keeps running while a filesystem snapshot is taken. " : "")
+                     + "Volumes and mounted folders are not included in the committed image.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.harborSub)
             }
-            .padding(20)
+            .spatialWell(radius: 11, padding: 14)
+            .padding(18)
+
             Spacer(minLength: 0)
             Divider().opacity(0.24)
             SheetFooter(problem: ContainerCommit.problem(trimmed), action: "Commit") {
@@ -166,61 +233,113 @@ struct CommitContainerSheet: View {
     }
 }
 
-/// Create Cluster: a local Kubernetes cluster from the experimental `cluster` plugin, optionally with worker nodes.
+/// Create Cluster: a local Kubernetes cluster from the experimental `cluster` plugin.
 struct CreateClusterSheet: View {
     @Environment(Store.self) private var store
     @ViewState<ClusterOptions> private var options = ClusterOptions()
     private let cores = ProcessInfo.processInfo.activeProcessorCount
+
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                Section {
-                    TextField("Name", text: $options.name, prompt: Text("cluster-dev"))
-                    Stepper(options.workers == 0 ? "Workers: none" : "Workers: \(options.workers)", value: $options.workers, in: 0...ClusterOptions.maxWorkers)
-                    Toggle("Share local image store", isOn: $options.sharedImageStore)
-                } header: { Text("Cluster") } footer: {
-                    Text(options.sharedImageStore
-                         ? "Pods can run images you build or pull locally without a registry. Any root or privileged pod on a node can read every image in your local store, and sharing cannot be changed after creation."
-                         : "With no workers, the control-plane node runs pods too. Turn on Share local image store to let pods use locally built images without a registry.")
-                }
-                Section {
-                    Stepper(options.cpus == 0 ? "CPUs: default" : "CPUs: \(options.cpus)", value: $options.cpus, in: 0...max(cores, 1))
-                    TextField("Memory", text: $options.memory, prompt: Text("Default, or e.g. 8g"))
-                } header: { Text(options.workers > 0 ? "Control Plane" : "Node") } footer: {
-                    Text("By default a node gets a quarter of this Mac's cores and memory, at least 2 CPUs and 2 GB.")
-                }
-                if options.workers > 0 {
-                    Section {
-                        Stepper(options.workerCPUs == 0 ? "CPUs: default" : "CPUs: \(options.workerCPUs)", value: $options.workerCPUs, in: 0...max(cores, 1))
-                        TextField("Memory", text: $options.workerMemory, prompt: Text("Default, or e.g. 8g"))
-                    } header: { Text("Each Worker") } footer: {
-                        Text("Workers are named \(options.name)-worker-1, -2… and default to a quarter of this Mac's cores and memory, at least 2 CPUs and 2 GB.")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    SpatialFormSection(
+                        title: "Cluster",
+                        footer: options.sharedImageStore
+                            ? "Pods can run images you build or pull locally without a registry. Any root or privileged pod on a node can read your local store, and sharing cannot be changed after creation."
+                            : "With no workers, the control-plane node runs pods too. Turn on Share local image store to let pods use locally built images without a registry."
+                    ) {
+                        SpatialFieldRow("Name") {
+                            SpatialTextField("cluster-dev", text: $options.name, monospaced: true)
+                        }
+                        Divider().opacity(0.18)
+                        SpatialFieldRow("Workers") {
+                            Stepper(options.workers == 0 ? "None" : "\(options.workers)", value: $options.workers, in: 0...ClusterOptions.maxWorkers)
+                            Spacer()
+                        }
+                        Divider().opacity(0.18)
+                        HStack {
+                            Text("Share local image store").font(.system(size: 12, weight: .medium))
+                            Spacer()
+                            Toggle("", isOn: $options.sharedImageStore).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        }
                     }
-                }
-                Section {
-                    Picker("Network plugin", selection: $options.network) {
-                        Text("Bundled (kindnet)").tag(ClusterOptions.Network.bundled)
-                        Text("None").tag(ClusterOptions.Network.none)
-                        Text("From a Manifest File").tag(ClusterOptions.Network.manifest)
+
+                    SpatialFormSection(
+                        title: options.workers > 0 ? "Control Plane" : "Node",
+                        footer: "By default a node gets a quarter of this Mac's cores and memory, at least 2 CPUs and 2 GB."
+                    ) {
+                        SpatialFieldRow("CPUs") {
+                            Stepper(options.cpus == 0 ? "Default" : "\(options.cpus)", value: $options.cpus, in: 0...max(cores, 1))
+                            Spacer()
+                        }
+                        Divider().opacity(0.18)
+                        SpatialFieldRow("Memory") {
+                            SpatialTextField("Default, or e.g. 8g", text: $options.memory, monospaced: true)
+                        }
                     }
-                    if options.network == .manifest {
-                        LabeledContent("Manifest") {
-                            HStack {
-                                Text(options.manifest.isEmpty ? "None" : options.manifest).lineLimit(1).truncationMode(.middle)
-                                    .foregroundStyle(options.manifest.isEmpty ? .secondary : .primary)
-                                Button("Choose…", action: chooseManifest).buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+
+                    if options.workers > 0 {
+                        SpatialFormSection(
+                            title: "Each Worker",
+                            footer: "Workers are named \(options.name)-worker-1, -2… and default to a quarter of this Mac's cores and memory."
+                        ) {
+                            SpatialFieldRow("CPUs") {
+                                Stepper(options.workerCPUs == 0 ? "Default" : "\(options.workerCPUs)", value: $options.workerCPUs, in: 0...max(cores, 1))
+                                Spacer()
+                            }
+                            Divider().opacity(0.18)
+                            SpatialFieldRow("Memory") {
+                                SpatialTextField("Default, or e.g. 8g", text: $options.workerMemory, monospaced: true)
                             }
                         }
                     }
-                } header: { Text("Pod Network") } footer: {
-                    if options.network == .none { Text("Nodes stay Not Ready until you apply a network plugin with kubectl apply.") }
+
+                    SpatialFormSection(
+                        title: "Pod Network",
+                        footer: options.network == .none ? "Nodes stay Not Ready until you apply a network plugin with kubectl apply." : nil
+                    ) {
+                        SpatialFieldRow("Plugin") {
+                            Picker("Plugin", selection: $options.network) {
+                                Text("Bundled (kindnet)").tag(ClusterOptions.Network.bundled)
+                                Text("None").tag(ClusterOptions.Network.none)
+                                Text("From a Manifest File").tag(ClusterOptions.Network.manifest)
+                            }
+                            .labelsHidden()
+                            Spacer()
+                        }
+                        if options.network == .manifest {
+                            Divider().opacity(0.18)
+                            SpatialFieldRow("Manifest") {
+                                HStack(spacing: 8) {
+                                    Text(options.manifest.isEmpty ? "No manifest chosen" : options.manifest)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(options.manifest.isEmpty ? Color.harborSub : Color.harborInk)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                    Button("Choose…", action: chooseManifest)
+                                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                                }
+                            }
+                        }
+                    }
+
+                    SpatialFormSection(title: "Advanced") {
+                        SpatialFieldRow("Node image") {
+                            SpatialTextField("CLI kindest/node default", text: $options.nodeImage, monospaced: true)
+                        }
+                        Divider().opacity(0.18)
+                        HStack {
+                            Text("Delete the cluster when it stops").font(.system(size: 12, weight: .medium))
+                            Spacer()
+                            Toggle("", isOn: $options.removeWhenStopped).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        }
+                    }
                 }
-                Section {
-                    TextField("Node image", text: $options.nodeImage, prompt: Text("The CLI's kindest/node image")).font(.body.monospaced())
-                    Toggle("Delete the cluster when it stops", isOn: $options.removeWhenStopped)
-                } header: { Text("Advanced") }
+                .padding(18)
             }
-            .formStyle(.grouped)
+
             Divider().opacity(0.24)
             SheetFooter(problem: store.engine.isRunning ? options.problem : "Start the engine first.", action: "Create") {
                 guard (try? store.createCluster(options)) != nil else { return }
@@ -228,6 +347,7 @@ struct CreateClusterSheet: View {
             }
         }
     }
+
     private func chooseManifest() {
         let panel = NSOpenPanel(); panel.title = "Choose a CNI Manifest"
         panel.canChooseDirectories = false; panel.allowedContentTypes = [.yaml, .json]
@@ -241,17 +361,37 @@ struct CreateNetworkSheet: View {
     @ViewState<NetworkOptions> private var options = NetworkOptions()
     @ViewState<[Entry]> private var labels: [Entry] = []
     private var resolved: NetworkOptions { var result = options; result.labels = labels.map(\.text); return result }
+
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                Section {
-                    TextField("Name", text: $options.name, prompt: Text("dev-net"))
-                    TextField("Subnet", text: $options.subnet, prompt: Text("Automatic, or e.g. 192.168.100.0/24"))
-                    Toggle("Host-only (no internet access)", isOn: $options.hostOnly)
-                } header: { Text("Network") } footer: { Text("Containers on the same network reach each other by name. Pick it in the Run Container form.") }
-                Section { EntryListEditor(entries: $labels, placeholder: "key=value", addTitle: "Add Label") } header: { Text("Labels") }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    SpatialFormSection(
+                        title: "Network",
+                        footer: "Containers on the same network reach each other by name and wire together on the Orbit canvas."
+                    ) {
+                        SpatialFieldRow("Name") {
+                            SpatialTextField("dev-net", text: $options.name, monospaced: true)
+                        }
+                        Divider().opacity(0.18)
+                        SpatialFieldRow("Subnet") {
+                            SpatialTextField("Automatic, or e.g. 192.168.100.0/24", text: $options.subnet, monospaced: true)
+                        }
+                        Divider().opacity(0.18)
+                        HStack {
+                            Text("Host-only (no internet access)").font(.system(size: 12, weight: .medium))
+                            Spacer()
+                            Toggle("", isOn: $options.hostOnly).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        }
+                    }
+
+                    SpatialFormSection(title: "Labels") {
+                        EntryListEditor(entries: $labels, placeholder: "key=value", addTitle: "Add Label")
+                    }
+                }
+                .padding(18)
             }
-            .formStyle(.grouped)
+
             Divider().opacity(0.24)
             SheetFooter(problem: options.name.isEmpty ? "Enter a name." : resolved.problem, action: "Create") {
                 guard (try? store.createNetwork(resolved)) != nil else { return }
@@ -267,16 +407,31 @@ struct CreateVolumeSheet: View {
     @ViewState<VolumeOptions> private var options = VolumeOptions()
     @ViewState<[Entry]> private var labels: [Entry] = []
     private var resolved: VolumeOptions { var result = options; result.labels = labels.map(\.text); return result }
+
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                Section {
-                    TextField("Name", text: $options.name, prompt: Text("app-data"))
-                    TextField("Size", text: $options.size, prompt: Text("Default, or e.g. 10g"))
-                } header: { Text("Volume") } footer: { Text("Volumes keep data when containers are deleted. Mount one in the Run Container form with “Use a Named Volume”.") }
-                Section { EntryListEditor(entries: $labels, placeholder: "key=value", addTitle: "Add Label") } header: { Text("Labels") }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    SpatialFormSection(
+                        title: "Volume",
+                        footer: "Volumes persist data across container deletes. Attach one in Run Container with “Use a Named Volume”."
+                    ) {
+                        SpatialFieldRow("Name") {
+                            SpatialTextField("app-data", text: $options.name, monospaced: true)
+                        }
+                        Divider().opacity(0.18)
+                        SpatialFieldRow("Size") {
+                            SpatialTextField("Default, or e.g. 10g", text: $options.size, monospaced: true)
+                        }
+                    }
+
+                    SpatialFormSection(title: "Labels") {
+                        EntryListEditor(entries: $labels, placeholder: "key=value", addTitle: "Add Label")
+                    }
+                }
+                .padding(18)
             }
-            .formStyle(.grouped)
+
             Divider().opacity(0.24)
             SheetFooter(problem: options.name.isEmpty ? "Enter a name." : resolved.problem, action: "Create") {
                 guard (try? store.createVolume(resolved)) != nil else { return }

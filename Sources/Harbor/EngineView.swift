@@ -166,23 +166,21 @@ private struct SetupStep<Content: View>: View {
     } }
 }
 
-struct EngineView: View {
+/// Detailed Engine lifecycle, update and system operations modal opened from the Engine popover or Go menu.
+struct EngineModalView: View {
     @Environment(Store.self) private var store
     var body: some View {
         let busy = store.isBusy("engine")
-        PageScaffold(title: "Engine", subtitle: "Apple Container" + (store.installedVersion.map { " " + $0 } ?? "")) {
-            GlassControls {
-                HeaderMenu(systemName: "ellipsis", help: "All system commands") { NativeActionItems(group: "System") }
-                Button { store.present(.settings) } label: { HeaderIcon(systemName: "slider.horizontal.3") }
-                    .buttonStyle(.plain).help("Appearance and CLI path (⌘,)").accessibilityLabel("Settings")
-            }
-        } content: {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 16) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
                     RowIcon(systemName: "cpu", active: store.engine.isRunning).symbolEffect(.pulse, isActive: busy)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(headline).font(.system(size: 15, weight: .bold)).contentTransition(.opacity)
-                        Text(store.config.container).font(.system(size: 11).monospaced()).foregroundStyle(Color.harborSub).textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(headline).font(.system(size: 14, weight: .bold))
+                        Text(store.config.container)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Color.harborSub)
+                            .textSelection(.enabled)
                     }
                     Spacer()
                     if store.engine.isRunning {
@@ -196,10 +194,12 @@ struct EngineView: View {
                         }
                         .buttonStyle(MiniButtonStyle()).disabled(busy)
                     } else if case .stopped = store.engine {
-                        Button(busy ? "Starting…" : "Start Engine") { store.startEngine() }.buttonStyle(OpticalButtonStyle(tone: .primary)).disabled(busy)
+                        Button(busy ? "Starting…" : "Start Engine") { store.startEngine() }
+                            .buttonStyle(OpticalButtonStyle(tone: .primary)).disabled(busy)
                     }
                 }
-                .card()
+                .spatialWell(radius: 12, padding: 14)
+
                 if let update = store.availableUpdate {
                     UpdateCard(update: update, busy: busy) {
                         store.confirm(
@@ -210,36 +210,39 @@ struct EngineView: View {
                         ) { store.updateEngine(to: update) }
                     }
                 }
-                // The guide is for getting started; once the engine runs and has run something, it steps aside.
+
                 if !setUp {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("Setup").font(.system(size: 13, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Setup").font(.system(size: 12.5, weight: .bold))
                         SetupGuide()
                     }
-                    .card()
+                    .spatialWell(radius: 12, padding: 14)
                 }
+
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("System").font(.system(size: 13, weight: .semibold))
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 10) {
-                        ForEach(NativeOperation.operations(in: "System").filter { Self.everyday.contains($0.id) }) { OperationTile(operation: $0) }
+                    Text("System Operations").font(.system(size: 12.5, weight: .bold))
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 10)], spacing: 10) {
+                        ForEach(NativeOperation.operations(in: "System")) { OperationTile(operation: $0) }
                     }
-                    Text("The other system commands, such as kernels, DNS domains and properties, are in the … menu above. Quitting Harbor leaves the engine and your containers running.")
-                        .font(.caption).foregroundStyle(Color.harborSub)
+                    Text("Quitting Harbor leaves the Apple Container engine and running containers untouched.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.harborSub)
                 }
-                .card()
+                .spatialWell(radius: 12, padding: 14)
             }
-            .animation(.smooth, value: store.engine)
-            .paneScroll()
+            .padding(16)
         }
     }
-    /// Installed, running, and something has run: nothing left to set up.
+
     private var setUp: Bool { store.engine.isRunning && !store.containers.isEmpty }
-    /// System commands for everyday checks; the rest stay in the page's menu.
-    private static let everyday: Set<String> = ["system status", "system logs", "system df", "system version"]
-    private var headline: String { switch store.engine {
-    case .checking: "Connecting…"; case .missingCLI: "Apple Container is not installed"
-    case .stopped: "Engine stopped"; case .running: "Engine running"
-    } }
+    private var headline: String {
+        switch store.engine {
+        case .checking: "Connecting…"
+        case .missingCLI: "Apple Container is not installed"
+        case .stopped: "Engine stopped"
+        case .running: "Engine running" + (store.installedVersion.map { " · \($0)" } ?? "")
+        }
+    }
 }
 
 /// A newer Apple Container release than the installed one, with what updating does and how.
@@ -296,7 +299,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     // 1. Appearance
-                    settingsSection("Appearance", footer: "Spatial Optics draws architectural light shafts and a perspective floor plane for the floating 3D glass slabs to refract. Key Hints reveal deterministic shortcut badges on nodes and workbench actions.") {
+                    settingsSection("Appearance", footer: "Spatial Optics draws a calm studio atmosphere with a subtle coordinate dot field so topology wires and floating glass panels stay legible.") {
                         settingRow("Background") {
                             HStack(spacing: 8) {
                                 Picker("Background", selection: Binding(get: { backdrop.style }, set: { backdrop.select($0) })) {
@@ -339,13 +342,6 @@ struct SettingsView: View {
                             }
                             .padding(3)
                             .background(Color.black.opacity(dark ? 0.26 : 0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        }
-                        Divider().opacity(0.18)
-                        settingRow("Show keyboard and agent Key Hints (⌘/)") {
-                            Toggle("Show keyboard and agent Key Hints", isOn: Binding(get: { store.showKeyHints }, set: { store.showKeyHints = $0 }))
-                                .labelsHidden()
-                                .toggleStyle(.switch)
-                                .controlSize(.small)
                         }
                     }
 
