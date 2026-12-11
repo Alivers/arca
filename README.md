@@ -22,7 +22,8 @@ This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **App
 - **Nothing blocks.** Starting, stopping, building or pulling runs in the background, and several jobs can run at once; only the resource a job changes is locked. The HUD Activity pill shows live progress and opens the full job history tray.
 - **Run Container form.** Pick a network and named volumes from lists, mount a folder, and set Delete-when-stopped, architecture (to run amd64 images), init process, read-only root, entrypoint, working directory, user, labels and DNS aliases (extra names such as `api.test`, or `.gateway.test` for every name below it).
 - **Images.** Build from a Dockerfile, tag, push, inspect, save to and load from archives, and remove dangling or unused images. Each image shows when it was created and which containers use it.
-- **Kubernetes.** A Create Cluster form with worker nodes (with separate worker CPU and memory sizing), shared local image store (`--shared-image-store`), pod network choice, resources and node image, plus Clusters / Nodes views.
+- **Kubernetes.** A Create Cluster form with groups of differently sized workers, the shared local image store (`--shared-image-store`, with its security warning), pod network choice, control-plane resources and node image. The cluster topology reads `cluster list --format json`, so it shows running, degraded (how many nodes are up) and stopped clusters, each node's state, and logs, inspect, stats and a shell for any node.
+- **Container DNS defaults.** The Engine page edits `[container.dns]` in `~/.config/container/config.toml` (domain, nameservers, search domains, options for `run`, `build` and `builder start`) and offers to restart the engine to apply it.
 - **Updates.** Harbor checks GitHub once a day for a new Apple Container release (turn it off in Settings). The Engine page then offers the update: it stops the engine, updates with Homebrew or Apple's signed installer (whichever installed it) and starts the engine again. A new major version, or a CLI that neither installs, is left to you with a link to the release notes.
 - **Networks and volumes.** Create them with a form; the list shows which containers use each one.
 - **Drag and drop.** Drop `.tar`/`.tgz` image archives to load them, or a folder or Dockerfile to open the Build Image form.
@@ -43,8 +44,8 @@ All 67 leaf subcommands of Apple Container **1.7.1** have an entry point (see `F
 | Networks, volumes | Lists read from the CLI and shown as tables with a Used By column, inspect/delete per row, create forms, prune |
 | Registries | Login list, log in/out; interactive credentials are entered in Terminal |
 | Linux machines | Create, run, list, inspect, configure, default machine, logs, stop and delete |
-| System | Engine start/stop, status, version, logs, disk usage, DNS, kernel, properties; update check and one-click update |
-| Kubernetes | Official experimental `container cluster` plugin: create form (workers, per-worker sizing, `--shared-image-store` and pod network), delete, list (with Clusters / Nodes toggle), write-config |
+| System | Engine start/stop/restart, status, version, logs, disk usage, DNS, kernel, properties, `[container.dns]` defaults editor; update check and one-click update |
+| Kubernetes | Official experimental `container cluster` plugin: create form (repeated worker groups, `--shared-image-store` and pod network), delete, JSON cluster list (running / degraded / stopped, per-node state) with a Nodes table, node logs/inspect/stats/shell, write-config |
 | Native commands | Searchable command catalog, custom arguments, working directory, live local help, Terminal mode |
 
 **"Has an entry point" does not mean every command has its own graphical form.** The network, volume, machine, registry and Kubernetes pages show the official CLI listing as a table, with per-row actions and a generic argument panel; advanced options are passed straight through to the CLI. If a listing is not an aligned table, it is shown verbatim. There is no embedded PTY terminal; interactive shells open in Terminal.
@@ -72,7 +73,11 @@ DNS create/delete runs `sudo container system dns …` in Terminal, where the sy
 
 ### About Kubernetes
 
-Apple Container ships an official experimental `container cluster` plugin that creates local Kubernetes development clusters; this is a native capability. Harbor's Create Cluster form supports worker nodes (`--workers`), per-worker CPU and memory sizing (`--workers count=<n>,cpus=<n>,memory=<size>`), sharing the local image store (`--shared-image-store`), and choosing the pod network (`--cni NONE` or a custom manifest). The Kubernetes page switches between Clusters (`cluster list`) and Nodes (`cluster list --nodes`). Cluster nodes stay out of `container list` and container lifecycle commands. There is no `cluster start`, so Harbor has no invented start button.
+Apple Container ships an official experimental `container cluster` plugin that creates local Kubernetes development clusters; this is a native capability. Harbor's Create Cluster form supports groups of workers (`--workers <n>` or `--workers count=<n>,cpus=<n>,memory=<size>`, repeated for workers of different sizes), sharing the local image store (`--shared-image-store`), and choosing the pod network (`--cni NONE` or a custom manifest). With workers, the form's CPUs and memory size the control plane only. The Kubernetes page shows a topology from `cluster list --format json` (including degraded clusters) or the node table (`cluster list --nodes`). Cluster nodes stay out of `container list` and container lifecycle commands, so a node offers only logs, inspect, stats and a shell. There is no `cluster start`, so Harbor has no invented start button.
+
+Sharing the local image store has a cost: anything with root on a node, including privileged pods and `hostPath` mounts, can read every local image, and a local image wins over a registry image of the same name for every pull policy. Harbor shows this warning in the form; sharing cannot be changed after creation.
+
+Apple Container 1.7 also keeps image snapshots and container root filesystems out of Time Machine backups (new folders only); volumes are still backed up.
 
 Creating a cluster and writing config update kubeconfig as the official CLI does. The local help and the [official documentation](https://github.com/apple/container/blob/1.7.1/docs/cluster.md) define what is supported. Harbor never creates clusters automatically.
 

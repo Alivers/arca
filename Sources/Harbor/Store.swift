@@ -149,7 +149,7 @@ enum Preference {
     private(set) var containers: [ContainerRow] = []
     private(set) var images: [ImageRow] = []
     private(set) var imageError: String?
-    /// What the CLI said about images it skipped while listing the rest (1.6.0 lists what it can read).
+    /// What the CLI said about images it skipped while listing the rest (the CLI lists what it can read).
     private(set) var imageWarning: String?
     /// Why the last container list could not be read while the engine answered; the previous list stays shown.
     private(set) var containerError: String?
@@ -158,6 +158,8 @@ enum Preference {
     private(set) var listings: [String: String] = [:]
     /// The installed CLI's version, from `container --version`; nil until read or when it cannot be read.
     private(set) var installedVersion: String?
+    /// The installed version when it is older than Harbor supports (`ReleaseVersion.minimumSupported`).
+    var unsupportedVersion: String? { installedVersion.flatMap { ReleaseVersion.isSupported($0) ? nil : $0 } }
     /// The newest release on GitHub, when the update check is on and has run (set by `checkForUpdate`).
     var latestRelease: InstallerPackage? = UserDefaults.standard.data(forKey: Preference.latestRelease).flatMap { try? JSONDecoder().decode(InstallerPackage.self, from: $0) }
     /// Newest first. Jobs run concurrently; only jobs on the same `subject` exclude each other.
@@ -471,6 +473,14 @@ enum Preference {
 
     func startEngine() { perform("Start engine", command: config.nativeCommand(["system", "start", "--enable-kernel-install"]), subject: "engine", timeout: 600) }
     func stopEngine() { perform("Stop engine", command: config.nativeCommand(["system", "stop"]), subject: "engine", timeout: 300) }
+    /// Stops and starts the engine, which then reads config.toml again (`[container.dns]`, for one).
+    func restartEngine() {
+        let snapshot = config
+        run("Restart engine", subject: "engine") { [self] job in
+            try await stream(snapshot.nativeCommand(["system", "stop"]), into: job, timeout: 300)
+            try await stream(snapshot.nativeCommand(["system", "start", "--enable-kernel-install"]), into: job, timeout: 600)
+        }
+    }
     func start(_ container: ContainerRow) { perform("Start \(container.name)", command: config.nativeCommand(["start", container.id]), subject: container.id) }
     func stop(_ container: ContainerRow) { perform("Stop \(container.name)", command: config.nativeCommand(["stop", container.id]), subject: container.id) }
     func restart(_ container: ContainerRow) {
@@ -492,7 +502,7 @@ enum Preference {
         let arguments = try options.arguments()
         perform("Run \(options.image.trimmingCharacters(in: .whitespaces))", command: config.nativeCommand(arguments), timeout: 1800)
     }
-    /// A new image from the container's filesystem (`container commit`, 1.6.0).
+    /// A new image from the container's filesystem (`container commit`).
     func commit(_ container: ContainerRow, as reference: String) throws {
         let arguments = try ContainerCommit.arguments(container: container.id, reference: reference)
         perform("Commit \(container.name) to \(reference)", command: config.nativeCommand(arguments), subject: container.id, timeout: 3600)

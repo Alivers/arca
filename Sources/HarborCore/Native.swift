@@ -103,7 +103,7 @@ public enum NativeParser {
                             size: size > 0 ? ByteCountFormatter.string(fromByteCount: size, countStyle: .file) : "—", created: created)
         }
     }
-    /// `image list --format json`. Since 1.6.0 the CLI prints the images it can read, then exits nonzero when it
+    /// `image list --format json`. The CLI prints the images it can read, then exits nonzero when it
     /// skipped any, so a failed run with a JSON listing still has rows; `skipped` is what the CLI said about the rest.
     public static func imageListing(output: String, errorOutput: String, status: Int32) throws -> (rows: [ImageRow], skipped: String?) {
         if status == 0 { return (try images(output), nil) }

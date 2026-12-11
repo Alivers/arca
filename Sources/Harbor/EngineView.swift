@@ -200,6 +200,18 @@ struct EngineModalView: View {
                 }
                 .spatialWell(radius: 12, padding: 14)
 
+                if let old = store.unsupportedVersion {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.harborTakeover)
+                        Text("Harbor needs Apple Container \(ReleaseVersion.minimumSupported) or later, and this Mac has \(old). Clusters, live CPU and DNS defaults read data that older versions don't write. Update Apple Container to use Harbor.")
+                            .font(.system(size: 11.5))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Link("Releases", destination: InstallerPackage.releasesPage).font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .spatialWell(radius: 12, padding: 14)
+                }
+
                 if let update = store.availableUpdate {
                     UpdateCard(update: update, busy: busy) {
                         store.confirm(
@@ -218,6 +230,8 @@ struct EngineModalView: View {
                     }
                     .spatialWell(radius: 12, padding: 14)
                 }
+
+                if store.engine.isInstalled { ContainerDNSDefaultsCard() }
 
                 VStack(alignment: .leading, spacing: 10) {
                     Text("System Operations").font(.system(size: 12.5, weight: .bold))
@@ -241,6 +255,111 @@ struct EngineModalView: View {
         case .missingCLI: "Apple Container is not installed"
         case .stopped: "Engine stopped"
         case .running: "Engine running" + (store.installedVersion.map { " · \($0)" } ?? "")
+        }
+    }
+}
+
+/// `[container.dns]` in the user's config.toml: DNS defaults for `run`, `build` and `builder start` without `--dns*` flags.
+/// The engine reads the file when it starts, so saving offers a restart while it runs.
+private struct ContainerDNSDefaultsCard: View {
+    @Environment(Store.self) private var store
+    @ViewState<String> private var domain = ""
+    @ViewState<String> private var nameservers = ""
+    @ViewState<String> private var searchDomains = ""
+    @ViewState<String> private var options = ""
+    /// What config.toml holds, and what the running engine reported (`system property list`).
+    @ViewState<ContainerDNSDefaults?> private var saved: ContainerDNSDefaults?
+    @ViewState<ContainerDNSDefaults?> private var inUse: ContainerDNSDefaults?
+    @ViewState<String?> private var failure: String?
+    private let file = ContainerDNSDefaults.configFile()
+
+    private var edited: ContainerDNSDefaults {
+        func list(_ text: String) -> [String] { text.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init) }
+        return ContainerDNSDefaults(domain: domain.trimmingCharacters(in: .whitespaces), nameservers: list(nameservers),
+                                    searchDomains: list(searchDomains), options: list(options))
+    }
+    private var pendingRestart: Bool {
+        guard store.engine.isRunning, let inUse else { return false }
+        return (saved ?? ContainerDNSDefaults()) != inUse
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Container DNS Defaults").font(.system(size: 12.5, weight: .bold))
+                Spacer()
+                Button("Open config.toml") { NSWorkspace.shared.open(file) }
+                    .buttonStyle(MiniButtonStyle())
+                    .disabled(!FileManager.default.fileExists(atPath: file.path))
+            }
+            Text("Used by container run, build and builder start when no --dns, --dns-search, --dns-option or --dns-domain is given. Separate several values with commas.")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.harborSub)
+                .fixedSize(horizontal: false, vertical: true)
+            SpatialFieldRow("Domain") { SpatialTextField("corp.local", text: $domain, monospaced: true) }
+            SpatialFieldRow("Nameservers") { SpatialTextField("1.1.1.1, 8.8.8.8", text: $nameservers, monospaced: true) }
+            SpatialFieldRow("Search domains") { SpatialTextField("corp.local, lab.corp.local", text: $searchDomains, monospaced: true) }
+            SpatialFieldRow("Options") { SpatialTextField("ndots:2, timeout:1", text: $options, monospaced: true) }
+            HStack(spacing: 8) {
+                if let problem = failure ?? edited.problem {
+                    Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(Color.harborTakeover)
+                } else if pendingRestart {
+                    Label("Saved. The engine uses these after it restarts.", systemImage: "arrow.clockwise.circle").foregroundStyle(Color.harborSub)
+                } else {
+                    Text(file.path).foregroundStyle(Color.harborSub).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 4)
+                if pendingRestart {
+                    Button("Restart Engine") {
+                        store.confirm(title: "Restart Apple Container?", message: "All running containers stop, and do not start again on their own.",
+                                      confirmTitle: "Restart", destructive: true) { store.restartEngine() }
+                    }
+                    .buttonStyle(MiniButtonStyle())
+                    .disabled(store.isBusy("engine"))
+                }
+                Button("Save", action: save)
+                    .buttonStyle(OpticalButtonStyle(tone: .primary, compact: true))
+                    .disabled(edited.problem != nil || edited == (saved ?? ContainerDNSDefaults()))
+            }
+            .font(.system(size: 11))
+        }
+        .spatialWell(radius: 12, padding: 14)
+        .task(id: "\(store.engine.isRunning) \(store.changeCount)") { await load() }
+    }
+
+    private func load() async {
+        do {
+            let text = FileManager.default.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : ""
+            let current = try ContainerDNSDefaults.read(toml: text) ?? ContainerDNSDefaults()
+            if saved != current { saved = current; show(current) }
+            failure = nil
+        } catch {
+            failure = error.localizedDescription
+        }
+        if store.engine.isRunning, let json = try? await store.read(["system", "property", "list", "--format", "json"]) {
+            inUse = ContainerDNSDefaults.inUse(properties: json)
+        } else {
+            inUse = nil
+        }
+    }
+    private func show(_ value: ContainerDNSDefaults) {
+        domain = value.domain
+        nameservers = value.nameservers.joined(separator: ", ")
+        searchDomains = value.searchDomains.joined(separator: ", ")
+        options = value.options.joined(separator: ", ")
+    }
+    private func save() {
+        do {
+            let text = FileManager.default.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : ""
+            let value = edited
+            let updated = try value.applied(to: text)
+            // An atomic write replaces a symlink with a plain file, so write through to a linked config.toml (dotfiles).
+            let target = file.resolvingSymlinksInPath()
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try updated.write(to: target, atomically: true, encoding: .utf8)
+            saved = value; failure = nil
+        } catch {
+            failure = error.localizedDescription
         }
     }
 }

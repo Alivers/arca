@@ -250,7 +250,7 @@ public struct ContainerDetails: Hashable, Sendable {
         public var address: String
         public var gateway: String
         public var hostname: String
-        /// Additional DNS names (1.6.0 `--network name,alias=…`): exact names, or `.domain` for every name below it.
+        /// Additional DNS names (`--network name,alias=…`): exact names, or `.domain` for every name below it.
         public var aliases: [String]
         public init(name: String, address: String = "", gateway: String = "", hostname: String = "", aliases: [String] = []) {
             self.name = name; self.address = address; self.gateway = gateway; self.hostname = hostname; self.aliases = aliases
@@ -290,5 +290,83 @@ public struct ContainerStats: Decodable, Hashable, Sendable {
     public static func rate(_ earlier: UInt64?, _ later: UInt64?, interval: TimeInterval) -> Double? {
         guard let a = earlier, let b = later, interval > 0 else { return nil }
         return b > a ? Double(b - a) / interval : 0
+    }
+}
+
+/// One cluster from `container cluster list --format json`: the stored configuration (what it was created with)
+/// and its status, derived by the `container-core-clusters` helper from its node containers.
+public struct ClusterRecord: Identifiable, Equatable, Sendable {
+    public enum State: String, Sendable { case running, degraded, stopped }
+    public struct Node: Identifiable, Equatable, Sendable {
+        public var name: String
+        public var roles: [String]
+        /// The node container's runtime status (`running`, `stopped`, `stopping` or `unknown`).
+        public var state: String
+        public var addresses: [String]
+        public var ports: [String]
+        public var id: String { name }
+        public var isControlPlane: Bool { roles.contains("control-plane") }
+        public var running: Bool { state == "running" }
+        public var roleText: String { roles.joined(separator: ",") }
+    }
+    public var name: String
+    public var kubernetesVersion: String
+    /// The CNI manifest given at creation, `NONE`, or nil for the bundled kindnet.
+    public var cni: String?
+    public var sharedImageStore: Bool
+    /// `--rm`: node containers are removed when they stop, but the record stays until `cluster delete`.
+    public var removeWhenStopped: Bool
+    public var created: Date?
+    public var labels: [String: String]
+    public var state: State
+    /// In configuration order: the control plane first, then `<name>-worker-<n>`.
+    public var nodes: [Node]
+    public var id: String { name }
+    public var controlPlane: Node? { nodes.first(where: \.isControlPlane) }
+    public var workers: [Node] { nodes.filter { !$0.isControlPlane } }
+    public var runningNodes: Int { nodes.filter(\.running).count }
+    /// As the CLI's table writes it: `degraded (1 of 2 up)`.
+    public var stateText: String {
+        state == .degraded ? "degraded (\(runningNodes) of \(nodes.count) up)" : state.rawValue
+    }
+    public var networkText: String {
+        guard let cni else { return "kindnet" }
+        return cni.uppercased() == "NONE" ? "none" : URL(fileURLWithPath: cni).lastPathComponent
+    }
+    /// Whether `name` is one of this cluster's node containers.
+    public func owns(node name: String) -> Bool { nodes.contains { $0.name == name } }
+}
+
+extension NativeParser {
+    /// `cluster list --format json`. Clusters created before 1.7 have no stored record and are not listed.
+    public static func clusters(_ text: String) throws -> [ClusterRecord] {
+        guard let rows = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[String: Any]] else {
+            throw HarborError.message("Apple Container returned unrecognized cluster JSON. Check the container CLI version in Engine.")
+        }
+        return try rows.map { row in
+            guard let config = row["configuration"] as? [String: Any], let name = config["name"] as? String,
+                  let configured = config["nodes"] as? [[String: Any]] else {
+                throw HarborError.message("Cluster JSON is missing configuration.name / nodes; check the raw CLI output.")
+            }
+            guard let status = row["status"] as? [String: Any], let stateText = status["state"] as? String,
+                  let state = ClusterRecord.State(rawValue: stateText) else {
+                throw HarborError.message("Cluster JSON is missing status.state.")
+            }
+            let live = Dictionary((status["nodes"] as? [[String: Any]] ?? []).compactMap { node in
+                (node["name"] as? String).map { ($0, node) }
+            }, uniquingKeysWith: { a, _ in a })
+            let nodes = configured.compactMap { node -> ClusterRecord.Node? in
+                guard let nodeName = node["name"] as? String else { return nil }
+                let runtime = live[nodeName]
+                return ClusterRecord.Node(name: nodeName, roles: node["roles"] as? [String] ?? [],
+                                          state: runtime?["status"] as? String ?? "stopped",
+                                          addresses: runtime?["addresses"] as? [String] ?? [],
+                                          ports: runtime?["ports"] as? [String] ?? [])
+            }
+            return ClusterRecord(name: name, kubernetesVersion: config["kubernetesVersion"] as? String ?? "",
+                                 cni: config["cni"] as? String, sharedImageStore: config["sharedImageStore"] as? Bool ?? false,
+                                 removeWhenStopped: config["remove"] as? Bool ?? false, created: date(config["creationDate"]),
+                                 labels: config["labels"] as? [String: String] ?? [:], state: state, nodes: nodes)
+        }
     }
 }

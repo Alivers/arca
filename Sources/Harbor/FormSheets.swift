@@ -245,17 +245,12 @@ struct CreateClusterSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     SpatialFormSection(
                         title: "Cluster",
-                        footer: options.sharedImageStore
-                            ? "Pods can run images you build or pull locally without a registry. Any root or privileged pod on a node can read your local store, and sharing cannot be changed after creation."
-                            : "With no workers, the control-plane node runs pods too. Turn on Share local image store to let pods use locally built images without a registry."
+                        footer: options.workerGroups.isEmpty
+                            ? "With no workers, the control-plane node runs pods too."
+                            : "The control-plane node is tainted, so pods run on the workers."
                     ) {
                         SpatialFieldRow("Name") {
                             SpatialTextField("cluster-dev", text: $options.name, monospaced: true)
-                        }
-                        Divider().opacity(0.18)
-                        SpatialFieldRow("Workers") {
-                            Stepper(options.workers == 0 ? "None" : "\(options.workers)", value: $options.workers, in: 0...ClusterOptions.maxWorkers)
-                            Spacer()
                         }
                         Divider().opacity(0.18)
                         HStack {
@@ -263,10 +258,16 @@ struct CreateClusterSheet: View {
                             Spacer()
                             Toggle("", isOn: $options.sharedImageStore).labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }
+                        Text(options.sharedImageStore
+                             ? ClusterOptions.sharedImageStoreWarning
+                             : "Off: nodes pull every image from a registry. On: pods can also run images you build or pull locally, by name.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(options.sharedImageStore ? Color.harborTakeover : Color.harborSub)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     SpatialFormSection(
-                        title: options.workers > 0 ? "Control Plane" : "Node",
+                        title: options.workerGroups.isEmpty ? "Node" : "Control Plane",
                         footer: "By default a node gets a quarter of this Mac's cores and memory, at least 2 CPUs and 2 GB."
                     ) {
                         SpatialFieldRow("CPUs") {
@@ -279,20 +280,34 @@ struct CreateClusterSheet: View {
                         }
                     }
 
-                    if options.workers > 0 {
-                        SpatialFormSection(
-                            title: "Each Worker",
-                            footer: "Workers are named \(options.name)-worker-1, -2… and default to a quarter of this Mac's cores and memory."
-                        ) {
-                            SpatialFieldRow("CPUs") {
-                                Stepper(options.workerCPUs == 0 ? "Default" : "\(options.workerCPUs)", value: $options.workerCPUs, in: 0...max(cores, 1))
-                                Spacer()
-                            }
-                            Divider().opacity(0.18)
-                            SpatialFieldRow("Memory") {
-                                SpatialTextField("Default, or e.g. 8g", text: $options.workerMemory, monospaced: true)
+                    SpatialFormSection(title: "Workers", footer: workersFooter) {
+                        ForEach($options.workerGroups) { $group in
+                            let index = options.workerGroups.firstIndex { $0.id == group.id } ?? 0
+                            if index > 0 { Divider().opacity(0.18) }
+                            HStack(spacing: 10) {
+                                Stepper("\(group.count) × ", value: $group.count, in: 1...64)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .fixedSize()
+                                Stepper(group.cpus == 0 ? "Default CPUs" : "\(group.cpus) CPU", value: $group.cpus, in: 0...max(cores, 1))
+                                    .font(.system(size: 12))
+                                    .fixedSize()
+                                SpatialTextField("Default memory", text: $group.memory, monospaced: true)
+                                Button {
+                                    options.workerGroups.removeAll { $0.id == group.id }
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Color.harborSub)
+                                .help("Remove this worker group")
                             }
                         }
+                        Button {
+                            options.workerGroups.append(.init())
+                        } label: {
+                            Label(options.workerGroups.isEmpty ? "Add Workers" : "Add Worker Group", systemImage: "plus.circle")
+                        }
+                        .buttonStyle(MiniButtonStyle())
                     }
 
                     SpatialFormSection(
@@ -325,13 +340,16 @@ struct CreateClusterSheet: View {
                         }
                     }
 
-                    SpatialFormSection(title: "Advanced") {
+                    SpatialFormSection(
+                        title: "Advanced",
+                        footer: options.removeWhenStopped ? "The cluster stays listed as stopped until you delete it." : nil
+                    ) {
                         SpatialFieldRow("Node image") {
                             SpatialTextField("CLI kindest/node default", text: $options.nodeImage, monospaced: true)
                         }
                         Divider().opacity(0.18)
                         HStack {
-                            Text("Delete the cluster when it stops").font(.system(size: 12, weight: .medium))
+                            Text("Remove node containers when they stop").font(.system(size: 12, weight: .medium))
                             Spacer()
                             Toggle("", isOn: $options.removeWhenStopped).labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }
@@ -346,6 +364,12 @@ struct CreateClusterSheet: View {
                 store.dismissSheet()
             }
         }
+    }
+
+    private var workersFooter: String {
+        guard !options.workerGroups.isEmpty else { return "Add a group of identical workers; add more groups for workers of different sizes." }
+        let names = options.workers == 1 ? "\(options.name)-worker-1" : "\(options.name)-worker-1 … -\(options.workers)"
+        return "\(options.workers) worker\(options.workers == 1 ? "" : "s"), named \(names) across groups. Sizes left at default get a quarter of this Mac's cores and memory, at least 2 CPUs and 2 GB."
     }
 
     private func chooseManifest() {

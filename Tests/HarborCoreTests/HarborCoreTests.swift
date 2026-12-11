@@ -117,8 +117,8 @@ final class HarborCoreTests {
         ports.ports = []; ports.volumes = ["data"]; XCTAssertNotNil(ports.problem)
         ports.volumes = []; ports.extraOptions = "--label 'open"; XCTAssertNotNil(ports.problem)
     }
-    func testNativeDetailsAndStatsFrom150() throws {
-        // `container list --all --format json` as 1.5.0 prints it (keys from the upstream encoders).
+    func testNativeDetailsAndStats() throws {
+        // `container list --all --format json` as the CLI prints it (keys from the upstream encoders).
         let element = #"{"configuration":{"capAdd":[],"capDrop":[],"creationDate":"2026-10-19T08:58:41Z","id":"web","image":{"descriptor":{"digest":"sha256:5ed8","size":10229},"reference":"docker.io/library/nginx:latest"},"initProcess":{"arguments":["nginx","-g","daemon off;"],"environment":["PATH=/usr/bin","NGINX_VERSION=1.27.5"],"executable":"/docker-entrypoint.sh","rlimits":[],"supplementalGroups":[],"terminal":false,"user":{"id":{"gid":0,"uid":0}},"workingDirectory":"/"},"labels":{"com.example.role":"frontend"},"mounts":[{"destination":"/usr/share/nginx/html","options":["ro"],"source":"/Users/me/site","type":{"virtiofs":{}}},{"destination":"/data","options":[],"source":"/Users/me/Library/Application Support/com.apple.container/volumes/pgdata/volume.img","type":{"volume":{"cache":{"on":{}},"format":"ext4","name":"pgdata","sync":{"fsync":{}}}}},{"destination":"/tmp","options":["size=67108864"],"source":"tmpfs","type":{"tmpfs":{}}}],"networks":[{"network":"default","options":{"hostname":"web.test.","mtu":1280}}],"platform":{"architecture":"arm64","os":"linux","variant":"v8"},"publishedPorts":[{"containerPort":80,"count":1,"hostAddress":"0.0.0.0","hostPort":8080,"proto":"tcp"}],"publishedSockets":[],"readOnly":false,"resources":{"cpuOverhead":1,"cpus":4,"memoryInBytes":1073741824},"rosetta":false,"runtimeHandler":"container-runtime-linux","ssh":false,"sysctls":{},"useInit":false,"virtualization":false},"id":"web","status":{"networks":[{"hostname":"web.test.","ipv4Address":"192.168.64.3/24","ipv4Gateway":"192.168.64.1","macAddress":"ae:4f:12:9c:01:7d","mtu":1280,"network":"default"}],"startedDate":"2026-10-19T08:58:43Z","state":"running"}}"#
         let row = try NativeParser.containers("[" + element + "]")[0]
         XCTAssertTrue(row.running); XCTAssertTrue(row.status.hasSuffix("192.168.64.3"))
@@ -228,8 +228,8 @@ final class HarborCoreTests {
         XCTAssertEqual(JSONText.pretty(#"{"b":1,"a":[true]}"#), "{\n  \"a\" : [\n    true\n  ],\n  \"b\" : 1\n}")
         XCTAssertEqual(JSONText.pretty("not json"), "not json")
     }
-    func testContainerFeaturesFrom160() throws {
-        // 1.6.0 keeps DNS aliases with the attachment's options.
+    func testContainerFeatures() throws {
+        // The CLI keeps DNS aliases with the attachment's options.
         let element = #"{"configuration":{"id":"gateway","image":{"reference":"nginx:latest"},"networks":[{"network":"default","options":{"aliases":["api.test",".gateway.test"],"hostname":"gateway.test."}}]},"status":{"networks":[{"hostname":"gateway.test.","ipv4Address":"192.168.64.5/24","ipv4Gateway":"192.168.64.1","network":"default"}],"state":"running"}}"#
         let network = try XCTUnwrap(try NativeParser.containers("[" + element + "]")[0].details?.networks.first)
         XCTAssertEqual(network.aliases, ["api.test", ".gateway.test"]); XCTAssertEqual(network.address, "192.168.64.5")
@@ -245,7 +245,7 @@ final class HarborCoreTests {
         }
         options.aliases = Array(repeating: "api.test", count: RunOptions.maxAliases + 1); XCTAssertNotNil(options.problem)
         options.aliases = ["api", "web.test.", "svc_a.test", String(repeating: "a", count: 63) + ".test"]; XCTAssertNil(options.problem)
-        // image list: 1.6.0 prints what it can read, then exits nonzero.
+        // image list: the CLI prints what it can read, then exits nonzero.
         let listing = #"[{"configuration":{"name":"nginx:alpine","descriptor":{"digest":"sha256:a"}},"variants":[]}]"#
         let partial = try NativeParser.imageListing(output: listing, errorOutput: "Error: failed to read 1 image(s)\n", status: 1)
         XCTAssertEqual(partial.rows.map(\.reference), ["nginx:alpine"]); XCTAssertEqual(partial.skipped, "Error: failed to read 1 image(s)")
@@ -259,36 +259,38 @@ final class HarborCoreTests {
     func testKubernetesClusters() throws {
         var options = ClusterOptions()
         XCTAssertEqual(try options.arguments(), ["cluster", "create", "--name", "cluster-dev"])
-        options.name = "lab"; options.workers = 2; options.cpus = 4; options.memory = "8g"; options.network = .none; options.removeWhenStopped = true
+        XCTAssertEqual(options.nodeNames, ["cluster-dev"])
+        options.name = "lab"; options.workerGroups = [.init(count: 2)]; options.cpus = 4; options.memory = "8g"; options.network = .none; options.removeWhenStopped = true
         XCTAssertEqual(try options.arguments(), ["cluster", "create", "--name", "lab", "--workers", "2", "--cpus", "4", "--memory", "8g", "--cni", "NONE", "--rm"])
-        options.sharedImageStore = true; options.workerCPUs = 4; options.workerMemory = "8g"
-        XCTAssertEqual(try options.arguments(), ["cluster", "create", "--name", "lab", "--workers", "count=2,cpus=4,memory=8g", "--cpus", "4", "--memory", "8g", "--shared-image-store", "--cni", "NONE", "--rm"])
-        options.workerMemory = ""
-        XCTAssertEqual(try options.arguments(), ["cluster", "create", "--name", "lab", "--workers", "count=2,cpus=4", "--cpus", "4", "--memory", "8g", "--shared-image-store", "--cni", "NONE", "--rm"])
-        options.workerCPUs = 0; options.workerMemory = "6g"
-        XCTAssertEqual(try options.arguments(), ["cluster", "create", "--name", "lab", "--workers", "count=2,memory=6g", "--cpus", "4", "--memory", "8g", "--shared-image-store", "--cni", "NONE", "--rm"])
-        // Worker sizing is ignored when there are no workers, and rejected if invalid when workers > 0.
-        options.workers = 0; options.workerMemory = "bad"; XCTAssertNil(options.problem)
+        // Repeated groups of differently sized workers, numbered across groups.
+        options.sharedImageStore = true
+        options.workerGroups = [.init(count: 2, cpus: 4, memory: "8g"), .init(count: 1, cpus: 2), .init(count: 1, memory: "6g"), .init(count: 3)]
+        XCTAssertEqual(try options.arguments(), ["cluster", "create", "--name", "lab",
+                                                 "--workers", "count=2,cpus=4,memory=8g", "--workers", "count=1,cpus=2", "--workers", "count=1,memory=6g", "--workers", "3",
+                                                 "--cpus", "4", "--memory", "8g", "--shared-image-store", "--cni", "NONE", "--rm"])
+        XCTAssertEqual(options.workers, 7)
+        XCTAssertEqual(options.nodeNames.first, "lab"); XCTAssertEqual(options.nodeNames.last, "lab-worker-7")
+        XCTAssertTrue(ClusterOptions.sharedImageStoreWarning.contains("hostPath"))
+        options.workerGroups[1].memory = "bad"; XCTAssertNotNil(options.problem); options.workerGroups[1].memory = ""
+        options.workerGroups[0].cpus = -1; XCTAssertNotNil(options.problem); options.workerGroups[0].cpus = 0
+        options.workerGroups[0].count = 0; XCTAssertNotNil(options.problem)
+        options.workerGroups = [.init(count: ClusterOptions.maxWorkers), .init(count: 1)]; XCTAssertNotNil(options.problem)
+        options.workerGroups = []; options.sharedImageStore = false
         XCTAssertFalse(try options.arguments().contains("--workers"))
-        options.workers = 1; XCTAssertNotNil(options.problem)
-        options.workerMemory = "4g"; options.workerCPUs = -1; XCTAssertNotNil(options.problem)
-        options.workerCPUs = 0; options.workers = 0; options.sharedImageStore = false
         options.network = .manifest; options.manifest = "/does/not/exist.yaml"; XCTAssertNotNil(options.problem)
         options.manifest = "relative.yaml"; XCTAssertNotNil(options.problem)
         options.network = .bundled; options.nodeImage = "kindest/node:v1.35.5"
         XCTAssertEqual(Array(try options.arguments().suffix(3)), ["--node-image", "kindest/node:v1.35.5", "--rm"])
-        options.workers = ClusterOptions.maxWorkers + 1; XCTAssertNotNil(options.problem); options.workers = 0
         options.memory = "lots"; XCTAssertNotNil(options.problem); options.memory = ""
         options.name = "-x"; XCTAssertThrowsError(try options.arguments())
-        // 1.7.1 `cluster list` prints one row per cluster; `--nodes` prints one row per node (with blank resources for missing containers).
-        let clusterTable = """
-        NAME  NODES  K8S VERSION  STATE
-        dev   2      v1.35.5      degraded (1 of 2 up)
-        lab   1      v1.35.5      running
-        """
-        let parsedTable = try XCTUnwrap(TextTable.parse(clusterTable))
-        XCTAssertEqual(parsedTable.columns, ["NAME", "NODES", "K8S VERSION", "STATE"])
-        XCTAssertEqual(parsedTable.rows, [["dev", "2", "v1.35.5", "degraded (1 of 2 up)"], ["lab", "1", "v1.35.5", "running"]])
+        // Every node name must be a valid container name: 2 to 63 characters, workers included.
+        options.name = "a"; XCTAssertNotNil(options.problem)
+        options.name = String(repeating: "c", count: 63); XCTAssertNil(options.problem)
+        options.workerGroups = [.init(count: 1)]; XCTAssertNotNil(options.problem)
+        options.name = String(repeating: "c", count: 54); XCTAssertNil(options.problem)
+        options.workerGroups = [.init(count: 10)]; XCTAssertNotNil(options.problem)
+        options.workerGroups = []; options.name = "lab"
+        // `cluster list --nodes` (table) still carries each node's CPUs and memory, which the JSON does not.
         let nodesTable = """
         CLUSTER  NODE          ROLE                  STATE    CPUS  MEMORY  ADDR      PORTS
         dev      dev           control-plane         running  4     4 GB    10.0.0.1
@@ -299,7 +301,93 @@ final class HarborCoreTests {
         XCTAssertEqual(parsedNodes.columns, ["CLUSTER", "NODE", "ROLE", "STATE", "CPUS", "MEMORY", "ADDR", "PORTS"])
         XCTAssertEqual(parsedNodes.rows[2], ["lab", "lab", "control-plane,worker", "stopped", "", "", "", ""])
     }
+    /// `cluster list --format json` as the 1.7 encoder writes it: `id`, the stored `configuration` and the derived `status`.
+    func testClusterListJSON() throws {
+        let json = #"""
+        [{"configuration":{"cni":null,"creationDate":"2026-12-11T05:30:00Z","fqdn":"dev.test","kubernetesVersion":"v1.35.5","labels":{"team":"core"},
+          "name":"dev","nodes":[{"kind":"linux","name":"dev","roles":["control-plane"]},{"kind":"linux","name":"dev-worker-1","roles":["worker"]},
+          {"kind":"linux","name":"dev-worker-2","roles":["worker"]}],"remove":false,"sharedImageStore":true},"id":"dev",
+          "status":{"nodes":[{"addresses":["192.168.64.5"],"name":"dev","ports":["53412->6443"],"status":"running"},
+          {"name":"dev-worker-1","status":"running"},{"name":"dev-worker-2","status":"stopped"}],"state":"degraded"}},
+         {"configuration":{"cni":"NONE","creationDate":"2026-12-10T01:00:00Z","kubernetesVersion":"v1.35.5","labels":{},"name":"solo",
+          "nodes":[{"kind":"linux","name":"solo","roles":["control-plane","worker"]}],"remove":true,"sharedImageStore":false},"id":"solo",
+          "status":{"nodes":[],"state":"stopped"}}]
+        """#
+        let clusters = try NativeParser.clusters(json)
+        XCTAssertEqual(clusters.map(\.name), ["dev", "solo"])
+        let dev = clusters[0]
+        XCTAssertEqual(dev.state, .degraded); XCTAssertEqual(dev.stateText, "degraded (2 of 3 up)")
+        XCTAssertEqual(dev.kubernetesVersion, "v1.35.5"); XCTAssertTrue(dev.sharedImageStore); XCTAssertEqual(dev.networkText, "kindnet")
+        XCTAssertEqual(dev.controlPlane?.name, "dev"); XCTAssertEqual(dev.controlPlane?.addresses, ["192.168.64.5"])
+        XCTAssertEqual(dev.controlPlane?.ports, ["53412->6443"])
+        XCTAssertEqual(dev.workers.map(\.name), ["dev-worker-1", "dev-worker-2"]); XCTAssertEqual(dev.workers.map(\.state), ["running", "stopped"])
+        XCTAssertEqual(dev.labels, ["team": "core"]); XCTAssertNotNil(dev.created)
+        XCTAssertTrue(dev.owns(node: "dev-worker-2")); XCTAssertFalse(dev.owns(node: "solo"))
+        let solo = clusters[1]
+        // The cluster service lists every configured node (a missing container as `stopped`), but a node absent from
+        // status still counts as stopped.
+        XCTAssertEqual(solo.stateText, "stopped"); XCTAssertEqual(solo.nodes.map(\.state), ["stopped"])
+        XCTAssertEqual(solo.controlPlane?.roleText, "control-plane,worker"); XCTAssertTrue(solo.workers.isEmpty)
+        XCTAssertEqual(solo.networkText, "none"); XCTAssertTrue(solo.removeWhenStopped)
+        XCTAssertEqual(try NativeParser.clusters("[]"), [])
+        XCTAssertThrowsError(try NativeParser.clusters("{}"))
+        XCTAssertThrowsError(try NativeParser.clusters(#"[{"configuration":{"name":"x","nodes":[]},"status":{"state":"paused","nodes":[]}}]"#))
+    }
+    /// `[container.dns]` in config.toml: read back, written without touching other lines, and refused when spelled another way.
+    func testContainerDNSDefaults() throws {
+        let file = ContainerDNSDefaults.configFile(environment: [:], home: "/Users/me")
+        XCTAssertEqual(file.path, "/Users/me/.config/container/config.toml")
+        XCTAssertEqual(ContainerDNSDefaults.configFile(environment: ["XDG_CONFIG_HOME": "/tmp/xdg"], home: "/Users/me").path, "/tmp/xdg/container/config.toml")
+        let properties = #"{"container":{"cpus":4,"dns":{"domain":"corp.local","nameservers":["1.1.1.1"],"options":["ndots:2"]},"memory":"1gb"},"dns":{}}"#
+        XCTAssertEqual(ContainerDNSDefaults.inUse(properties: properties), ContainerDNSDefaults(domain: "corp.local", nameservers: ["1.1.1.1"], options: ["ndots:2"]))
+        XCTAssertTrue(ContainerDNSDefaults.inUse(properties: #"{"container":{"cpus":4}}"#).isEmpty)
+
+        let original = """
+        # my settings
+        [container]
+        cpus = 4
+
+        [dns]
+        domain = "test"
+        """
+        XCTAssertNil(try ContainerDNSDefaults.read(toml: original))
+        var dns = ContainerDNSDefaults(domain: "corp.local", nameservers: ["1.1.1.1", "2606:4700:4700::1111"], searchDomains: ["corp.local", "lab.corp.local"], options: ["ndots:2", "timeout:1"])
+        XCTAssertNil(dns.problem)
+        let written = try dns.applied(to: original)
+        XCTAssertTrue(written.hasPrefix(original + "\n\n[container.dns]\n"))
+        XCTAssertTrue(written.contains(#"nameservers = ["1.1.1.1", "2606:4700:4700::1111"]"#))
+        XCTAssertEqual(try ContainerDNSDefaults.read(toml: written), dns)
+        // Rewriting replaces only the section, and keeps what follows it.
+        let followed = written + "[registry]\ndomain = \"docker.io\"\n"
+        dns.nameservers = ["9.9.9.9"]; dns.options = []
+        let rewritten = try dns.applied(to: followed)
+        XCTAssertEqual(try ContainerDNSDefaults.read(toml: rewritten), dns)
+        XCTAssertTrue(rewritten.hasPrefix(original)); XCTAssertTrue(rewritten.hasSuffix("[registry]\ndomain = \"docker.io\"\n"))
+        XCTAssertFalse(rewritten.contains("options"))
+        // Clearing every value removes the section.
+        let cleared = try ContainerDNSDefaults().applied(to: rewritten)
+        XCTAssertNil(try ContainerDNSDefaults.read(toml: cleared)); XCTAssertTrue(cleared.contains("[registry]")); XCTAssertTrue(cleared.hasPrefix(original))
+        XCTAssertEqual(try ContainerDNSDefaults(domain: "a.test").applied(to: ""), "[container.dns]\ndomain = \"a.test\"\n")
+        // Comments, single quotes and spacing that Harbor can read back.
+        XCTAssertEqual(try ContainerDNSDefaults.read(toml: "[ container.dns ] # defaults\ndomain = 'x.test' # here\nsearchDomains = [ ]\n"), ContainerDNSDefaults(domain: "x.test"))
+        // What Harbor cannot write back safely is refused rather than rewritten.
+        XCTAssertThrowsError(try ContainerDNSDefaults.read(toml: "[container.dns]\nnameservers = [\n  \"1.1.1.1\",\n]\n"))
+        XCTAssertThrowsError(try ContainerDNSDefaults.read(toml: "[container.dns]\nfuture = 1\n"))
+        XCTAssertThrowsError(try dns.applied(to: "[container]\ndns = { domain = \"x\" }\n"))
+        XCTAssertThrowsError(try dns.applied(to: "[container]\ndns.domain = \"x\"\n"))
+        XCTAssertThrowsError(try dns.applied(to: "container.dns.domain = \"x\"\n"))
+        XCTAssertNoThrow(try dns.applied(to: "[dns]\ndomain = \"x\"\n"))
+        // Values are checked before anything is written; quotes and newlines never reach the file.
+        XCTAssertNotNil(ContainerDNSDefaults(domain: "bad domain").problem)
+        XCTAssertNotNil(ContainerDNSDefaults(nameservers: ["1.1.1"]).problem)
+        XCTAssertNotNil(ContainerDNSDefaults(nameservers: ["300.1.1.1"]).problem)
+        XCTAssertNotNil(ContainerDNSDefaults(searchDomains: ["a\"b"]).problem)
+        XCTAssertNotNil(ContainerDNSDefaults(options: ["ndots:2\n[x]"]).problem)
+        XCTAssertThrowsError(try ContainerDNSDefaults(domain: "a\"]").applied(to: ""))
+    }
     func testReleaseVersions() throws {
+        XCTAssertTrue(ReleaseVersion.isSupported("1.7.1")); XCTAssertTrue(ReleaseVersion.isSupported("1.8.0")); XCTAssertTrue(ReleaseVersion.isSupported("2.0"))
+        XCTAssertFalse(ReleaseVersion.isSupported("1.7.0")); XCTAssertFalse(ReleaseVersion.isSupported("1.6.1"))
         XCTAssertEqual(ReleaseVersion.cli("container CLI version 1.6.0 (build: release, commit: ca4884f)"), "1.6.0")
         XCTAssertEqual(ReleaseVersion.cli("container CLI version v1.10.2 (build: debug)"), "1.10.2")
         XCTAssertNil(ReleaseVersion.cli("command not found"))
@@ -519,6 +607,9 @@ func XCTAssertLessThan<T: Comparable>(_ a: T, _ b: T) { precondition(a < b) }
 func XCTAssertThrowsError<T>(_ expression: @autoclosure () throws -> T) {
     do { _ = try expression(); fatalError("Expected an error") } catch { }
 }
+func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
+    do { _ = try expression() } catch { fatalError("Unexpected error: \(error)") }
+}
 @main struct HarborChecks {
     static func main() async throws {
         let suite = HarborCoreTests()
@@ -530,13 +621,15 @@ func XCTAssertThrowsError<T>(_ expression: @autoclosure () throws -> T) {
         suite.testNativeCatalogIncludesAllFeatureGroups()
         suite.testNativeHelpRejectsFallbackRootHelp()
         try suite.testRunArgumentsKeepEnvironmentLiteral()
-        try suite.testNativeDetailsAndStatsFrom150()
+        try suite.testNativeDetailsAndStats()
         try suite.testRunFormFlags()
         try suite.testBuildNetworkAndVolumeForms()
         try suite.testContainerFiles()
         suite.testTextTablesAndResourceHelpers()
-        try suite.testContainerFeaturesFrom160()
+        try suite.testContainerFeatures()
         try suite.testKubernetesClusters()
+        try suite.testClusterListJSON()
+        try suite.testContainerDNSDefaults()
         try suite.testReleaseVersions()
         try await suite.testShellQuoteRoundTrip()
         suite.testInstallerPackageComesFromOfficialReleases()
@@ -550,6 +643,6 @@ func XCTAssertThrowsError<T>(_ expression: @autoclosure () throws -> T) {
         try await suite.testCancellationTerminatesProcess()
         suite.testTopologyGraphWiresAndSandboxTakeover()
         suite.testCommandDeckParserStaysLiteral()
-        print("PASS: 28 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser")
+        print("PASS: 30 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser")
     }
 }

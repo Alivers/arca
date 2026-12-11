@@ -141,6 +141,20 @@ Date: 2026-12-03. Removed all Docker CLI, Docker Compose, Socktainer, and Docker
 - `HarborChecks` now runs **28** core checks (`testTopologyGraphWiresAndSandboxTakeover` updated for standalone/sandbox workloads; `testNativeBackendUsesConfiguredCLI` covers pure native command construction).
 - `scripts/check-native-catalog.py` confirms **67/67** native Apple Container subcommands.
 
+## Update: every Apple Container 1.7 feature
+
+Date: 2026-12-11, on macOS 27.2.1 with Apple Container 1.7.1 (Homebrew `1.7.1_3`, engine running) and Swift 6.4.2. Checked against the upstream `1.6.1...1.7.1` source diff (`Sources/` and `docs/`), and closed the gaps the earlier 1.7.1 pass left:
+
+- **Cluster records:** the cluster topology now reads `cluster list --format json` (`NativeParser.clusters` → `ClusterRecord`): the stored configuration (Kubernetes version, CNI, `sharedImageStore`, `remove`, labels, nodes and roles) and the status (`running`, `degraded` or `stopped`, with per-node state, addresses and ports). Degraded clusters show how many nodes are up, as the CLI's table does. CPUs and memory still come from `cluster list --nodes`, which the JSON does not carry.
+- **Worker groups:** `ClusterOptions.workerGroups` writes one `--workers` per group (`<n>` or `count=<n>,cpus=<n>,memory=<size>`), up to the CLI's 1024 workers; the form adds and removes groups and names the workers as the CLI numbers them. The `--shared-image-store` warning from `docs/cluster.md` is shown when sharing is on, and `--rm` says the cluster stays listed as stopped.
+- **Cluster nodes:** each node's menu offers logs, inspect, stats and a shell in Terminal, the commands 1.7 still allows on nodes; nothing offers start, stop, kill or delete on a node.
+- **`[container.dns]`:** the Engine page edits the section in `~/.config/container/config.toml` (`$XDG_CONFIG_HOME` honored) and compares it with what `system property list --format json` reports, offering a restart when they differ. Only that section changes; a file that sets `container.dns` another way, or holds lines Harbor could not write back exactly, is refused.
+- **Minimum version:** `ReleaseVersion.minimumSupported` is 1.7.1 and the Engine page warns when the CLI is older.
+- **No change needed:** the default kernel (Kata 4.3.1, `vmlinux-6.18.56-208`) is installed by `system kernel set --recommended` and `system start --enable-kernel-install`, so Harbor hard-codes none; `stats` already used `cpuUtilization`; `cluster delete` errors for unknown names reach the job output as the CLI writes them; backup exclusion of snapshots and root filesystems is upstream only.
+- **Checks and build:** `swift run HarborChecks` passes all **30** checks (new: `testClusterListJSON`, `testContainerDNSDefaults`; worker groups and `isSupported` added to existing checks). `check-native-catalog.py` passes **67/67** against the local 1.7.1 CLI. `bash scripts/build-app.sh` builds and signs the release app without warnings.
+- **Against the real CLI:** `HarborCore` compiled with a small probe parsed this Mac's `cluster list --format json` (no clusters) and `system property list --format json` (no DNS defaults), and built `cluster create --name probe --workers count=1,cpus=2,memory=2g --workers 1 --shared-image-store`, which was not run.
+- **Not exercised:** no cluster was created, so the JSON parser has only seen upstream-shaped test data with nodes; the new sheet, topology and DNS card were not clicked through; the DNS card's save and engine restart were not run on this Mac.
+
 ## Not yet verified
 
 Some paths still need interactive end-to-end verification in a live environment:

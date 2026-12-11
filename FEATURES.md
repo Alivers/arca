@@ -11,9 +11,11 @@ Key Apple Container 1.7.1 behaviors supported directly by Harbor:
 - `container commit` creates an image from a container's filesystem via **Commit to Image…** in a container's menu.
 - `--network name,alias=…` configures container DNS aliases in the Run Container form and displays them in the container overview.
 - `image list` prints readable images and exits nonzero when any image could not be read; Harbor keeps the readable rows and shows the warning.
-- `container cluster create` supports worker nodes with separate worker CPU/memory sizing (`--workers count=<n>,cpus=<n>,memory=<size>`), `--shared-image-store` (for running local images without a registry), and `--cni NONE` or a custom CNI manifest.
-- `container cluster list` shows one row per cluster (`NAME`, `NODES`, `K8S VERSION`, `STATE`) and `--nodes` shows one row per node; the Kubernetes page offers a **Clusters / Nodes** switcher.
-- Container lifecycle commands (`list`, `start`, `stop`, `kill`, `delete`, `prune`) exclude cluster nodes.
+- `container cluster create` takes repeated `--workers` groups (`<n>` or `count=<n>,cpus=<n>,memory=<size>`, numbered `<name>-worker-<n>` across groups, while `--cpus`/`--memory` size only the control plane), `--shared-image-store` (local images without a registry; the Create Cluster form shows the upstream security warning), and `--cni NONE` or a custom CNI manifest.
+- `container cluster list --format json` reports each cluster's stored configuration and its state (`running`, `degraded` or `stopped`) with per-node state, addresses and ports. Harbor's cluster topology reads it, shows degraded clusters with how many nodes are up, and marks clusters with a shared image store, their pod network and `--rm`. `--nodes` adds each node's CPUs and memory; the Kubernetes page offers a **Topology / Nodes Table** switcher. Clusters created before 1.7 are not listed by the CLI.
+- Cluster nodes are hidden from `container list` (even `--all`), prune and system status, and `start`/`stop`/`kill`/`delete` report them as not found, so Harbor never offers those on a node. A node's menu in the topology offers what the CLI still allows on nodes: logs, inspect, stats and a shell in Terminal.
+- `[container.dns]` in `~/.config/container/config.toml` (or `$XDG_CONFIG_HOME/container/config.toml`) sets the DNS domain, nameservers, search domains and options for `run`, `build` and `builder start` without `--dns*` flags. The Engine page edits that section only, leaves the rest of the file as written, refuses a file it could not write back exactly, and offers to restart the engine, which reads the file when it starts.
+- Harbor needs Apple Container 1.7.1 or later and says so on the Engine page when the CLI is older.
 
 | Category | Action | Native command |
 | --- | --- | --- |
