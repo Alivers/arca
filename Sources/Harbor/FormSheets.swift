@@ -3,33 +3,65 @@ import AppKit
 import UniformTypeIdentifiers
 import HarborCore
 
-/// Shared bottom bar for form sheets: the first problem on the left, Cancel and the action on the right.
+/// Shared bottom bar for modal form sheets.
 struct SheetFooter: View {
     @Environment(Store.self) private var store
     let problem: String?
     var showProblem = true
     let action: String
     let perform: () -> Void
+
     var body: some View {
         HStack(spacing: 10) {
             if showProblem, let problem {
-                Label(problem, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Color.harborTakeover)
-                    .lineLimit(2)
-                    .transition(.opacity)
+                HStack(spacing: 6) {
+                    SBStatusGlyph(status: .warn, size: 9, decorative: true)
+                    Text(problem)
+                        .font(SBFont.secondary)
+                        .foregroundStyle(Color.sbWarn)
+                        .lineLimit(2)
+                }
             }
             Spacer()
             Button("Cancel", role: .cancel) { store.dismissSheet() }
-                .buttonStyle(OpticalButtonStyle(tone: .neutral))
+                .buttonStyle(SBButtonStyle(tone: .normal))
                 .keyboardShortcut(.cancelAction)
             Button(action, action: perform)
-                .buttonStyle(OpticalButtonStyle(tone: .primary))
+                .buttonStyle(SBButtonStyle(tone: .primary))
                 .keyboardShortcut(.defaultAction)
                 .disabled(problem != nil)
         }
-        .padding(14)
-        .animation(.easeOut(duration: 0.16), value: problem)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(Color.sbWell)
+        .overlay(alignment: .top) { Rectangle().fill(Color.sbDivider).frame(height: 1) }
+    }
+}
+
+/// Pull Image modal sheet.
+struct PullImageSheet: View {
+    @Environment(Store.self) private var store
+    @ViewState<String> private var reference = ""
+    private var trimmed: String { reference.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                SBFormSection(title: "Image reference", footer: "Pulls in the background using macOS Keychain credentials; track progress in Changes.") {
+                    SBFormRow("Reference", labelWidth: 88) {
+                        SBFormTextField("nginx:alpine or registry.example.com/team/app:tag", text: $reference, monospaced: true)
+                            .onSubmit(pull)
+                    }
+                }
+            }
+            .padding(16)
+            Spacer(minLength: 0)
+            SheetFooter(problem: ImageReference.isValid(trimmed) ? nil : "Enter a valid image reference.", showProblem: !reference.isEmpty, action: "Pull", perform: pull)
+        }
+    }
+
+    private func pull() {
+        guard ImageReference.isValid(trimmed) else { return }
+        store.pull(trimmed); store.dismissSheet()
     }
 }
 
@@ -56,53 +88,49 @@ struct BuildImageSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    SpatialFormSection(title: "Source", footer: "You can also drop a folder or a Dockerfile directly onto the Harbor window.") {
-                        SpatialFieldRow("Context") {
+                VStack(alignment: .leading, spacing: 12) {
+                    SBFormSection(title: "Source", footer: "You can also drop a folder or a Dockerfile directly onto the Harbor window.") {
+                        SBFormRow("Context") {
                             HStack(spacing: 8) {
                                 Text(options.context.isEmpty ? "No folder chosen" : options.context)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(options.context.isEmpty ? Color.harborSub : Color.harborInk)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                                    .font(SBFont.mono)
+                                    .foregroundStyle(options.context.isEmpty ? Color.sbInk2 : Color.sbInk)
+                                    .lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 4)
                                 Button("Choose…") { choose(folder: true) }
-                                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                             }
                         }
-                        Divider().opacity(0.18)
-                        SpatialFieldRow("Dockerfile") {
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
+                        SBFormRow("Dockerfile") {
                             HStack(spacing: 8) {
                                 Text(options.dockerfile.isEmpty ? "Dockerfile or Containerfile in context" : options.dockerfile)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(options.dockerfile.isEmpty ? Color.harborSub : Color.harborInk)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                                    .font(SBFont.mono)
+                                    .foregroundStyle(options.dockerfile.isEmpty ? Color.sbInk2 : Color.sbInk)
+                                    .lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 4)
                                 if !options.dockerfile.isEmpty {
                                     Button("Clear") { options.dockerfile = "" }
-                                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                                 }
                                 Button("Choose…") { choose(folder: false) }
-                                    .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                             }
                         }
                     }
 
-                    SpatialFormSection(title: "Tags") {
-                        EntryListEditor(entries: $tags, placeholder: "local/app:dev", addTitle: "Add Tag")
+                    SBFormSection(title: "Tags") {
+                        EntryListEditor(entries: $tags, placeholder: "local/app:dev", addTitle: "Add tag")
                     }
 
-                    SpatialFormSection(title: "Build Arguments") {
-                        EntryListEditor(entries: $buildArgs, placeholder: "KEY=value", addTitle: "Add Build Argument")
+                    SBFormSection(title: "Build arguments") {
+                        EntryListEditor(entries: $buildArgs, placeholder: "KEY=value", addTitle: "Add build argument")
                     }
 
-                    SpatialFormSection(title: "Options") {
-                        SpatialFieldRow("Target stage") {
-                            SpatialTextField("Last stage", text: $options.target, monospaced: true)
-                        }
-                        Divider().opacity(0.18)
-                        SpatialFieldRow("Platform") {
+                    SBFormSection(title: "Options") {
+                        SBFormRow("Target stage") { SBFormTextField("Last stage", text: $options.target, monospaced: true) }
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
+                        SBFormRow("Platform") {
                             Picker("Platform", selection: $options.platform) {
                                 Text("This Mac (linux/arm64)").tag("")
                                 Text("linux/amd64").tag("linux/amd64")
@@ -110,24 +138,23 @@ struct BuildImageSheet: View {
                             .labelsHidden()
                             Spacer()
                         }
-                        Divider().opacity(0.18)
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
                         HStack {
-                            Text("Pull newer base images").font(.system(size: 12, weight: .medium))
+                            Text("Pull newer base images").font(SBFont.bodyMedium)
                             Spacer()
                             Toggle("", isOn: $options.pull).labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }
-                        Divider().opacity(0.18)
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
                         HStack {
-                            Text("Build without cache").font(.system(size: 12, weight: .medium))
+                            Text("Build without cache").font(SBFont.bodyMedium)
                             Spacer()
                             Toggle("", isOn: $options.noCache).labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }
                     }
                 }
-                .padding(18)
+                .padding(16)
             }
 
-            Divider().opacity(0.24)
             SheetFooter(problem: store.engine.isRunning ? resolved.problem : "Start the engine first.", action: "Build") {
                 guard (try? store.build(resolved)) != nil else { return }
                 store.dismissSheet()
@@ -137,7 +164,7 @@ struct BuildImageSheet: View {
 
     private func choose(folder: Bool) {
         let panel = NSOpenPanel()
-        panel.title = folder ? "Choose the Build Context" : "Choose a Dockerfile"
+        panel.title = folder ? "Choose the build context" : "Choose a Dockerfile"
         panel.canChooseDirectories = folder; panel.canChooseFiles = !folder
         if !options.context.isEmpty { panel.directoryURL = URL(fileURLWithPath: options.context) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -151,7 +178,7 @@ struct BuildImageSheet: View {
     }
 }
 
-/// Tag Image: a second name for an existing image, for example before pushing to a registry.
+/// Tag Image sheet.
 struct TagImageSheet: View {
     @Environment(Store.self) private var store
     let image: ImageRow
@@ -162,30 +189,23 @@ struct TagImageSheet: View {
         if trimmed == image.reference { return "The new name is the same as the current one." }
         return nil
     }
+
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
-                SpatialFieldRow("Current", labelWidth: 88) {
-                    Text(image.reference)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                    Spacer()
+                SBFormSection(title: "Tag", footer: "The image keeps its current name too. Push the new name to publish it.") {
+                    SBFormRow("Current", labelWidth: 88) {
+                        Text(image.reference).font(SBFont.mono).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        Spacer()
+                    }
+                    Rectangle().fill(Color.sbDivider).frame(height: 1)
+                    SBFormRow("New tag", labelWidth: 88) {
+                        SBFormTextField("registry.example.com/team/app:1.0", text: $target, monospaced: true)
+                    }
                 }
-                Divider().opacity(0.18)
-                SpatialFieldRow("New tag", labelWidth: 88) {
-                    SpatialTextField("registry.example.com/team/app:1.0", text: $target, monospaced: true)
-                }
-                Text("The image keeps its current name too. Push the new name to publish it.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.harborSub)
             }
-            .spatialWell(radius: 11, padding: 14)
-            .padding(18)
-
+            .padding(16)
             Spacer(minLength: 0)
-            Divider().opacity(0.24)
             SheetFooter(problem: problem, showProblem: !target.isEmpty && target != image.repository + ":", action: "Tag") {
                 guard problem == nil else { return }
                 store.tag(image, as: trimmed); store.dismissSheet()
@@ -195,35 +215,33 @@ struct TagImageSheet: View {
     }
 }
 
-/// Commit to Image: a new image from a container's root filesystem (`container commit`).
+/// Commit container to image (`container commit`).
 struct CommitContainerSheet: View {
     @Environment(Store.self) private var store
     let container: ContainerRow
     @ViewState<String> private var reference = ""
     private var trimmed: String { reference.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
-                SpatialFieldRow("Container", labelWidth: 88) {
-                    Text(container.name)
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .textSelection(.enabled)
-                    Spacer()
+                SBFormSection(
+                    title: "Commit snapshot",
+                    footer: (container.running ? "The container keeps running while a filesystem snapshot is taken. " : "")
+                        + "Volumes and mounted folders are not included in the committed image."
+                ) {
+                    SBFormRow("Container", labelWidth: 88) {
+                        Text(container.name).font(SBFont.nameBold).textSelection(.enabled)
+                        Spacer()
+                    }
+                    Rectangle().fill(Color.sbDivider).frame(height: 1)
+                    SBFormRow("Image tag", labelWidth: 88) {
+                        SBFormTextField("local/web:snapshot", text: $reference, monospaced: true)
+                    }
                 }
-                Divider().opacity(0.18)
-                SpatialFieldRow("Image tag", labelWidth: 88) {
-                    SpatialTextField("local/web:snapshot", text: $reference, monospaced: true)
-                }
-                Text((container.running ? "The container keeps running while a filesystem snapshot is taken. " : "")
-                     + "Volumes and mounted folders are not included in the committed image.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.harborSub)
             }
-            .spatialWell(radius: 11, padding: 14)
-            .padding(18)
-
+            .padding(16)
             Spacer(minLength: 0)
-            Divider().opacity(0.24)
             SheetFooter(problem: ContainerCommit.problem(trimmed), action: "Commit") {
                 guard (try? store.commit(container, as: trimmed)) != nil else { return }
                 store.dismissSheet()
@@ -233,7 +251,7 @@ struct CommitContainerSheet: View {
     }
 }
 
-/// Create Cluster: a local Kubernetes cluster from the experimental `cluster` plugin.
+/// Create Cluster form (`container cluster create`).
 struct CreateClusterSheet: View {
     @Environment(Store.self) private var store
     @ViewState<ClusterOptions> private var options = ClusterOptions()
@@ -242,123 +260,104 @@ struct CreateClusterSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    SpatialFormSection(
+                VStack(alignment: .leading, spacing: 12) {
+                    SBFormSection(
                         title: "Cluster",
                         footer: options.workerGroups.isEmpty
                             ? "With no workers, the control-plane node runs pods too."
                             : "The control-plane node is tainted, so pods run on the workers."
                     ) {
-                        SpatialFieldRow("Name") {
-                            SpatialTextField("cluster-dev", text: $options.name, monospaced: true)
-                        }
-                        Divider().opacity(0.18)
+                        SBFormRow("Name") { SBFormTextField("cluster-dev", text: $options.name, monospaced: true) }
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
                         HStack {
-                            Text("Share local image store").font(.system(size: 12, weight: .medium))
+                            Text("Share local image store").font(SBFont.bodyMedium)
                             Spacer()
                             Toggle("", isOn: $options.sharedImageStore).labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }
                         Text(options.sharedImageStore
                              ? ClusterOptions.sharedImageStoreWarning
-                             : "Off: nodes pull every image from a registry. On: pods can also run images you build or pull locally, by name.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(options.sharedImageStore ? Color.harborTakeover : Color.harborSub)
+                             : "Off: nodes pull every image from a registry. On: pods can also run local images by name.")
+                            .font(SBFont.secondary)
+                            .foregroundStyle(options.sharedImageStore ? Color.sbWarn : Color.sbInk2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    SpatialFormSection(
-                        title: options.workerGroups.isEmpty ? "Node" : "Control Plane",
-                        footer: "By default a node gets a quarter of this Mac's cores and memory, at least 2 CPUs and 2 GB."
+                    SBFormSection(
+                        title: options.workerGroups.isEmpty ? "Node" : "Control plane",
+                        footer: "Default gets a quarter of this Mac's cores and memory (at least 2 CPUs and 2 GB)."
                     ) {
-                        SpatialFieldRow("CPUs") {
+                        SBFormRow("CPUs") {
                             Stepper(options.cpus == 0 ? "Default" : "\(options.cpus)", value: $options.cpus, in: 0...max(cores, 1))
                             Spacer()
                         }
-                        Divider().opacity(0.18)
-                        SpatialFieldRow("Memory") {
-                            SpatialTextField("Default, or e.g. 8g", text: $options.memory, monospaced: true)
-                        }
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
+                        SBFormRow("Memory") { SBFormTextField("Default, or e.g. 8g", text: $options.memory, monospaced: true) }
                     }
 
-                    SpatialFormSection(title: "Workers", footer: workersFooter) {
+                    SBFormSection(title: "Workers", footer: workersFooter) {
                         ForEach($options.workerGroups) { $group in
                             let index = options.workerGroups.firstIndex { $0.id == group.id } ?? 0
-                            if index > 0 { Divider().opacity(0.18) }
-                            HStack(spacing: 10) {
-                                Stepper("\(group.count) × ", value: $group.count, in: 1...64)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .fixedSize()
-                                Stepper(group.cpus == 0 ? "Default CPUs" : "\(group.cpus) CPU", value: $group.cpus, in: 0...max(cores, 1))
-                                    .font(.system(size: 12))
-                                    .fixedSize()
-                                SpatialTextField("Default memory", text: $group.memory, monospaced: true)
-                                Button {
-                                    options.workerGroups.removeAll { $0.id == group.id }
-                                } label: {
-                                    Image(systemName: "minus.circle")
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(Color.harborSub)
-                                .help("Remove this worker group")
+                            if index > 0 { Rectangle().fill(Color.sbDivider).frame(height: 1) }
+                            HStack(spacing: 8) {
+                                Stepper("\(group.count) ×", value: $group.count, in: 1...64).font(SBFont.bodyMedium).fixedSize()
+                                Stepper(group.cpus == 0 ? "Default CPUs" : "\(group.cpus) CPU", value: $group.cpus, in: 0...max(cores, 1)).font(SBFont.body).fixedSize()
+                                SBFormTextField("Default memory", text: $group.memory, monospaced: true)
+                                Button("×") { options.workerGroups.removeAll { $0.id == group.id } }
+                                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                    .help("Remove this worker group")
+                                    .accessibilityLabel("Remove worker group")
                             }
                         }
-                        Button {
+                        Button(options.workerGroups.isEmpty ? "+ Add workers" : "+ Add worker group") {
                             options.workerGroups.append(.init())
-                        } label: {
-                            Label(options.workerGroups.isEmpty ? "Add Workers" : "Add Worker Group", systemImage: "plus.circle")
                         }
-                        .buttonStyle(MiniButtonStyle())
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     }
 
-                    SpatialFormSection(
-                        title: "Pod Network",
+                    SBFormSection(
+                        title: "Pod network",
                         footer: options.network == .none ? "Nodes stay Not Ready until you apply a network plugin with kubectl apply." : nil
                     ) {
-                        SpatialFieldRow("Plugin") {
+                        SBFormRow("Plugin") {
                             Picker("Plugin", selection: $options.network) {
                                 Text("Bundled (kindnet)").tag(ClusterOptions.Network.bundled)
                                 Text("None").tag(ClusterOptions.Network.none)
-                                Text("From a Manifest File").tag(ClusterOptions.Network.manifest)
+                                Text("From a manifest file").tag(ClusterOptions.Network.manifest)
                             }
                             .labelsHidden()
                             Spacer()
                         }
                         if options.network == .manifest {
-                            Divider().opacity(0.18)
-                            SpatialFieldRow("Manifest") {
+                            Rectangle().fill(Color.sbDivider).frame(height: 1)
+                            SBFormRow("Manifest") {
                                 HStack(spacing: 8) {
                                     Text(options.manifest.isEmpty ? "No manifest chosen" : options.manifest)
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(options.manifest.isEmpty ? Color.harborSub : Color.harborInk)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
+                                        .font(SBFont.mono).foregroundStyle(options.manifest.isEmpty ? Color.sbInk2 : Color.sbInk)
+                                        .lineLimit(1).truncationMode(.middle)
                                     Spacer(minLength: 4)
                                     Button("Choose…", action: chooseManifest)
-                                        .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+                                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                                 }
                             }
                         }
                     }
 
-                    SpatialFormSection(
+                    SBFormSection(
                         title: "Advanced",
                         footer: options.removeWhenStopped ? "The cluster stays listed as stopped until you delete it." : nil
                     ) {
-                        SpatialFieldRow("Node image") {
-                            SpatialTextField("CLI kindest/node default", text: $options.nodeImage, monospaced: true)
-                        }
-                        Divider().opacity(0.18)
+                        SBFormRow("Node image") { SBFormTextField("CLI kindest/node default", text: $options.nodeImage, monospaced: true) }
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
                         HStack {
-                            Text("Remove node containers when they stop").font(.system(size: 12, weight: .medium))
+                            Text("Remove node containers when they stop").font(SBFont.bodyMedium)
                             Spacer()
                             Toggle("", isOn: $options.removeWhenStopped).labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }
                     }
                 }
-                .padding(18)
+                .padding(16)
             }
 
-            Divider().opacity(0.24)
             SheetFooter(problem: store.engine.isRunning ? options.problem : "Start the engine first.", action: "Create") {
                 guard (try? store.createCluster(options)) != nil else { return }
                 store.dismissSheet()
@@ -369,11 +368,11 @@ struct CreateClusterSheet: View {
     private var workersFooter: String {
         guard !options.workerGroups.isEmpty else { return "Add a group of identical workers; add more groups for workers of different sizes." }
         let names = options.workers == 1 ? "\(options.name)-worker-1" : "\(options.name)-worker-1 … -\(options.workers)"
-        return "\(options.workers) worker\(options.workers == 1 ? "" : "s"), named \(names) across groups. Sizes left at default get a quarter of this Mac's cores and memory, at least 2 CPUs and 2 GB."
+        return "\(options.workers) worker\(options.workers == 1 ? "" : "s"), named \(names) across groups."
     }
 
     private func chooseManifest() {
-        let panel = NSOpenPanel(); panel.title = "Choose a CNI Manifest"
+        let panel = NSOpenPanel(); panel.title = "Choose a CNI manifest"
         panel.canChooseDirectories = false; panel.allowedContentTypes = [.yaml, .json]
         if panel.runModal() == .OK, let url = panel.url { options.manifest = url.path }
     }
@@ -389,34 +388,24 @@ struct CreateNetworkSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    SpatialFormSection(
-                        title: "Network",
-                        footer: "Containers on the same network reach each other by name and wire together on the Orbit canvas."
-                    ) {
-                        SpatialFieldRow("Name") {
-                            SpatialTextField("dev-net", text: $options.name, monospaced: true)
-                        }
-                        Divider().opacity(0.18)
-                        SpatialFieldRow("Subnet") {
-                            SpatialTextField("Automatic, or e.g. 192.168.100.0/24", text: $options.subnet, monospaced: true)
-                        }
-                        Divider().opacity(0.18)
+                VStack(alignment: .leading, spacing: 12) {
+                    SBFormSection(title: "Network", footer: "Containers on the same network reach each other by name and appear together under that network's rail in Column 01.") {
+                        SBFormRow("Name") { SBFormTextField("dev-net", text: $options.name, monospaced: true) }
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
+                        SBFormRow("Subnet") { SBFormTextField("Automatic, or e.g. 192.168.100.0/24", text: $options.subnet, monospaced: true) }
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
                         HStack {
-                            Text("Host-only (no internet access)").font(.system(size: 12, weight: .medium))
+                            Text("Host-only (no internet access)").font(SBFont.bodyMedium)
                             Spacer()
                             Toggle("", isOn: $options.hostOnly).labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }
                     }
-
-                    SpatialFormSection(title: "Labels") {
-                        EntryListEditor(entries: $labels, placeholder: "key=value", addTitle: "Add Label")
+                    SBFormSection(title: "Labels") {
+                        EntryListEditor(entries: $labels, placeholder: "key=value", addTitle: "Add label")
                     }
                 }
-                .padding(18)
+                .padding(16)
             }
-
-            Divider().opacity(0.24)
             SheetFooter(problem: options.name.isEmpty ? "Enter a name." : resolved.problem, action: "Create") {
                 guard (try? store.createNetwork(resolved)) != nil else { return }
                 store.dismissSheet()
@@ -435,28 +424,18 @@ struct CreateVolumeSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    SpatialFormSection(
-                        title: "Volume",
-                        footer: "Volumes persist data across container deletes. Attach one in Run Container with “Use a Named Volume”."
-                    ) {
-                        SpatialFieldRow("Name") {
-                            SpatialTextField("app-data", text: $options.name, monospaced: true)
-                        }
-                        Divider().opacity(0.18)
-                        SpatialFieldRow("Size") {
-                            SpatialTextField("Default, or e.g. 10g", text: $options.size, monospaced: true)
-                        }
+                VStack(alignment: .leading, spacing: 12) {
+                    SBFormSection(title: "Volume", footer: "Volumes persist data across container deletes and appear as pills in Column 03.") {
+                        SBFormRow("Name") { SBFormTextField("app-data", text: $options.name, monospaced: true) }
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
+                        SBFormRow("Size") { SBFormTextField("Default, or e.g. 10g", text: $options.size, monospaced: true) }
                     }
-
-                    SpatialFormSection(title: "Labels") {
-                        EntryListEditor(entries: $labels, placeholder: "key=value", addTitle: "Add Label")
+                    SBFormSection(title: "Labels") {
+                        EntryListEditor(entries: $labels, placeholder: "key=value", addTitle: "Add label")
                     }
                 }
-                .padding(18)
+                .padding(16)
             }
-
-            Divider().opacity(0.24)
             SheetFooter(problem: options.name.isEmpty ? "Enter a name." : resolved.problem, action: "Create") {
                 guard (try? store.createVolume(resolved)) != nil else { return }
                 store.dismissSheet()

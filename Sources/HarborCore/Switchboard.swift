@@ -1,0 +1,1951 @@
+import Foundation
+
+// MARK: - Apple Container 1.7.1 JSON & Table Resource Parsers
+
+/// `container system df --format json` disk breakdown.
+public struct SystemDiskUsage: Equatable, Sendable {
+    public struct Category: Equatable, Sendable, Decodable {
+        public var total: Int
+        public var active: Int
+        public var sizeInBytes: Int64
+        public var reclaimable: Int64
+        public init(total: Int = 0, active: Int = 0, sizeInBytes: Int64 = 0, reclaimable: Int64 = 0) {
+            self.total = total; self.active = active; self.sizeInBytes = sizeInBytes; self.reclaimable = reclaimable
+        }
+    }
+
+    public var containers: Category
+    public var images: Category
+    public var volumes: Category
+
+    public init(containers: Category = .init(), images: Category = .init(), volumes: Category = .init()) {
+        self.containers = containers; self.images = images; self.volumes = volumes
+    }
+
+    public var totalBytes: Int64 { containers.sizeInBytes + images.sizeInBytes + volumes.sizeInBytes }
+    public var reclaimableBytes: Int64 { containers.reclaimable + images.reclaimable + volumes.reclaimable }
+    public var activeBytes: Int64 { max(0, totalBytes - reclaimableBytes) }
+
+    public var activeFraction: Double {
+        let total = Double(max(1, totalBytes))
+        return min(1, max(0, Double(activeBytes) / total))
+    }
+
+    public var reclaimableFraction: Double {
+        let total = Double(max(1, totalBytes))
+        return min(1, max(0, Double(reclaimableBytes) / total))
+    }
+
+    public static func parse(_ json: String) throws -> SystemDiskUsage {
+        struct Wire: Decodable {
+            var containers: Category?
+            var images: Category?
+            var volumes: Category?
+        }
+        let wire = try JSONDecoder().decode(Wire.self, from: Data(json.utf8))
+        return SystemDiskUsage(
+            containers: wire.containers ?? .init(),
+            images: wire.images ?? .init(),
+            volumes: wire.volumes ?? .init()
+        )
+    }
+
+    /// Compact developer-style size readout (`0 B`, `24K`, `537M`, `1.5G`).
+    public static func formatCompact(_ bytes: Int64) -> String {
+        if bytes <= 0 { return "0 B" }
+        let d = Double(bytes)
+        if d >= 1_000_000_000 { return String(format: "%.1fG", d / 1_000_000_000) }
+        if d >= 1_000_000 { return "\(Int((d / 1_000_000).rounded()))M" }
+        if d >= 1_000 { return "\(Int((d / 1_000).rounded()))K" }
+        return "\(bytes) B"
+    }
+}
+
+/// `container system status --format json` snapshot.
+public struct SystemStatusInfo: Equatable, Sendable {
+    public var status: String
+    public var clientVersion: String
+    public var serverVersion: String
+    public var hostOS: String
+    public var hostArch: String
+    public var hostCPUs: Int
+    public var appRoot: String
+    public var installRoot: String
+    public var containersRunning: Int
+    public var containersTotal: Int
+    public var imagesTotal: Int
+
+    public init(status: String = "unknown", clientVersion: String = "", serverVersion: String = "",
+                hostOS: String = "", hostArch: String = "arm64", hostCPUs: Int = 0,
+                appRoot: String = "", installRoot: String = "",
+                containersRunning: Int = 0, containersTotal: Int = 0, imagesTotal: Int = 0) {
+        self.status = status; self.clientVersion = clientVersion; self.serverVersion = serverVersion
+        self.hostOS = hostOS; self.hostArch = hostArch; self.hostCPUs = hostCPUs
+        self.appRoot = appRoot; self.installRoot = installRoot
+        self.containersRunning = containersRunning; self.containersTotal = containersTotal; self.imagesTotal = imagesTotal
+    }
+
+    public static func parse(_ json: String) throws -> SystemStatusInfo {
+        guard let root = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
+            throw HarborError.message("Unrecognized system status JSON.")
+        }
+        let client = root["client"] as? [String: Any] ?? [:]
+        let server = root["server"] as? [String: Any] ?? [:]
+        let host = root["host"] as? [String: Any] ?? [:]
+        let paths = root["paths"] as? [String: Any] ?? [:]
+        let resources = root["resources"] as? [String: Any] ?? [:]
+        return SystemStatusInfo(
+            status: root["status"] as? String ?? "unknown",
+            clientVersion: client["version"] as? String ?? "",
+            serverVersion: server["version"] as? String ?? "",
+            hostOS: host["operatingSystem"] as? String ?? "",
+            hostArch: host["architecture"] as? String ?? "arm64",
+            hostCPUs: (host["cpus"] as? NSNumber)?.intValue ?? 0,
+            appRoot: paths["appRoot"] as? String ?? "",
+            installRoot: paths["installRoot"] as? String ?? "",
+            containersRunning: (resources["containersRunning"] as? NSNumber)?.intValue ?? 0,
+            containersTotal: (resources["containersTotal"] as? NSNumber)?.intValue ?? 0,
+            imagesTotal: (resources["images"] as? NSNumber)?.intValue ?? 0
+        )
+    }
+}
+
+/// One network from `container network list --format json` (or table fallback).
+public struct NetworkRecord: Identifiable, Hashable, Sendable {
+    public var name: String
+    public var subnet: String
+    public var gateway: String
+    public var mode: String
+    public var isBuiltin: Bool
+    public var id: String { name }
+
+    public init(name: String, subnet: String = "", gateway: String = "", mode: String = "nat", isBuiltin: Bool = false) {
+        self.name = name; self.subnet = subnet; self.gateway = gateway; self.mode = mode; self.isBuiltin = isBuiltin
+    }
+
+    public static func parseJSON(_ json: String) throws -> [NetworkRecord] {
+        guard let rows = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else {
+            throw HarborError.message("Unrecognized network list JSON.")
+        }
+        return rows.compactMap { row -> NetworkRecord? in
+            let config = row["configuration"] as? [String: Any] ?? [:]
+            let status = row["status"] as? [String: Any] ?? [:]
+            guard let name = (row["id"] as? String) ?? (config["name"] as? String) else { return nil }
+            let labels = config["labels"] as? [String: String] ?? [:]
+            let subnet = (status["ipv4Subnet"] as? String) ?? (config["subnet"] as? String) ?? ""
+            let gateway = (status["ipv4Gateway"] as? String) ?? ""
+            let mode = (config["mode"] as? String) ?? "nat"
+            let builtin = labels["com.apple.container.resource.role"] == "builtin" || name == "default"
+            return NetworkRecord(name: name, subnet: subnet, gateway: gateway, mode: mode, isBuiltin: builtin)
+        }
+    }
+
+    public static func parseTable(_ text: String) -> [NetworkRecord] {
+        guard let table = TextTable.parse(text) else { return [] }
+        let nameIdx = table.columns.firstIndex(where: { $0.contains("NETWORK") || $0.contains("NAME") }) ?? 0
+        let subIdx = table.columns.firstIndex(where: { $0.contains("SUBNET") || $0.contains("CIDR") })
+        return table.rows.compactMap { row -> NetworkRecord? in
+            guard row.indices.contains(nameIdx), !row[nameIdx].isEmpty else { return nil }
+            let name = row[nameIdx]
+            let subnet = subIdx.flatMap { row.indices.contains($0) ? row[$0] : nil } ?? ""
+            return NetworkRecord(name: name, subnet: subnet, isBuiltin: name == "default")
+        }
+    }
+}
+
+/// One volume from `container volume list --format json` (or table fallback).
+public struct VolumeRecord: Identifiable, Hashable, Sendable {
+    public var name: String
+    public var driver: String
+    public var format: String
+    public var source: String
+    public var sizeBytes: Int64?
+    public var options: [String]
+    public var labels: [String: String]
+    public var id: String { name }
+
+    public var sizeLabel: String {
+        if let sizeBytes, sizeBytes > 0 { return SystemDiskUsage.formatCompact(sizeBytes) }
+        return driver.isEmpty ? "local" : driver
+    }
+
+    /// Column 03 section heading derived from the volume drivers reported by `container volume list`.
+    /// Uses `VOLUMES · <DRIVER>` when all volumes share one driver (e.g. `VOLUMES · LOCAL`), or `VOLUMES` if empty/mixed.
+    public static func sectionHeader(for volumes: [VolumeRecord]) -> String {
+        let drivers = Set(volumes.map { $0.driver.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+        if drivers.count == 1, let only = drivers.first {
+            return "VOLUMES · \(only.uppercased())"
+        }
+        return "VOLUMES"
+    }
+
+    public init(name: String, driver: String = "local", format: String = "", source: String = "", sizeBytes: Int64? = nil,
+                options: [String] = [], labels: [String: String] = [:]) {
+        self.name = name; self.driver = driver; self.format = format; self.source = source
+        self.sizeBytes = sizeBytes; self.options = options; self.labels = labels
+    }
+
+    public static func parseJSON(_ json: String) throws -> [VolumeRecord] {
+        guard let rows = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else {
+            throw HarborError.message("Unrecognized volume list JSON.")
+        }
+        return rows.compactMap { outer -> VolumeRecord? in
+            // Apple Container 1.7.1 prints `{"id": …, "configuration": {name, driver, format, source, sizeInBytes, …}}`.
+            let row = outer["configuration"] as? [String: Any] ?? outer
+            guard let name = (row["name"] as? String) ?? (outer["id"] as? String) else { return nil }
+            let driver = (row["driver"] as? String) ?? (row["format"] as? String) ?? "local"
+            let format = (row["format"] as? String) ?? ""
+            let source = (row["source"] as? String) ?? ""
+            let size = (row["sizeInBytes"] as? NSNumber)?.int64Value ?? (row["size"] as? NSNumber)?.int64Value
+            let options: [String]
+            if let dict = row["options"] as? [String: String] {
+                options = dict.keys.sorted().map { "\($0)=\(dict[$0] ?? "")" }
+            } else {
+                options = row["options"] as? [String] ?? []
+            }
+            let labels = row["labels"] as? [String: String] ?? [:]
+            return VolumeRecord(name: name, driver: driver, format: format, source: source, sizeBytes: size, options: options, labels: labels)
+        }
+    }
+
+    public static func parseTable(_ text: String) -> [VolumeRecord] {
+        guard let table = TextTable.parse(text) else { return [] }
+        let nameIdx = table.columns.firstIndex(where: { $0.contains("NAME") }) ?? 0
+        let drvIdx = table.columns.firstIndex(where: { $0.contains("DRIVER") })
+            ?? table.columns.firstIndex(where: { $0.contains("TYPE") })
+        return table.rows.compactMap { row -> VolumeRecord? in
+            guard row.indices.contains(nameIdx), !row[nameIdx].isEmpty else { return nil }
+            let driver = drvIdx.flatMap { row.indices.contains($0) ? row[$0] : nil } ?? "local"
+            return VolumeRecord(name: row[nameIdx], driver: driver)
+        }
+    }
+}
+
+/// One Linux machine from `container machine list --format json` (or table fallback).
+public struct MachineRecord: Identifiable, Hashable, Sendable {
+    public var name: String
+    public var state: String
+    public var ip: String
+    public var cpus: String
+    public var memory: String
+    public var disk: String
+    public var isDefault: Bool
+    public var created: String
+    public var id: String { name }
+
+    public var running: Bool { state.lowercased() == "running" }
+
+    public var metaSummary: String {
+        var parts: [String] = []
+        if !cpus.isEmpty {
+            let raw = cpus.trimmingCharacters(in: .whitespaces)
+            let clean = raw.hasSuffix("c") ? String(raw.dropLast()) : raw
+            parts.append(clean.contains("CPU") ? clean : "\(clean) CPU")
+        }
+        if !memory.isEmpty { parts.append(memory) }
+        if running, !ip.isEmpty {
+            let short = ip.split(separator: ".").last.map { ".\($0)" } ?? ip
+            parts.append(short)
+        } else {
+            parts.append(state.lowercased())
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    public init(name: String, state: String = "stopped", ip: String = "", cpus: String = "",
+                memory: String = "", disk: String = "", isDefault: Bool = false, created: String = "") {
+        self.name = name; self.state = state; self.ip = ip; self.cpus = cpus
+        self.memory = memory; self.disk = disk; self.isDefault = isDefault; self.created = created
+    }
+
+    public static func parseJSON(_ json: String) throws -> [MachineRecord] {
+        guard let rows = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else {
+            throw HarborError.message("Unrecognized machine list JSON.")
+        }
+        return rows.compactMap { row -> MachineRecord? in
+            // Apple Container 1.7.1 prints a flat object: `{"id", "status": "running", "default", "ipAddress",
+            // "cpus", "memory" (bytes), "diskSize" (bytes), "createdDate"}`. Nested shapes are read as a fallback.
+            let config = row["configuration"] as? [String: Any] ?? row
+            let status = row["status"] as? [String: Any] ?? [:]
+            guard let name = (row["id"] as? String) ?? (row["name"] as? String) ?? (config["name"] as? String) else { return nil }
+            let state = (row["status"] as? String) ?? (status["state"] as? String) ?? (row["state"] as? String) ?? "stopped"
+            let resources = config["resources"] as? [String: Any] ?? [:]
+            let cpusNum = (resources["cpus"] as? NSNumber) ?? (row["cpus"] as? NSNumber)
+            let cpus = cpusNum?.stringValue ?? (row["cpus"] as? String ?? "")
+            let memBytes = (resources["memoryInBytes"] as? NSNumber)?.int64Value ?? (row["memoryInBytes"] as? NSNumber)?.int64Value
+                ?? (row["memory"] as? NSNumber)?.int64Value
+            let memory = memBytes.map(SystemDiskUsage.formatCompact) ?? (row["memory"] as? String ?? "")
+            let diskBytes = (row["diskSize"] as? NSNumber)?.int64Value ?? (row["diskInBytes"] as? NSNumber)?.int64Value
+            let disk = diskBytes.map(SystemDiskUsage.formatCompact) ?? (row["disk"] as? String ?? "")
+            let networks = status["networks"] as? [[String: Any]] ?? []
+            let ip = (row["ipAddress"] as? String).map(NativeParser.address)
+                ?? networks.compactMap { $0["ipv4Address"] as? String }.first.map(NativeParser.address)
+                ?? (row["ip"] as? String ?? "")
+            let isDefault = (row["default"] as? Bool) ?? (row["isDefault"] as? Bool) ?? false
+            let created = (row["createdDate"] as? String) ?? (config["creationDate"] as? String) ?? (row["created"] as? String) ?? ""
+            return MachineRecord(name: name, state: state, ip: ip, cpus: cpus, memory: memory, disk: disk, isDefault: isDefault, created: created)
+        }
+    }
+
+    public static func parseTable(_ text: String) -> [MachineRecord] {
+        guard let table = TextTable.parse(text) else { return [] }
+        func col(_ key: String) -> Int? { table.columns.firstIndex(where: { $0.contains(key) }) }
+        let nameIdx = col("NAME") ?? 0
+        let stateIdx = col("STATE")
+        let ipIdx = col("IP")
+        let cpuIdx = col("CPU")
+        let memIdx = col("MEM")
+        let diskIdx = col("DISK")
+        let defIdx = col("DEFAULT")
+        let createdIdx = col("CREATED")
+        return table.rows.compactMap { row -> MachineRecord? in
+            guard row.indices.contains(nameIdx), !row[nameIdx].isEmpty else { return nil }
+            func val(_ idx: Int?) -> String { idx.flatMap { row.indices.contains($0) ? row[$0] : nil } ?? "" }
+            let defVal = val(defIdx).lowercased()
+            return MachineRecord(
+                name: row[nameIdx],
+                state: val(stateIdx).isEmpty ? "stopped" : val(stateIdx),
+                ip: val(ipIdx),
+                cpus: val(cpuIdx),
+                memory: val(memIdx),
+                disk: val(diskIdx),
+                isDefault: defVal == "true" || defVal == "*" || defVal == "yes",
+                created: val(createdIdx)
+            )
+        }
+    }
+}
+
+/// BuildKit builder status from `container builder status --format json` (or table fallback).
+public struct BuilderStatus: Equatable, Sendable {
+    public var id: String
+    public var state: String
+    public var image: String
+    public var cpus: Int
+    public var memoryBytes: Int64
+    public var ip: String
+
+    public var running: Bool { state.lowercased() == "running" }
+
+    public var summary: String {
+        let mem = memoryBytes > 0 ? SystemDiskUsage.formatCompact(memoryBytes) : ""
+        let cpuPart = cpus > 0 ? "\(cpus) CPU" : ""
+        let spec = [cpuPart, mem].filter { !$0.isEmpty }.joined(separator: " · ")
+        if running { return spec.isEmpty ? "BuildKit · running" : "BuildKit · \(spec)" }
+        return spec.isEmpty ? "BuildKit · \(state)" : "BuildKit · \(state) · \(spec)"
+    }
+
+    public init(id: String = "buildkit", state: String = "stopped", image: String = "", cpus: Int = 2, memoryBytes: Int64 = 0, ip: String = "") {
+        self.id = id; self.state = state; self.image = image; self.cpus = cpus; self.memoryBytes = memoryBytes; self.ip = ip
+    }
+
+    public static func parseJSON(_ json: String) throws -> BuilderStatus? {
+        let data = Data(json.utf8)
+        let rawObj = try JSONSerialization.jsonObject(with: data)
+        let row: [String: Any]
+        if let arr = rawObj as? [[String: Any]] {
+            guard let first = arr.first else { return nil }
+            row = first
+        } else if let dict = rawObj as? [String: Any] {
+            row = dict
+        } else {
+            return nil
+        }
+        let config = row["configuration"] as? [String: Any] ?? [:]
+        let status = row["status"] as? [String: Any] ?? [:]
+        let resources = config["resources"] as? [String: Any] ?? [:]
+        let imageObj = config["image"] as? [String: Any] ?? [:]
+        let networks = status["networks"] as? [[String: Any]] ?? []
+        let ip = networks.compactMap { $0["ipv4Address"] as? String }.first.map(NativeParser.address) ?? ""
+        return BuilderStatus(
+            id: (row["id"] as? String) ?? (config["id"] as? String) ?? "buildkit",
+            state: (status["state"] as? String) ?? "stopped",
+            image: (imageObj["reference"] as? String) ?? "",
+            cpus: (resources["cpus"] as? NSNumber)?.intValue ?? 0,
+            memoryBytes: (resources["memoryInBytes"] as? NSNumber)?.int64Value ?? 0,
+            ip: ip
+        )
+    }
+
+    public static func parseTable(_ text: String) -> BuilderStatus? {
+        guard let table = TextTable.parse(text), let row = table.rows.first else { return nil }
+        func val(_ key: String) -> String {
+            guard let idx = table.columns.firstIndex(where: { $0.contains(key) }), row.indices.contains(idx) else { return "" }
+            return row[idx]
+        }
+        let id = val("ID").isEmpty ? "buildkit" : val("ID")
+        let state = val("STATE").isEmpty ? "stopped" : val("STATE")
+        return BuilderStatus(id: id, state: state, image: val("IMAGE"), cpus: Int(val("CPU")) ?? 0, memoryBytes: 0, ip: val("IP"))
+    }
+}
+
+/// One logged-in registry from `container registry list --format json` (or table fallback).
+public struct RegistryRecord: Identifiable, Hashable, Sendable {
+    public var hostname: String
+    public var username: String
+    public var modified: String
+    public var created: String
+    public var id: String { hostname }
+
+    public init(hostname: String, username: String = "", modified: String = "", created: String = "") {
+        self.hostname = hostname; self.username = username; self.modified = modified; self.created = created
+    }
+
+    public static func parseJSON(_ json: String) throws -> [RegistryRecord] {
+        guard let rows = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else {
+            throw HarborError.message("Unrecognized registry list JSON.")
+        }
+        return rows.compactMap { row -> RegistryRecord? in
+            // Apple Container 1.7.1 prints `{"id", "name", "username", "creationDate", "modificationDate", "labels"}`.
+            guard let host = (row["name"] as? String) ?? (row["hostname"] as? String) ?? (row["server"] as? String)
+                ?? (row["host"] as? String) ?? (row["id"] as? String) else { return nil }
+            return RegistryRecord(
+                hostname: host,
+                username: row["username"] as? String ?? "",
+                modified: (row["modificationDate"] as? String) ?? (row["modified"] as? String) ?? "",
+                created: (row["creationDate"] as? String) ?? (row["created"] as? String) ?? ""
+            )
+        }
+    }
+
+    public static func parseTable(_ text: String) -> [RegistryRecord] {
+        guard let table = TextTable.parse(text) else { return [] }
+        let hostIdx = table.columns.firstIndex(where: { $0.contains("HOST") || $0.contains("SERVER") }) ?? 0
+        let userIdx = table.columns.firstIndex(where: { $0.contains("USER") })
+        return table.rows.compactMap { row -> RegistryRecord? in
+            guard row.indices.contains(hostIdx), !row[hostIdx].isEmpty else { return nil }
+            let user = userIdx.flatMap { row.indices.contains($0) ? row[$0] : nil } ?? ""
+            return RegistryRecord(hostname: row[hostIdx], username: user)
+        }
+    }
+}
+
+/// Per-node CPU and memory from `container cluster list --nodes`. The JSON form of `cluster list` carries no
+/// node resources, so the table is the only source; columns are found by header name, not position.
+public enum ClusterNodeSpecs {
+    /// `4 CPU · 4 GB` per node name; empty when the text is not the expected table.
+    public static func parse(_ text: String) -> [String: String] {
+        guard let table = TextTable.parse(text),
+              let nodeIdx = table.columns.firstIndex(of: "NODE") else { return [:] }
+        let cpuIdx = table.columns.firstIndex(of: "CPUS")
+        let memIdx = table.columns.firstIndex(of: "MEMORY")
+        var specs: [String: String] = [:]
+        for row in table.rows where row.indices.contains(nodeIdx) && !row[nodeIdx].isEmpty {
+            let rawCpus = cpuIdx.flatMap { row.indices.contains($0) ? row[$0] : nil } ?? ""
+            let rawMemory = memIdx.flatMap { row.indices.contains($0) ? row[$0] : nil } ?? ""
+            let cpus = (rawCpus == "-" || rawCpus == "—") ? "" : rawCpus
+            let memory = (rawMemory == "-" || rawMemory == "—") ? "" : rawMemory
+            let parts = [cpus.isEmpty ? "" : "\(cpus) CPU", memory].filter { !$0.isEmpty }
+            if !parts.isEmpty { specs[row[nodeIdx]] = parts.joined(separator: " · ") }
+        }
+        return specs
+    }
+}
+
+/// One configured local DNS domain from `container system dns list`.
+public struct DNSDomainRecord: Identifiable, Hashable, Sendable {
+    public var domain: String
+    public var id: String { domain }
+    public init(domain: String) { self.domain = domain }
+
+    public static func parseJSON(_ json: String) throws -> [DNSDomainRecord] {
+        let obj = try JSONSerialization.jsonObject(with: Data(json.utf8))
+        if let strings = obj as? [String] {
+            return strings.filter { !$0.isEmpty }.map(DNSDomainRecord.init)
+        }
+        if let dicts = obj as? [[String: Any]] {
+            return dicts.compactMap { ($0["domain"] as? String) ?? ($0["name"] as? String) }
+                .filter { !$0.isEmpty }
+                .map(DNSDomainRecord.init)
+        }
+        return []
+    }
+
+    public static func parseTable(_ text: String) -> [DNSDomainRecord] {
+        guard let table = TextTable.parse(text) else { return [] }
+        return table.rows.compactMap { $0.first }.filter { !$0.isEmpty }.map(DNSDomainRecord.init)
+    }
+}
+
+// MARK: - Switchboard Identity, Attachments, Tracing, and Faults
+
+/// Unified identity for every selectable, pinnable, and traceable resource in Harbor Switchboard.
+public enum SwitchboardResourceID: Hashable, Sendable, Identifiable {
+    case engine
+    case builder
+    case dns
+    case registry(String)
+    case network(String)
+    case container(String)
+    case cluster(String)
+    case clusterNode(cluster: String, node: String)
+    case machine(String)
+    case volume(String)
+    case image(String)
+    case unusedImages
+
+    public var id: String {
+        switch self {
+        case .engine: "eng:engine"
+        case .builder: "bld:buildkit"
+        case .dns: "dns:local"
+        case .registry(let h): "reg:\(h)"
+        case .network(let n): "net:\(n)"
+        case .container(let id): "ctr:\(id)"
+        case .cluster(let name): "clu:\(name)"
+        case .clusterNode(let c, let n): "node:\(c):\(n)"
+        case .machine(let name): "vm:\(name)"
+        case .volume(let name): "vol:\(name)"
+        case .image(let ref): "img:\(ImageReference.canonical(ref))"
+        case .unusedImages: "img:unused-group"
+        }
+    }
+
+    public var code: String {
+        switch self {
+        case .engine: "ENG"
+        case .builder: "BLD"
+        case .dns: "DNS"
+        case .registry: "REG"
+        case .network: "NET"
+        case .container: "CTR"
+        case .cluster: "CLU"
+        case .clusterNode: "NODE"
+        case .machine: "VM"
+        case .volume: "VOL"
+        case .image, .unusedImages: "IMG"
+        }
+    }
+
+    public var fallbackName: String {
+        switch self {
+        case .engine: return "engine"
+        case .builder: return "builder"
+        case .dns: return "dns"
+        case .registry(let h): return h.isEmpty ? "registries" : h
+        case .network(let n): return n
+        case .container(let id): return id
+        case .cluster(let n): return n
+        case .clusterNode(_, let n): return n
+        case .machine(let n): return n
+        case .volume(let n): return n
+        case .image(let ref):
+            let p = ImageReference.displayParts(ref, digest: "")
+            return p.badge.isEmpty ? p.name : (p.isDigestBadge ? p.name : "\(p.name):\(p.badge)")
+        case .unusedImages: return "unused images"
+        }
+    }
+
+    public var hasLiveLogs: Bool {
+        switch self {
+        case .container, .clusterNode, .machine, .engine, .builder, .cluster: true
+        case .dns, .registry, .network, .volume, .image, .unusedImages: false
+        }
+    }
+
+    /// Deck sub-tabs supported by this resource kind in Apple Container 1.7.1.
+    public var supportedDeckTabs: [SwitchboardDeckTab] {
+        switch self {
+        case .container:
+            return [.logsExec, .overview, .stats, .files, .inspect]
+        case .clusterNode:
+            // Apple Container 1.7.1 cluster nodes support logs, stats, inspect, and shell only (no files).
+            return [.logsExec, .overview, .stats, .inspect]
+        case .cluster, .machine, .engine, .builder:
+            return [.logsExec, .overview, .inspect]
+        case .volume, .image, .unusedImages, .network, .dns, .registry:
+            return [.overview, .inspect]
+        }
+    }
+}
+
+/// Sub-tabs inside Resource mode of the bottom Workbench Deck.
+public enum SwitchboardDeckTab: String, CaseIterable, Identifiable, Sendable {
+    case logsExec = "Logs + Exec"
+    case overview = "Overview"
+    case stats = "Stats"
+    case files = "Files"
+    case inspect = "Inspect"
+    public var id: String { rawValue }
+}
+
+/// Mount usage for a named volume, rendered in hover tooltips, selection, and Signal Trace (not as a second pill line).
+public struct SwitchboardVolumeSummary: Equatable, Sendable {
+    public struct MountRef: Equatable, Sendable {
+        public var containerID: String
+        public var containerName: String
+        public var readOnly: Bool
+        public var destination: String
+    }
+
+    public var volume: VolumeRecord
+    public var mounts: [MountRef]
+    public var isMounted: Bool { !mounts.isEmpty }
+
+    public var mountSummary: String {
+        if mounts.isEmpty { return "unused · reclaimable" }
+        let anyRW = mounts.contains { !$0.readOnly }
+        let mode = anyRW ? "rw" : "ro"
+        if mounts.count == 1 { return "\(mode) → \(mounts[0].containerName)" }
+        return "\(mode) → \(mounts.count) containers"
+    }
+
+    public static func build(volumes: [VolumeRecord], containers: [ContainerRow]) -> [SwitchboardVolumeSummary] {
+        var refsByVol: [String: [MountRef]] = [:]
+        var allNames = Set(volumes.map(\.name))
+        var recordByName = Dictionary(uniqueKeysWithValues: volumes.map { ($0.name, $0) })
+
+        for ctr in containers {
+            for mount in ctr.details?.mounts ?? [] where mount.kind == "volume" && !mount.source.isEmpty {
+                allNames.insert(mount.source)
+                if recordByName[mount.source] == nil {
+                    recordByName[mount.source] = VolumeRecord(name: mount.source, driver: "local")
+                }
+                refsByVol[mount.source, default: []].append(
+                    MountRef(containerID: ctr.id, containerName: ctr.name, readOnly: mount.readOnly, destination: mount.destination)
+                )
+            }
+        }
+
+        let ordered = allNames.compactMap { name -> SwitchboardVolumeSummary? in
+            guard let record = recordByName[name] else { return nil }
+            return SwitchboardVolumeSummary(volume: record, mounts: refsByVol[name] ?? [])
+        }
+        return ordered.sorted { lhs, rhs in
+            if lhs.isMounted != rhs.isMounted { return lhs.isMounted }
+            return lhs.volume.name.localizedStandardCompare(rhs.volume.name) == .orderedAscending
+        }
+    }
+}
+
+/// Partitions OCI images into active (referenced by a container, builder, or cluster) and unused (grouped behind one row).
+public struct SwitchboardImageCatalog: Equatable, Sendable {
+    public struct ActiveEntry: Identifiable, Equatable, Sendable {
+        public var image: ImageRow
+        public var containerUsers: [String]
+        public var usedByCluster: Bool
+        public var usedByBuilder: Bool
+        public var id: String { image.id }
+
+        public var usageLabel: String {
+            if usedByCluster { return "k8s" }
+            if !containerUsers.isEmpty {
+                return containerUsers.count == 1 ? "×1" : "×\(containerUsers.count)"
+            }
+            if usedByBuilder { return "builder" }
+            return "in use"
+        }
+
+        public var usageDetail: String {
+            var parts: [String] = []
+            if !containerUsers.isEmpty {
+                parts.append(containerUsers.count == 1 ? "1 container (\(containerUsers[0]))" : "\(containerUsers.count) containers")
+            }
+            if usedByCluster { parts.append("Kubernetes cluster") }
+            if usedByBuilder { parts.append("BuildKit builder") }
+            return parts.isEmpty ? "in use" : parts.joined(separator: " · ")
+        }
+    }
+
+    public var active: [ActiveEntry]
+    public var unused: [ImageRow]
+
+    public static func build(images: [ImageRow], containers: [ContainerRow], clusters: [ClusterRecord], builder: BuilderStatus?) -> SwitchboardImageCatalog {
+        var active: [ActiveEntry] = []
+        var unused: [ImageRow] = []
+
+        for img in images {
+            let users = containers.filter { ImageReference.sameImage($0.image, img.reference) }.map(\.name)
+            let isBuilderImg = builder.map { !$0.image.isEmpty && ImageReference.sameImage($0.image, img.reference) } ?? false
+            let isClusterImg = !clusters.isEmpty && img.repository.lowercased().contains("kindest/node")
+            if !users.isEmpty || isBuilderImg || isClusterImg {
+                active.append(ActiveEntry(image: img, containerUsers: users, usedByCluster: isClusterImg, usedByBuilder: isBuilderImg))
+            } else {
+                unused.append(img)
+            }
+        }
+        return SwitchboardImageCatalog(active: active, unused: unused)
+    }
+}
+
+/// Cross-column Signal Trace computed directly from real runtime relationships (zero fake wires).
+public enum SwitchboardTrace {
+    public struct Link: Identifiable, Hashable, Sendable {
+        public var id: SwitchboardResourceID
+        public var name: String
+        public var relation: String
+        public init(id: SwitchboardResourceID, name: String, relation: String) {
+            self.id = id; self.name = name; self.relation = relation
+        }
+
+        /// Relation-first readable segments so Overview and Trace chips never read backwards or double resource names.
+        public var readableParts: (prefix: String, target: String, suffix: String) {
+            let rel = relation.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rel.isEmpty else { return ("", name, "") }
+
+            if rel.caseInsensitiveCompare("on \(name)") == .orderedSame {
+                return ("network", name, "")
+            }
+            if rel.caseInsensitiveCompare("from image") == .orderedSame {
+                return ("image", name, "")
+            }
+            if case .dns = id,
+               rel.caseInsensitiveCompare("serves DNS") != .orderedSame,
+               rel.caseInsensitiveCompare("engine") != .orderedSame,
+               !rel.lowercased().hasPrefix("resolves ") {
+                return ("alias", rel, "")
+            }
+            if rel.lowercased().hasPrefix("shares ") {
+                return ("\(rel) with", name, "")
+            }
+            if rel.lowercased().hasPrefix("net ") {
+                let netName = String(rel.dropFirst(4))
+                return ("on \(netName) ·", name, "")
+            }
+            for verb in ["uses", "needs"] {
+                let lead = "\(verb) \(name) ("
+                if rel.lowercased().hasPrefix(lead.lowercased()) {
+                    let tail = String(rel.dropFirst(lead.count - 1))
+                    return (verb, name, tail)
+                }
+            }
+            let suffix = " " + name
+            if rel.lowercased().hasSuffix(suffix.lowercased()) {
+                let prefix = String(rel.dropLast(suffix.count))
+                return (prefix, name, "")
+            }
+            if rel.caseInsensitiveCompare(name) == .orderedSame {
+                return ("", name, "")
+            }
+            return (rel, name, "")
+        }
+
+        public var readableLabel: String {
+            let parts = readableParts
+            return [parts.prefix, parts.target, parts.suffix].filter { !$0.isEmpty }.joined(separator: " ")
+        }
+    }
+
+    public struct Result: Equatable, Sendable {
+        public var origin: SwitchboardResourceID
+        public var originName: String
+        /// Related resource IDs mapped to their non-overlapping `↳ <relation>` badge text.
+        public var relations: [SwitchboardResourceID: String]
+        /// Ordered clickable trace links for the 29 pt Trace bar.
+        public var links: [Link]
+    }
+
+    private struct Edge {
+        let from: SwitchboardResourceID
+        let to: SwitchboardResourceID
+        let forward: String
+        let reverse: String
+    }
+
+    public static func compute(
+        origin: SwitchboardResourceID,
+        containers: [ContainerRow],
+        networks: [NetworkRecord],
+        volumes: [VolumeRecord],
+        images: [ImageRow],
+        clusters: [ClusterRecord],
+        machines: [MachineRecord],
+        builder: BuilderStatus?,
+        dnsDomains: [DNSDomainRecord],
+        registries: [RegistryRecord]
+    ) -> Result {
+        var edges: [Edge] = []
+        var names: [SwitchboardResourceID: String] = [
+            .engine: "engine",
+            .builder: "builder",
+            .dns: dnsDomains.first?.domain ?? "container.dns"
+        ]
+        if let firstReg = registries.first {
+            names[.registry(firstReg.hostname)] = firstReg.hostname
+        } else {
+            names[.registry("")] = "registries"
+        }
+
+        for net in networks { names[.network(net.name)] = net.name }
+        for vol in volumes { names[.volume(vol.name)] = vol.name }
+        for img in images {
+            let parts = ImageReference.displayParts(img.reference, digest: img.digest)
+            let label = parts.isDigestBadge ? parts.name : "\(parts.name):\(parts.badge)"
+            names[.image(img.reference)] = label
+        }
+        for ctr in containers { names[.container(ctr.id)] = ctr.name }
+        for clu in clusters {
+            names[.cluster(clu.name)] = clu.name
+            for node in clu.nodes { names[.clusterNode(cluster: clu.name, node: node.name)] = node.name }
+        }
+        for vm in machines { names[.machine(vm.name)] = vm.name }
+
+        // Host relationships
+        if builder != nil { edges.append(Edge(from: .engine, to: .builder, forward: "manages", reverse: "engine")) }
+        edges.append(Edge(from: .engine, to: .dns, forward: "serves DNS", reverse: "engine"))
+        for clu in clusters { edges.append(Edge(from: .engine, to: .cluster(clu.name), forward: "hosts k8s", reverse: "engine")) }
+        for vm in machines { edges.append(Edge(from: .engine, to: .machine(vm.name), forward: "hosts VM", reverse: "engine")) }
+
+        // Container relationships: network, volumes, images, DNS aliases, shared non-default network peers
+        var containersByNonDefaultNet: [String: [ContainerRow]] = [:]
+        var containersByVol: [String: [ContainerRow]] = [:]
+
+        for ctr in containers {
+            let cid = SwitchboardResourceID.container(ctr.id)
+            let netNames = ctr.details?.networks.map(\.name) ?? []
+            let attachedNets = netNames.isEmpty ? ["default"] : netNames
+            for netName in attachedNets {
+                let nid = SwitchboardResourceID.network(netName)
+                if names[nid] == nil { names[nid] = netName }
+                edges.append(Edge(from: cid, to: nid, forward: "on \(netName)", reverse: "member"))
+                if netName != "default" { containersByNonDefaultNet[netName, default: []].append(ctr) }
+            }
+            for net in ctr.details?.networks ?? [] {
+                if let alias = net.aliases.first, !alias.isEmpty {
+                    edges.append(Edge(from: cid, to: .dns, forward: alias, reverse: "resolves \(ctr.name)"))
+                }
+            }
+            for mount in ctr.details?.mounts ?? [] where mount.kind == "volume" && !mount.source.isEmpty {
+                let vid = SwitchboardResourceID.volume(mount.source)
+                if names[vid] == nil { names[vid] = mount.source }
+                edges.append(Edge(from: cid, to: vid, forward: mount.readOnly ? "mounts ro" : "mounts rw", reverse: "mounted by"))
+                containersByVol[mount.source, default: []].append(ctr)
+            }
+            if let matchingImage = images.first(where: { ImageReference.sameImage($0.reference, ctr.image) }) {
+                edges.append(Edge(from: cid, to: .image(matchingImage.reference), forward: "from image", reverse: "used by"))
+            }
+            // Dependency hint: environment variable referencing another container's name/IP
+            let envEntries = ctr.details?.environment ?? []
+            if !envEntries.isEmpty {
+                for other in containers where other.id != ctr.id {
+                    let otherName = other.name.lowercased()
+                    guard otherName.count >= 3 else { continue }
+                    if let matched = envEntries.first(where: {
+                        let low = $0.lowercased()
+                        return low.contains("://\(otherName)") || low.contains("=\(otherName):")
+                    }) {
+                        let key = matched.split(separator: "=", maxSplits: 1).first.map(String.init) ?? ""
+                        let verb = other.running ? "uses" : "needs"
+                        let fwd = key.isEmpty ? "\(verb) \(other.name)" : "\(verb) \(other.name) (\(key))"
+                        edges.append(Edge(from: cid, to: .container(other.id), forward: fwd, reverse: "used by \(ctr.name)"))
+                    }
+                }
+            }
+        }
+
+        // Shared volume peer links
+        for (volName, group) in containersByVol where group.count > 1 {
+            for i in 0..<group.count {
+                for j in (i + 1)..<group.count {
+                    edges.append(Edge(from: .container(group[i].id), to: .container(group[j].id), forward: "shares \(volName)", reverse: "shares \(volName)"))
+                }
+            }
+        }
+        // Shared custom network peer links
+        for (netName, group) in containersByNonDefaultNet where group.count > 1 {
+            for i in 0..<group.count {
+                for j in (i + 1)..<group.count {
+                    edges.append(Edge(from: .container(group[i].id), to: .container(group[j].id), forward: "net \(netName)", reverse: "net \(netName)"))
+                }
+            }
+        }
+
+        // Cluster & node links
+        let kindestImg = images.first { $0.repository.lowercased().contains("kindest/node") }
+        for clu in clusters {
+            let cluID = SwitchboardResourceID.cluster(clu.name)
+            for node in clu.nodes {
+                let nid = SwitchboardResourceID.clusterNode(cluster: clu.name, node: node.name)
+                edges.append(Edge(from: cluID, to: nid, forward: node.isControlPlane ? "control plane" : "worker node", reverse: "cluster"))
+                if let kindestImg {
+                    edges.append(Edge(from: nid, to: .image(kindestImg.reference), forward: "node image", reverse: "runs on"))
+                }
+            }
+            if let kindestImg {
+                edges.append(Edge(from: cluID, to: .image(kindestImg.reference), forward: "node image", reverse: clu.sharedImageStore ? "shared store" : "cluster"))
+            }
+        }
+
+        // Builder & image links
+        if let builder, !builder.image.isEmpty, let match = images.first(where: { ImageReference.sameImage($0.reference, builder.image) }) {
+            edges.append(Edge(from: .builder, to: .image(match.reference), forward: "builder image", reverse: "used by builder"))
+        }
+
+        // Registry & image links
+        for reg in registries {
+            let rid = SwitchboardResourceID.registry(reg.hostname)
+            for img in images where img.reference.lowercased().hasPrefix(reg.hostname.lowercased() + "/") {
+                edges.append(Edge(from: .image(img.reference), to: rid, forward: "registry", reverse: "hosts image"))
+            }
+        }
+
+        var relations: [SwitchboardResourceID: String] = [:]
+        var links: [Link] = []
+        var seenLinks = Set<SwitchboardResourceID>()
+
+        for edge in edges {
+            if edge.from == origin && edge.to != origin {
+                if relations[edge.to] == nil { relations[edge.to] = edge.forward }
+                if seenLinks.insert(edge.to).inserted {
+                    links.append(Link(id: edge.to, name: names[edge.to] ?? edge.to.fallbackName, relation: edge.forward))
+                }
+            } else if edge.to == origin && edge.from != origin {
+                if relations[edge.from] == nil { relations[edge.from] = edge.reverse }
+                if seenLinks.insert(edge.from).inserted {
+                    links.append(Link(id: edge.from, name: names[edge.from] ?? edge.from.fallbackName, relation: edge.reverse))
+                }
+            }
+        }
+
+        return Result(
+            origin: origin,
+            originName: names[origin] ?? origin.fallbackName,
+            relations: relations,
+            links: links
+        )
+    }
+}
+
+/// Real active runtime faults surfaced in the header badge and conditional Fault Strip.
+public struct SwitchboardFault: Identifiable, Equatable, Sendable {
+    public enum FixAction: Equatable, Sendable {
+        case startEngine
+        case openEngineModal
+        case focusLogs(SwitchboardResourceID)
+        case focusInspect(SwitchboardResourceID)
+        case writeKubeconfig(cluster: String)
+        case restartContainer(id: String)
+        case refresh
+    }
+
+    public var id: String
+    public var target: SwitchboardResourceID
+    public var code: String
+    public var name: String
+    public var reason: String
+    public var primaryLabel: String
+    public var primaryAction: FixAction
+    public var secondaryLabel: String?
+    public var secondaryAction: FixAction?
+
+    public init(id: String, target: SwitchboardResourceID, code: String, name: String, reason: String,
+                primaryLabel: String, primaryAction: FixAction,
+                secondaryLabel: String? = nil, secondaryAction: FixAction? = nil) {
+        self.id = id; self.target = target; self.code = code; self.name = name; self.reason = reason
+        self.primaryLabel = primaryLabel; self.primaryAction = primaryAction
+        self.secondaryLabel = secondaryLabel; self.secondaryAction = secondaryAction
+    }
+
+    /// Apple Container 1.7.1 reports `RuntimeStatus` as `unknown`, `stopped`, `running`, or `stopping` (with no exit code).
+    /// Only `unknown` represents a container runtime fault.
+    public static func isFaultedState(_ state: String) -> Bool {
+        state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "unknown"
+    }
+
+    public static func detect(
+        engineRunning: Bool,
+        engineInstalled: Bool,
+        engineStopReason: String?,
+        unsupportedVersion: String?,
+        containers: [ContainerRow],
+        clusters: [ClusterRecord],
+        containerError: String?,
+        imageError: String?
+    ) -> [SwitchboardFault] {
+        var faults: [SwitchboardFault] = []
+
+        if !engineInstalled {
+            faults.append(SwitchboardFault(
+                id: "engine-missing",
+                target: .engine,
+                code: "ENG",
+                name: "Apple Container",
+                reason: "CLI not installed",
+                primaryLabel: "Set up",
+                primaryAction: .openEngineModal
+            ))
+            return faults
+        }
+
+        if let old = unsupportedVersion {
+            faults.append(SwitchboardFault(
+                id: "engine-version",
+                target: .engine,
+                code: "ENG",
+                name: "CLI \(old)",
+                reason: "requires \(ReleaseVersion.minimumSupported)+",
+                primaryLabel: "Update",
+                primaryAction: .openEngineModal
+            ))
+        }
+
+        if !engineRunning {
+            faults.append(SwitchboardFault(
+                id: "engine-stopped",
+                target: .engine,
+                code: "ENG",
+                name: "engine",
+                reason: engineStopReason?.isEmpty == false ? "stopped" : "engine stopped",
+                primaryLabel: "Details",
+                primaryAction: .openEngineModal
+            ))
+            return faults
+        }
+
+        for ctr in containers where isFaultedState(ctr.state) {
+            let target = SwitchboardResourceID.container(ctr.id)
+            faults.append(SwitchboardFault(
+                id: "ctr-\(ctr.id)",
+                target: target,
+                code: "CTR",
+                name: ctr.name,
+                reason: "state unknown",
+                primaryLabel: "Logs",
+                primaryAction: .focusLogs(target),
+                secondaryLabel: "Inspect",
+                secondaryAction: .focusInspect(target)
+            ))
+        }
+
+        for cluster in clusters where cluster.state == .degraded {
+            let badNodes = cluster.nodes.filter { !$0.running }
+            if let firstBad = badNodes.first {
+                let target = SwitchboardResourceID.clusterNode(cluster: cluster.name, node: firstBad.name)
+                faults.append(SwitchboardFault(
+                    id: "clu-\(cluster.name)-\(firstBad.name)",
+                    target: target,
+                    code: "NODE",
+                    name: firstBad.name,
+                    reason: "\(cluster.name) · \(cluster.runningNodes)/\(cluster.nodes.count) ready (\(firstBad.state))",
+                    primaryLabel: "See why",
+                    primaryAction: .focusLogs(target),
+                    secondaryLabel: "Write kubeconfig",
+                    secondaryAction: .writeKubeconfig(cluster: cluster.name)
+                ))
+            }
+        }
+
+        if let containerError, !containerError.isEmpty {
+            faults.append(SwitchboardFault(
+                id: "read-containers",
+                target: .engine,
+                code: "ENG",
+                name: "container list",
+                reason: "read error",
+                primaryLabel: "Retry",
+                primaryAction: .refresh
+            ))
+        }
+
+        if let imageError, !imageError.isEmpty {
+            faults.append(SwitchboardFault(
+                id: "read-images",
+                target: .engine,
+                code: "IMG",
+                name: "image list",
+                reason: "read error",
+                primaryLabel: "Retry",
+                primaryAction: .refresh
+            ))
+        }
+
+        return faults
+    }
+}
+
+// MARK: - ⌘K Switchboard Command Parser (Zero Shell Evaluation)
+
+/// Parses Switchboard ⌘K phrases (`run`, `logs`, `shell`, `pull`, `build`, `start`, `stop`, `restart`, `df`,
+/// `kubeconfig`, or raw `container …`) into safe argv-based actions with exact CLI previews and 1.7.1 cluster-node guards.
+public enum SwitchboardCommandParser {
+    public enum Action: Equatable, Sendable {
+        case runContainer(arguments: [String], image: String, name: String?)
+        case openRunForm(image: String, name: String?, hostPort: String)
+        case openLogs(SwitchboardResourceID)
+        case openShell(SwitchboardResourceID)
+        case pullImage(reference: String)
+        case buildImage(tag: String, context: String)
+        case startContainer(id: String)
+        case stopContainer(id: String)
+        case restartContainer(id: String)
+        case startBuilder
+        case stopBuilder
+        case startMachine(name: String)
+        case stopMachine(name: String)
+        case startEngine
+        case stopEngine
+        case openDisk
+        case writeKubeconfig(cluster: String)
+        case noClusters
+        case rawCLI(arguments: [String])
+        case blockedClusterNodeLifecycle(cluster: String, node: String, verb: String)
+    }
+
+    public enum RunPortSpec: Equatable, Sendable {
+        case hostOnly(host: String)
+        case mapping(host: String, container: String)
+
+        public var hostPort: String {
+            switch self {
+            case .hostOnly(let host), .mapping(let host, _): return host
+            }
+        }
+    }
+
+    public struct Parsed: Equatable, Sendable {
+        public var title: String
+        public var cliPreview: String
+        public var buttonLabel: String
+        public var isWarning: Bool
+        public var requiresConfirmation: Bool
+        public var runsInTerminal: Bool
+        public var action: Action
+
+        public init(
+            title: String,
+            cliPreview: String,
+            buttonLabel: String,
+            isWarning: Bool = false,
+            requiresConfirmation: Bool = false,
+            runsInTerminal: Bool = false,
+            action: Action
+        ) {
+            self.title = title; self.cliPreview = cliPreview; self.buttonLabel = buttonLabel
+            self.isWarning = isWarning; self.requiresConfirmation = requiresConfirmation
+            self.runsInTerminal = runsInTerminal; self.action = action
+        }
+    }
+
+    public struct Context: Sendable {
+        public var containers: [ContainerRow]
+        public var clusters: [ClusterRecord]
+        public var machines: [MachineRecord]
+        public init(containers: [ContainerRow] = [], clusters: [ClusterRecord] = [], machines: [MachineRecord] = []) {
+            self.containers = containers; self.clusters = clusters; self.machines = machines
+        }
+    }
+
+    /// Parses the port token after `on` in `run <image> on <port>` (`8080` or `8080:80`).
+    public static func parseRunPort(_ token: String) -> RunPortSpec? {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let cleaned = trimmed.hasPrefix(":") ? String(trimmed.dropFirst()) : trimmed
+        func validPort(_ part: Substring) -> String? {
+            guard !part.isEmpty, part.allSatisfy(\.isNumber), let n = Int(part), (1...65535).contains(n) else { return nil }
+            return String(part)
+        }
+        let parts = cleaned.split(separator: ":", omittingEmptySubsequences: false)
+        if parts.count == 1, let h = validPort(parts[0]) {
+            return .hostOnly(host: h)
+        }
+        if parts.count == 2, let h = validPort(parts[0]), let c = validPort(parts[1]) {
+            return .mapping(host: h, container: c)
+        }
+        return nil
+    }
+
+    /// True if option tokens include `--all` or `-a` (standalone or in a short-flag bundle before `--`).
+    private static func hasAllFlag(_ tokens: [String]) -> Bool {
+        for tok in tokens {
+            if tok == "--" { break }
+            if tok == "--all" || tok == "-a" { return true }
+            if tok.hasPrefix("-"), !tok.hasPrefix("--"), tok.count > 2,
+               tok.dropFirst().allSatisfy(\.isLetter), tok.dropFirst().contains("a") {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// True when a `container <args...>` invocation is destructive and must ask for confirmation first.
+    public static func isDestructiveCLI(_ args: [String]) -> Bool {
+        let beforeEnd = Array(args.prefix { $0 != "--" })
+        guard let first = beforeEnd.first?.lowercased() else { return false }
+        let rest = Array(beforeEnd.dropFirst())
+        let positionals = rest.filter { !$0.hasPrefix("-") }.map { $0.lowercased() }
+        let second = positionals.first
+        let third = positionals.dropFirst().first
+
+        if ["delete", "rm", "prune", "kill"].contains(first) { return true }
+        if first == "stop", hasAllFlag(rest) { return true }
+        if first == "system" {
+            if second == "stop" { return true }
+            if second == "dns", let third, ["delete", "rm"].contains(third) { return true }
+        }
+        if first == "registry", second == "logout" { return true }
+        if ["volume", "network", "image", "cluster", "machine", "builder"].contains(first),
+           let second, ["delete", "rm", "prune"].contains(second) {
+            return true
+        }
+        if first == "builder", second == "stop" { return true }
+        if hasAllFlag(rest), beforeEnd.contains(where: { ["delete", "rm", "prune"].contains($0.lowercased()) }) {
+            return true
+        }
+        return false
+    }
+
+    /// True when a `container <args...>` invocation requires an interactive Terminal (`-i`, `-t`, `-it`,
+    /// `--interactive`, `--tty`, interactive `exec`, or inherently interactive subcommands).
+    public static func requiresTerminalCLI(_ args: [String]) -> Bool {
+        let beforeEnd = Array(args.prefix { $0 != "--" })
+        guard let first = beforeEnd.first?.lowercased() else { return false }
+        let rest = Array(beforeEnd.dropFirst())
+        let second = rest.first(where: { !$0.hasPrefix("-") })?.lowercased()
+
+        // Inherently interactive or admin-Terminal Apple Container commands.
+        if first == "registry" && second == "login" { return true }
+        if first == "machine" && second == "run" { return true }
+        if first == "system", second == "dns",
+           let third = rest.filter({ !$0.hasPrefix("-") }).dropFirst().first?.lowercased(),
+           ["create", "delete", "rm"].contains(third) {
+            return true
+        }
+
+        if first == "exec" || first == "run" {
+            // Options taking a separate value argument on `container run` / `container exec` (1.7.1 `--help`).
+            // Note: `--ssh` and `--virtualization` are boolean flags on `container run` and take no value.
+            let valueOptions: Set<String> = [
+                "-e", "--env", "--env-file", "--gid", "-u", "--user", "--uid", "-w", "--workdir", "--cwd", "--ulimit",
+                "-c", "--cpus", "-m", "--memory", "-a", "--arch", "--cap-add", "--cap-drop", "--cidfile",
+                "--dns", "--dns-domain", "--dns-option", "--dns-search", "--entrypoint", "--init-image",
+                "-k", "--kernel", "--kernel-arg", "-l", "--label", "--masked-path", "--max-concurrent-downloads",
+                "--mount", "--name", "--network", "--os", "--platform", "-p", "--publish", "--publish-socket",
+                "--read-only-path", "--runtime", "--scheme", "--shm-size", "--tmpfs", "-v", "--volume"
+            ]
+            // Walk the full post-verb arguments so `--` terminates flag scanning without hiding `exec` positionals.
+            let allRest = Array(args.dropFirst())
+            var i = 0
+            var positionalStart: Int?
+            while i < allRest.count {
+                let tok = allRest[i]
+                if tok == "--" { positionalStart = i + 1; break }
+                if tok == "--interactive" || tok == "--tty" { return true }
+                if tok.hasPrefix("-"), !tok.hasPrefix("--"), tok.count >= 2 {
+                    let flags = tok.dropFirst()
+                    if flags.allSatisfy(\.isLetter) && (flags.contains("i") || flags.contains("t")) {
+                        return true
+                    }
+                }
+                if tok.hasPrefix("-") {
+                    if !tok.contains("="), valueOptions.contains(tok) { i += 2 } else { i += 1 }
+                    continue
+                }
+                positionalStart = i
+                break
+            }
+            if first == "exec", let start = positionalStart, start < allRest.count {
+                // `container exec <id>` with no process args or an interactive shell goes to Terminal.
+                var processArgs = Array(allRest.dropFirst(start + 1))
+                if processArgs.first == "--" { processArgs.removeFirst() }
+                if processArgs.isEmpty { return true }
+                let exe = URL(fileURLWithPath: processArgs[0]).lastPathComponent.lowercased()
+                let shells: Set<String> = ["sh", "bash", "zsh", "ash", "dash", "fish", "ksh"]
+                if shells.contains(exe) && processArgs.count == 1 { return true }
+                if exe == "env", processArgs.count == 2, shells.contains(processArgs[1].lowercased()) { return true }
+            }
+            return false
+        }
+
+        // Other subcommands: avoid false positives where `-i` is `--input` (`image load`) or `-t` is `--tag`/`--time`.
+        let shortIisInput = (first == "image" && second == "load")
+        let shortTisNotTTY = (first == "build" || first == "stop" || first == "image")
+        for tok in rest {
+            if tok == "--interactive" || tok == "--tty" { return true }
+            if tok.hasPrefix("-"), !tok.hasPrefix("--"), tok.count >= 2 {
+                let flags = tok.dropFirst()
+                guard flags.allSatisfy(\.isLetter) else { continue }
+                if !shortIisInput && flags.contains("i") { return true }
+                if !shortTisNotTTY && flags.contains("t") { return true }
+            }
+        }
+        return false
+    }
+
+    public static func parse(_ raw: String, context: Context) -> Parsed? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var tokens = try? ArgumentTokenizer.split(trimmed), !tokens.isEmpty else { return nil }
+
+        let startsWithContainer = tokens[0].lowercased() == "container"
+        if startsWithContainer { tokens.removeFirst() }
+        guard let first = tokens.first else { return nil }
+        let verb = first.lowercased()
+        let rest = Array(tokens.dropFirst())
+        let quotedPreview = "container " + tokens.map(Command.quote).joined(separator: " ")
+
+        func findClusterNode(_ token: String, allowPartial: Bool = true) -> (cluster: String, node: String)? {
+            let low = token.lowercased()
+            for clu in context.clusters {
+                if let exact = clu.nodes.first(where: { $0.name.lowercased() == low }) {
+                    return (clu.name, exact.name)
+                }
+            }
+            guard allowPartial else { return nil }
+            for clu in context.clusters {
+                if let partial = clu.nodes.first(where: { $0.name.lowercased().contains(low) }) {
+                    return (clu.name, partial.name)
+                }
+            }
+            return nil
+        }
+
+        func findContainer(_ token: String) -> ContainerRow? {
+            let low = token.lowercased()
+            return context.containers.first { $0.name.lowercased() == low || $0.id.lowercased() == low }
+                ?? context.containers.first { $0.name.lowercased().contains(low) }
+        }
+
+        func findMachine(_ token: String) -> MachineRecord? {
+            let low = token.lowercased()
+            return context.machines.first { $0.name.lowercased() == low }
+                ?? context.machines.first { $0.name.lowercased().contains(low) }
+        }
+
+        // Guard lifecycle commands on cluster nodes first (exact node names for raw/destructive CLI commands).
+        if ["start", "stop", "kill", "delete", "rm"].contains(verb),
+           startsWithContainer || ["kill", "delete", "rm"].contains(verb),
+           let nodeHit = rest.filter({ !$0.hasPrefix("-") }).lazy.compactMap({ findClusterNode($0, allowPartial: false) }).first {
+            return Parsed(
+                title: "Cluster nodes cannot \(verb) in 1.7.1 — inspect logs instead",
+                cliPreview: "container logs -f \(Command.quote(nodeHit.node))",
+                buttonLabel: "Logs ↵",
+                isWarning: true,
+                action: .blockedClusterNodeLifecycle(cluster: nodeHit.cluster, node: nodeHit.node, verb: verb)
+            )
+        }
+
+        // Destructive & interactive CLI routing for raw `container …` commands (and explicit destructive/interactive flags).
+        let isDestructive = isDestructiveCLI(tokens)
+        let isTerminal = requiresTerminalCLI(tokens)
+        let isBarePruneUtility = !startsWithContainer && verb == "prune" && rest.isEmpty
+
+        if startsWithContainer && isDestructive {
+            return Parsed(
+                title: "Confirm destructive CLI command",
+                cliPreview: quotedPreview,
+                buttonLabel: isTerminal ? "Confirm & Terminal ↗" : "Confirm ↵",
+                isWarning: true,
+                requiresConfirmation: true,
+                runsInTerminal: isTerminal,
+                action: .rawCLI(arguments: tokens)
+            )
+        }
+
+        if startsWithContainer && isTerminal {
+            return Parsed(
+                title: "Run interactive command in Terminal",
+                cliPreview: quotedPreview,
+                buttonLabel: "Terminal ↗",
+                isWarning: false,
+                requiresConfirmation: false,
+                runsInTerminal: true,
+                action: .rawCLI(arguments: tokens)
+            )
+        }
+
+        if startsWithContainer && verb == "exec" {
+            return Parsed(
+                title: "Run command in container",
+                cliPreview: quotedPreview,
+                buttonLabel: "Run ↵",
+                action: .rawCLI(arguments: tokens)
+            )
+        }
+
+        if !startsWithContainer && isDestructive && !isBarePruneUtility {
+            return Parsed(
+                title: "Confirm destructive CLI command",
+                cliPreview: quotedPreview,
+                buttonLabel: isTerminal ? "Confirm & Terminal ↗" : "Confirm ↵",
+                isWarning: true,
+                requiresConfirmation: true,
+                runsInTerminal: isTerminal,
+                action: .rawCLI(arguments: tokens)
+            )
+        }
+
+        if !startsWithContainer && isTerminal && (verb == "run" || verb == "exec") {
+            return Parsed(
+                title: "Run interactive command in Terminal",
+                cliPreview: quotedPreview,
+                buttonLabel: "Terminal ↗",
+                runsInTerminal: true,
+                action: .rawCLI(arguments: tokens)
+            )
+        }
+
+        // `run nginx on 8080:80 [as name]`, `run nginx on 8080 [as name]`, OR `run <flags...> <image>`
+        if verb == "run", !rest.isEmpty {
+            if !rest[0].hasPrefix("-") && ImageReference.isValid(rest[0]) {
+                let rawImg = rest[0]
+                // An untagged reference stays untagged: the CLI resolves it to `latest`, as `container run` would.
+                let img = rawImg
+                var portSpec: RunPortSpec?
+                var explicitName: String?
+                var i = 1
+                var simpleNatural = true
+                while i < rest.count {
+                    let tok = rest[i].lowercased()
+                    if tok == "on", i + 1 < rest.count, let parsedPort = parseRunPort(rest[i + 1]) {
+                        portSpec = parsedPort; i += 2; continue
+                    }
+                    if tok == "as", i + 1 < rest.count {
+                        explicitName = rest[i + 1]; i += 2; continue
+                    }
+                    simpleNatural = false
+                    break
+                }
+                if simpleNatural {
+                    let repo = ImageReference.split(rawImg).repository
+                    let base = repo.split(separator: "/").last.map(String.init) ?? "app"
+                    let cleanBase = base.filter { $0.isLetter || $0.isNumber || $0 == "-" }
+                    let safeBase = cleanBase.isEmpty ? "app" : cleanBase
+                    let name = explicitName ?? (portSpec.map { "\(safeBase)-\($0.hostPort)" } ?? "\(safeBase)-1")
+
+                    // Single host port (`run nginx on 8080`): open the Run form prefilled so the user picks the container port.
+                    if case .hostOnly(let host)? = portSpec {
+                        let previewArgs = ["run", "--detach", "--name", name, "--network", "default", "--publish", "\(host):<container-port>", img]
+                        return Parsed(
+                            title: "Open Run form for \(img) on host :\(host) (pick container port)",
+                            cliPreview: "container " + previewArgs.map(Command.quote).joined(separator: " "),
+                            buttonLabel: "Configure ↵",
+                            action: .openRunForm(image: img, name: name, hostPort: host)
+                        )
+                    }
+
+                    var args = ["run", "--detach", "--name", name, "--network", "default"]
+                    var titleSuffix = ""
+                    if case .mapping(let host, let container)? = portSpec {
+                        args += ["--publish", "\(host):\(container)"]
+                        titleSuffix = " on \(host):\(container)"
+                    }
+                    args.append(img)
+                    return Parsed(
+                        title: "Run container \(name)\(titleSuffix)",
+                        cliPreview: "container " + args.map(Command.quote).joined(separator: " "),
+                        buttonLabel: "Run ↵",
+                        action: .runContainer(arguments: args, image: img, name: name)
+                    )
+                }
+            }
+            var args = ["run"]
+            if !rest.contains("-d") && !rest.contains("--detach") { args.append("--detach") }
+            args += rest
+            let img = rest.last(where: { !$0.hasPrefix("-") }) ?? rest.last ?? ""
+            return Parsed(
+                title: "Run container from \(img)",
+                cliPreview: "container " + args.map(Command.quote).joined(separator: " "),
+                buttonLabel: "Run ↵",
+                action: .runContainer(arguments: args, image: img, name: nil)
+            )
+        }
+
+        // `logs [-f] <target>`
+        if (verb == "logs" || verb == "log"), let targetTok = rest.last(where: { !$0.hasPrefix("-") }) {
+            let low = targetTok.lowercased()
+            if low == "engine" || low == "system" {
+                return Parsed(title: "Open engine service logs", cliPreview: "container system logs --last 5m",
+                              buttonLabel: "Open ↵", action: .openLogs(.engine))
+            }
+            if low == "builder" || low == "buildkit" {
+                return Parsed(title: "Open BuildKit builder logs", cliPreview: "container logs -f buildkit",
+                              buttonLabel: "Open ↵", action: .openLogs(.builder))
+            }
+            if let c = findContainer(targetTok) {
+                return Parsed(title: "Open live logs for \(c.name)", cliPreview: "container logs -f \(Command.quote(c.id))",
+                              buttonLabel: "Open ↵", action: .openLogs(.container(c.id)))
+            }
+            if let node = findClusterNode(targetTok) {
+                return Parsed(title: "Open node logs for \(node.node)", cliPreview: "container logs -f \(Command.quote(node.node))",
+                              buttonLabel: "Open ↵", action: .openLogs(.clusterNode(cluster: node.cluster, node: node.node)))
+            }
+            if let vm = findMachine(targetTok) {
+                return Parsed(title: "Open Linux machine logs for \(vm.name)", cliPreview: "container machine logs \(Command.quote(vm.name))",
+                              buttonLabel: "Open ↵", action: .openLogs(.machine(vm.name)))
+            }
+        }
+
+        // `shell <target>` / `exec <target>` (interactive shell shortcut)
+        if (verb == "shell" || verb == "exec"), let targetTok = rest.first(where: { !$0.hasPrefix("-") }) {
+            if let c = findContainer(targetTok) {
+                return Parsed(title: "Open shell in \(c.name)", cliPreview: "container exec -it \(Command.quote(c.id)) /bin/sh",
+                              buttonLabel: "Shell ↵", runsInTerminal: true, action: .openShell(.container(c.id)))
+            }
+            if let node = findClusterNode(targetTok) {
+                return Parsed(title: "Open shell in node \(node.node)", cliPreview: "container exec -it \(Command.quote(node.node)) /bin/bash",
+                              buttonLabel: "Shell ↵", runsInTerminal: true, action: .openShell(.clusterNode(cluster: node.cluster, node: node.node)))
+            }
+            if let vm = findMachine(targetTok) {
+                return Parsed(title: "Open shell in Linux machine \(vm.name)", cliPreview: "container machine run --name \(Command.quote(vm.name))",
+                              buttonLabel: "Shell ↵", runsInTerminal: true, action: .openShell(.machine(vm.name)))
+            }
+        }
+
+        // `pull <ref>` or `image pull <ref>`
+        if (verb == "pull" && rest.count == 1 && ImageReference.isValid(rest[0]))
+            || (verb == "image" && rest.count == 2 && rest[0].lowercased() == "pull" && ImageReference.isValid(rest[1])) {
+            let rawRef = rest.last!
+            let ref = rawRef.contains(":") || rawRef.contains("@") ? rawRef : rawRef + ":latest"
+            return Parsed(title: "Pull OCI image \(ref)", cliPreview: "container image pull \(Command.quote(ref))",
+                          buttonLabel: "Pull ↵", action: .pullImage(reference: ref))
+        }
+
+        // `build [-t] <tag> [ctx]` (raw `container build` with extra flags passes through verbatim as rawCLI)
+        if verb == "build", !rest.isEmpty {
+            let cleaned = rest.filter { $0 != "-t" && $0 != "--tag" }
+            if !cleaned.contains(where: { $0.hasPrefix("-") }), let firstArg = cleaned.first {
+                let tag = firstArg == "." ? "local/app:dev" : firstArg
+                let ctx = cleaned.count > 1 ? cleaned[1] : "."
+                return Parsed(title: "Build image \(tag) via BuildKit",
+                              cliPreview: "container build --progress plain --tag \(Command.quote(tag)) \(Command.quote(ctx))",
+                              buttonLabel: "Build ↵", action: .buildImage(tag: tag, context: ctx))
+            }
+        }
+
+        // `start` / `stop` / `restart`
+        if ["start", "stop", "restart"].contains(verb), let targetTok = rest.first(where: { !$0.hasPrefix("-") }) {
+            let low = targetTok.lowercased()
+            // Cluster nodes MUST refuse lifecycle commands in 1.7.1. An exact node name wins; a partial node match only
+            // applies when no container has exactly that name, so `stop web` still stops a container named `web`.
+            let exactContainer = context.containers.contains { $0.name.lowercased() == low || $0.id.lowercased() == low }
+            if let node = findClusterNode(targetTok, allowPartial: !exactContainer) {
+                return Parsed(
+                    title: "Cluster nodes cannot \(verb) in 1.7.1 — inspect logs instead",
+                    cliPreview: "container logs -f \(Command.quote(node.node))",
+                    buttonLabel: "Logs ↵",
+                    isWarning: true,
+                    action: .blockedClusterNodeLifecycle(cluster: node.cluster, node: node.node, verb: verb)
+                )
+            }
+            if low == "engine" || low == "system" {
+                if verb == "stop" {
+                    return Parsed(title: "Stop Apple Container engine", cliPreview: "container system stop",
+                                  buttonLabel: "Stop ↵", isWarning: true, requiresConfirmation: true, action: .stopEngine)
+                }
+                return Parsed(title: "Start Apple Container engine", cliPreview: "container system start --enable-kernel-install",
+                              buttonLabel: "Start ↵", action: .startEngine)
+            }
+            if low == "builder" || low == "buildkit" {
+                if verb == "stop" {
+                    return Parsed(title: "Stop BuildKit builder", cliPreview: "container builder stop",
+                                  buttonLabel: "Stop ↵", action: .stopBuilder)
+                }
+                return Parsed(title: "Start BuildKit builder", cliPreview: "container builder start",
+                              buttonLabel: "Start ↵", action: .startBuilder)
+            }
+            if let c = findContainer(targetTok) {
+                let act: Action = verb == "stop" ? .stopContainer(id: c.id) : verb == "restart" ? .restartContainer(id: c.id) : .startContainer(id: c.id)
+                let preview = verb == "restart"
+                    ? "container stop \(Command.quote(c.id)) && container start \(Command.quote(c.id))"
+                    : "container \(verb) \(Command.quote(c.id))"
+                return Parsed(title: "\(verb.capitalized) container \(c.name)", cliPreview: preview,
+                              buttonLabel: "\(verb.capitalized) ↵", action: act)
+            }
+            if let vm = findMachine(targetTok) {
+                if verb == "stop" {
+                    return Parsed(title: "Stop Linux machine \(vm.name)", cliPreview: "container machine stop \(Command.quote(vm.name))",
+                                  buttonLabel: "Stop ↵", action: .stopMachine(name: vm.name))
+                }
+                return Parsed(title: "Start Linux machine \(vm.name)", cliPreview: "container machine run --name \(Command.quote(vm.name))",
+                              buttonLabel: "Start ↵", runsInTerminal: true, action: .startMachine(name: vm.name))
+            }
+        }
+
+        // `df` / `system df` / bare `prune` / bare `clean` (`container clean <id>` stays rawCLI)
+        let isBareCleanUtility = !startsWithContainer && verb == "clean" && rest.isEmpty
+        if verb == "df" || (verb == "system" && rest.first?.lowercased() == "df") || isBarePruneUtility || isBareCleanUtility {
+            return Parsed(title: "Inspect disk usage & safe cleanup", cliPreview: "container system df",
+                          buttonLabel: "Open ↵", action: .openDisk)
+        }
+
+        // `kubeconfig [cluster]` or `cluster write-config [--name <cluster>]` (extra flags like `--kubeconfig` pass through as rawCLI)
+        let isSimpleWriteConfig: Bool = {
+            if verb == "kubeconfig" { return !rest.contains(where: { $0.hasPrefix("-") }) }
+            guard verb == "cluster", rest.first?.lowercased() == "write-config" else { return false }
+            let afterSub = Array(rest.dropFirst())
+            let unknownFlags = afterSub.filter { $0.hasPrefix("-") && $0 != "--name" }
+            return unknownFlags.isEmpty
+        }()
+        if isSimpleWriteConfig {
+            let explicit = rest.last(where: { $0.lowercased() != "write-config" && !$0.hasPrefix("-") })
+            guard let clusterName = explicit ?? context.clusters.first?.name else {
+                return Parsed(
+                    title: "No clusters",
+                    cliPreview: "",
+                    buttonLabel: "Create cluster",
+                    isWarning: true,
+                    action: .noClusters
+                )
+            }
+            return Parsed(
+                title: "Write kubeconfig for \(clusterName)",
+                cliPreview: "container cluster write-config --name \(Command.quote(clusterName))",
+                buttonLabel: "Write ↵",
+                action: .writeKubeconfig(cluster: clusterName)
+            )
+        }
+
+        // Raw `container <args...>`
+        if startsWithContainer {
+            return Parsed(
+                title: "Run Apple Container CLI command",
+                cliPreview: quotedPreview,
+                buttonLabel: "Run ↵",
+                action: .rawCLI(arguments: tokens)
+            )
+        }
+
+        return nil
+    }
+}
+
+// MARK: - Engine-Offline State Reset, Poll Tiers, and ⌘K Dropdown Navigation
+
+/// Snapshot of daemon-owned Apple Container runtime state. Calling `offlineReset()` clears live resources
+/// and marks builder/system status offline whenever the engine stops or the CLI is missing so no stale
+/// green "running" indicators remain across header segments, pinned tabs, or columns.
+public struct SwitchboardDaemonState: Equatable, Sendable {
+    public var containers: [ContainerRow]
+    public var images: [ImageRow]
+    public var networks: [NetworkRecord]
+    public var volumes: [VolumeRecord]
+    public var clusters: [ClusterRecord]
+    public var clusterNodeSpecs: [String: String]
+    public var machines: [MachineRecord]
+    public var builderStatus: BuilderStatus?
+    public var systemStatus: SystemStatusInfo?
+
+    public init(
+        containers: [ContainerRow] = [],
+        images: [ImageRow] = [],
+        networks: [NetworkRecord] = [],
+        volumes: [VolumeRecord] = [],
+        clusters: [ClusterRecord] = [],
+        clusterNodeSpecs: [String: String] = [:],
+        machines: [MachineRecord] = [],
+        builderStatus: BuilderStatus? = nil,
+        systemStatus: SystemStatusInfo? = nil
+    ) {
+        self.containers = containers; self.images = images; self.networks = networks; self.volumes = volumes
+        self.clusters = clusters; self.clusterNodeSpecs = clusterNodeSpecs; self.machines = machines
+        self.builderStatus = builderStatus; self.systemStatus = systemStatus
+    }
+
+    /// True if any daemon-owned resource still reports a running state.
+    public var hasAnyRunningState: Bool {
+        containers.contains(where: \.running)
+            || clusters.contains(where: { $0.state == .running || $0.nodes.contains(where: \.running) })
+            || machines.contains(where: \.running)
+            || builderStatus?.running == true
+            || systemStatus?.status.lowercased() == "running"
+    }
+
+    /// Returns a clean offline state when the Apple Container engine is stopped or the CLI is missing.
+    public static func offlineReset() -> SwitchboardDaemonState {
+        SwitchboardDaemonState()
+    }
+}
+
+/// Polling tier defining the exact read-only `container` CLI commands executed per refresh mode.
+public enum SwitchboardPollTier: Equatable, Sendable {
+    /// Window inactive with menu bar extra enabled (every 30 s): engine reachability and container list only.
+    case backgroundMenuBar
+    /// Window active (every 6 s): fast runtime resources shown across Switchboard columns.
+    case activeFast
+    /// Window active (every 45 s or on-demand): fast resources plus secondary system/host/machine/node reads.
+    case activeFull
+
+    public var commandPaths: [[String]] {
+        switch self {
+        case .backgroundMenuBar:
+            return [["list", "--all", "--format", "json"]]
+        case .activeFast:
+            return [
+                ["list", "--all", "--format", "json"],
+                ["image", "list", "--format", "json"],
+                ["network", "list", "--format", "json"],
+                ["volume", "list", "--format", "json"],
+                ["cluster", "list", "--format", "json"],
+                ["stats", "--format", "json", "--no-stream"]
+            ]
+        case .activeFull:
+            return Self.activeFast.commandPaths + [
+                ["system", "df", "--format", "json"],
+                ["system", "status", "--format", "json"],
+                ["builder", "status", "--format", "json"],
+                ["registry", "list", "--format", "json"],
+                ["system", "dns", "list", "--format", "json"],
+                ["system", "property", "list", "--format", "json"],
+                ["machine", "list", "--format", "json"],
+                ["cluster", "list", "--nodes"]
+            ]
+        }
+    }
+
+    public var readsAuxiliaryResources: Bool {
+        self != .backgroundMenuBar
+    }
+}
+
+/// Pure wrap-around keyboard selection index helper for the inline `⌘K` command dropdown.
+public enum SwitchboardDropdownSelection {
+    public enum Step: Equatable, Sendable { case up, down }
+
+    /// Advances `current` within `0..<count` with wrap-around; returns `nil` when `count <= 0`.
+    public static func move(current: Int?, step: Step, count: Int) -> Int? {
+        guard count > 0 else { return nil }
+        switch step {
+        case .down:
+            guard let current, (0..<count).contains(current) else { return 0 }
+            return (current + 1) % count
+        case .up:
+            guard let current, (0..<count).contains(current) else { return count - 1 }
+            return (current - 1 + count) % count
+        }
+    }
+
+    /// Clamps an existing selection when the visible item count changes (returns `nil` when empty).
+    public static func clamp(_ current: Int?, count: Int) -> Int? {
+        guard count > 0, let current else { return nil }
+        return min(max(current, 0), count - 1)
+    }
+}
+
+// MARK: - Exec Availability, Exact Form Command Drafts, Token Wrapping, and Trace Bar Layout
+
+/// Determines whether inline Exec / interactive shell is available for a resource and gives an accurate message when not.
+public struct SwitchboardExecStatus: Equatable, Sendable {
+    public var available: Bool
+    public var unavailableMessage: String
+
+    public init(available: Bool, unavailableMessage: String) {
+        self.available = available
+        self.unavailableMessage = unavailableMessage
+    }
+
+    public static func evaluate(
+        target: SwitchboardResourceID,
+        engineRunning: Bool,
+        containerRunning: Bool = false,
+        nodeRunning: Bool = false,
+        machineRunning: Bool = false
+    ) -> SwitchboardExecStatus {
+        guard engineRunning else {
+            return .init(available: false, unavailableMessage: "Engine is stopped. Start Apple Container to run commands or open a shell.")
+        }
+        switch target {
+        case .container:
+            return containerRunning
+                ? .init(available: true, unavailableMessage: "")
+                : .init(available: false, unavailableMessage: "Start this container to run commands or open an interactive shell.")
+        case .clusterNode(let cluster, _):
+            return nodeRunning
+                ? .init(available: true, unavailableMessage: "")
+                : .init(available: false, unavailableMessage: "This node is stopped; inspect its logs or recreate cluster \(cluster).")
+        case .machine:
+            return machineRunning
+                ? .init(available: true, unavailableMessage: "")
+                : .init(available: false, unavailableMessage: "Start this machine to run commands or open an interactive shell.")
+        case .engine:
+            return .init(available: false, unavailableMessage: "Exec is not available for the engine. Select a running container, cluster node, or machine.")
+        case .builder:
+            return .init(available: false, unavailableMessage: "Exec is not available for the BuildKit builder.")
+        case .cluster(let name):
+            return .init(available: false, unavailableMessage: "Select a running node in \(name) to run commands or open an interactive shell.")
+        default:
+            return .init(available: false, unavailableMessage: "Exec is not available for this resource.")
+        }
+    }
+}
+
+/// Pure Run-form draft that validates fields and produces identical argv tokens for both the live command preview and execution.
+public struct SwitchboardRunDraft: Equatable, Sendable {
+    public var image: String
+    public var name: String
+    public var hostPort: String
+    public var containerPort: String
+    public var network: String
+    public var volume: String
+    public var cpus: String
+    public var memory: String
+    public var env: String
+
+    public init(
+        image: String = "",
+        name: String = "",
+        hostPort: String = "",
+        containerPort: String = "",
+        network: String = "default",
+        volume: String = "",
+        cpus: String = "2",
+        memory: String = "512m",
+        env: String = ""
+    ) {
+        self.image = image; self.name = name; self.hostPort = hostPort; self.containerPort = containerPort
+        self.network = network; self.volume = volume; self.cpus = cpus; self.memory = memory; self.env = env
+    }
+
+    private var trimmedHostPort: String { hostPort.trimmingCharacters(in: .whitespaces) }
+    private var trimmedContainerPort: String { containerPort.trimmingCharacters(in: .whitespaces) }
+    private var trimmedNetwork: String { network.trimmingCharacters(in: .whitespaces) }
+    private var trimmedVolume: String { volume.trimmingCharacters(in: .whitespaces) }
+    private var trimmedCPUs: String { cpus.trimmingCharacters(in: .whitespaces) }
+    private var trimmedMemory: String { memory.trimmingCharacters(in: .whitespaces) }
+    private var trimmedImage: String { image.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
+
+    private var envEntries: [String] {
+        env.split(whereSeparator: { $0 == "," || $0.isNewline })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    public func runOptions() -> RunOptions {
+        var opts = RunOptions(image: trimmedImage)
+        opts.name = trimmedName
+        opts.network = trimmedNetwork
+        if !trimmedHostPort.isEmpty && !trimmedContainerPort.isEmpty {
+            opts.ports = ["\(trimmedHostPort):\(trimmedContainerPort)"]
+        } else if !trimmedHostPort.isEmpty {
+            opts.ports = ["\(trimmedHostPort):"]
+        } else if !trimmedContainerPort.isEmpty {
+            opts.ports = [":\(trimmedContainerPort)"]
+        }
+        if !trimmedVolume.isEmpty { opts.volumes = [trimmedVolume] }
+        if let parsedCPUs = Int(trimmedCPUs), parsedCPUs > 0 { opts.cpus = parsedCPUs }
+        opts.memory = trimmedMemory
+        opts.environment = envEntries
+        return opts
+    }
+
+    public var problem: String? {
+        if !trimmedHostPort.isEmpty && trimmedContainerPort.isEmpty {
+            return "Enter the container port for host :\(trimmedHostPort)."
+        }
+        if trimmedHostPort.isEmpty && !trimmedContainerPort.isEmpty {
+            return "Enter the host port for container :\(trimmedContainerPort)."
+        }
+        if trimmedCPUs.isEmpty || (Int(trimmedCPUs) ?? 0) <= 0 {
+            return "CPUs must be a positive whole number."
+        }
+        return runOptions().problem
+    }
+
+    public func runArguments() throws -> [String] {
+        if let problem { throw HarborError.message(problem) }
+        return try runOptions().arguments()
+    }
+
+    /// Exact command tokens built strictly from the current field values (never fabricates unset values).
+    /// When the draft is valid, `previewTokens()` equals `["container"] + (try runArguments()).map(Command.quote)`.
+    public func previewTokens() -> [String] {
+        if problem == nil, let args = try? runArguments() {
+            return ["container"] + args.map(Command.quote)
+        }
+        var tokens = ["container", "run", "--detach"]
+        if !trimmedCPUs.isEmpty { tokens += ["--cpus", Command.quote(trimmedCPUs)] }
+        if !trimmedMemory.isEmpty { tokens += ["--memory", Command.quote(trimmedMemory)] }
+        if !trimmedName.isEmpty { tokens += ["--name", Command.quote(trimmedName)] }
+        if !trimmedNetwork.isEmpty { tokens += ["--network", Command.quote(trimmedNetwork)] }
+        if !trimmedHostPort.isEmpty || !trimmedContainerPort.isEmpty {
+            let h = trimmedHostPort.isEmpty ? "<host>" : trimmedHostPort
+            let c = trimmedContainerPort.isEmpty ? "<container-port>" : trimmedContainerPort
+            tokens += ["--publish", Command.quote("\(h):\(c)")]
+        }
+        for entry in envEntries { tokens += ["--env", Command.quote(entry)] }
+        if !trimmedVolume.isEmpty { tokens += ["--volume", Command.quote(trimmedVolume)] }
+        tokens.append(trimmedImage.isEmpty ? "<image>" : Command.quote(trimmedImage))
+        return tokens
+    }
+}
+
+/// Pure Build-form draft that emits atomic argv tokens for the live preview.
+public struct SwitchboardBuildDraft: Equatable, Sendable {
+    public var tag: String
+    public var context: String
+
+    public init(tag: String = "", context: String = "") {
+        self.tag = tag; self.context = context
+    }
+
+    public func buildOptions() -> BuildOptions {
+        let trimmedCtx = context.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expanded = trimmedCtx.isEmpty ? "" : (trimmedCtx as NSString).expandingTildeInPath
+        var opts = BuildOptions(context: expanded)
+        let trimmedTag = tag.trimmingCharacters(in: .whitespaces)
+        if !trimmedTag.isEmpty { opts.tags = [trimmedTag] }
+        return opts
+    }
+
+    public func previewTokens() -> [String] {
+        let opts = buildOptions()
+        if let args = try? opts.arguments() {
+            return ["container"] + args.map(Command.quote)
+        }
+        var tokens = ["container", "build", "--progress", "plain"]
+        let trimmedTag = tag.trimmingCharacters(in: .whitespaces)
+        if !trimmedTag.isEmpty { tokens += ["--tag", Command.quote(trimmedTag)] }
+        let trimmedCtx = context.trimmingCharacters(in: .whitespacesAndNewlines)
+        tokens.append(trimmedCtx.isEmpty ? "<context-dir>" : Command.quote(trimmedCtx))
+        return tokens
+    }
+}
+
+/// Splits a formatted CLI preview string into atomic tokens at unquoted spaces so flags like `--publish` never wrap mid-token.
+public enum SwitchboardCommandTokens {
+    public static func split(_ commandLine: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+
+        for ch in commandLine {
+            if escaped {
+                current.append(ch)
+                escaped = false
+            } else if ch == "\\" && !inSingle {
+                current.append(ch)
+                escaped = true
+            } else if ch == "'" && !inDouble {
+                inSingle.toggle()
+                current.append(ch)
+            } else if ch == "\"" && !inSingle {
+                inDouble.toggle()
+                current.append(ch)
+            } else if ch.isWhitespace && !inSingle && !inDouble {
+                if !current.isEmpty { result.append(current); current = "" }
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+}
+
+/// Pure horizontal fit calculation for the Signal Trace bar so chips never clip mid-word at `1280×800`.
+public enum SwitchboardTraceBarLayout {
+    /// Returns how many leading link chips fit completely inside `availableWidth`.
+    /// When not all chips fit, reserves `moreChipWidth` so `+N more` and `Clear trace` remain completely visible.
+    public static func visibleCount(
+        itemWidths: [Double],
+        availableWidth: Double,
+        moreChipWidth: Double = 66,
+        spacing: Double = 5
+    ) -> Int {
+        guard !itemWidths.isEmpty, availableWidth > 0 else { return 0 }
+        let totalAll = itemWidths.reduce(0, +) + spacing * Double(max(0, itemWidths.count - 1))
+        if totalAll <= availableWidth { return itemWidths.count }
+        let budget = availableWidth - moreChipWidth - spacing
+        guard budget > 0 else { return 0 }
+        var used: Double = 0
+        var count = 0
+        for width in itemWidths {
+            let step = count == 0 ? width : spacing + width
+            if used + step > budget { break }
+            used += step
+            count += 1
+        }
+        return count
+    }
+}

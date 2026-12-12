@@ -19,26 +19,30 @@ struct NativeRequest: Identifiable {
     var id: String { operation.id + "|" + arguments }
 }
 
-/// The window's one sheet; `Store.present` swaps sheets without overlapping them.
+/// The window's one modal sheet; `Store.present` swaps sheets without overlapping them.
 enum SheetRoute: Identifiable {
     case run(RunOptions), pull, operation(NativeRequest), output(Job)
     case build(BuildOptions), tag(ImageRow), createNetwork, createVolume
     case commit(ContainerRow), createCluster, settings, catalog, engine
-    var id: String { switch self {
-    case .run: "run"
-    case .pull: "pull"
-    case .operation(let request): "operation " + request.id
-    case .output(let job): "output " + job.id.uuidString
-    case .build: "build"
-    case .tag(let image): "tag " + image.reference
-    case .createNetwork: "network"
-    case .createVolume: "volume"
-    case .commit(let container): "commit " + container.id
-    case .createCluster: "cluster"
-    case .settings: "settings"
-    case .catalog: "catalog"
-    case .engine: "engine"
-    } }
+
+    var id: String {
+        switch self {
+        case .run: "run"
+        case .pull: "pull"
+        case .operation(let request): "operation " + request.id
+        case .output(let job): "output " + job.id.uuidString
+        case .build: "build"
+        case .tag(let image): "tag " + image.reference
+        case .createNetwork: "network"
+        case .createVolume: "volume"
+        case .commit(let container): "commit " + container.id
+        case .createCluster: "cluster"
+        case .settings: "settings"
+        case .catalog: "catalog"
+        case .engine: "engine"
+        }
+    }
+
     /// Form modals with user input lock backdrop clicks so an accidental click outside never discards half-filled fields.
     var dismissesOnBackdropTap: Bool {
         switch self {
@@ -48,7 +52,7 @@ enum SheetRoute: Identifiable {
     }
 }
 
-/// Unified in-window confirmation prompt rendered cleanly over the main Harbor window.
+/// Unified in-window confirmation prompt rendered over the Switchboard window.
 struct ConfirmationRequest: Identifiable {
     let id = UUID()
     let title: String
@@ -58,70 +62,89 @@ struct ConfirmationRequest: Identifiable {
     let action: @MainActor () -> Void
 }
 
-/// Top-level spatial lenses: Orbit (live wired topology & matrix), Artifacts (images, volumes, networks, builder & registries),
-/// and Machines (Kubernetes clusters & Linux VMs).
-enum HarborLens: String, CaseIterable, Identifiable {
-    case orbit = "Orbit"
-    case artifacts = "Artifacts"
-    case machines = "Machines"
+/// Filter segments for Column 01 (Networks & Containers).
+enum ContainerFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case up = "Up"
+    case issues = "Issues"
+    case ports = "Ports"
     var id: String { rawValue }
-    var icon: String {
-        switch self {
-        case .orbit: "point.3.connected.trianglepath.dotted"
-        case .artifacts: "square.3.layers.3d"
-        case .machines: "server.rack"
-        }
+}
+
+/// Active mode of the docked bottom Workbench Deck.
+enum DeckMode: Equatable {
+    case resource, changes, disk, create
+}
+
+/// Height presets for the docked bottom Workbench Deck.
+enum DeckHeight: String, CaseIterable, Identifiable {
+    case min = "Min"
+    case std = "Std"
+    case tall = "Tall"
+    var id: String { rawValue }
+}
+
+/// Sub-tabs inside Resource mode of the bottom Workbench Deck.
+typealias DeckSubTab = SwitchboardDeckTab
+
+/// Sub-modes inside the New utility tab of the bottom Workbench Deck.
+enum CreateSubMode: String, CaseIterable, Identifiable {
+    case run = "Run container"
+    case pull = "Pull image"
+    case build = "Build image"
+    var id: String { rawValue }
+}
+
+/// One entry in the "Since last visit" Changes timeline.
+struct ChangeEvent: Identifiable, Equatable {
+    let id: UUID
+    let time: Date
+    var tone: SBStatusKind
+    var isNew: Bool
+    let text: String
+    let cliCommand: String
+    let target: SwitchboardResourceID?
+    let jobID: UUID?
+    let canRerun: Bool
+
+    init(id: UUID = UUID(), time: Date = Date(), tone: SBStatusKind, isNew: Bool = true,
+         text: String, cliCommand: String, target: SwitchboardResourceID? = nil,
+         jobID: UUID? = nil, canRerun: Bool = false) {
+        self.id = id; self.time = time; self.tone = tone; self.isNew = isNew
+        self.text = text; self.cliCommand = cliCommand; self.target = target
+        self.jobID = jobID; self.canRerun = canRerun
     }
 }
 
-/// Active resource sub-focus inside the Artifacts spatial lens.
-enum ArtifactSection: String, CaseIterable, Identifiable {
-    case images = "Images"
-    case volumes = "Volumes"
-    case networks = "Networks"
-    case builder = "Builder"
-    case registries = "Registries"
-    var id: String { rawValue }
-    var icon: String {
-        switch self {
-        case .images: "square.3.layers.3d"
-        case .volumes: "externaldrive"
-        case .networks: "network"
-        case .builder: "hammer"
-        case .registries: "lock.shield"
-        }
+/// Rolling CPU & memory telemetry for running containers in Column 01.
+struct ContainerMetricSample: Equatable {
+    var cpuPercent: Double
+    var memoryBytes: UInt64
+    var history: [Double]
+
+    var compactLabel: String {
+        let cpu = "\(Int(cpuPercent.rounded()))%"
+        let mem = SystemDiskUsage.formatCompact(Int64(memoryBytes))
+        return "\(cpu) · \(mem)"
     }
 }
 
-/// Active environment sub-focus inside the Machines spatial lens.
-enum MachineSection: String, CaseIterable, Identifiable {
-    case kubernetes = "Kubernetes"
-    case linux = "Linux VMs"
-    var id: String { rawValue }
-    var icon: String {
-        switch self {
-        case .kubernetes: "hexagon"
-        case .linux: "desktopcomputer"
-        }
-    }
+/// One recorded entry in the inline Exec console per resource.
+struct ExecHistoryEntry: Identifiable, Equatable {
+    let id = UUID()
+    let command: String
+    let output: String
+    let exitCode: Int32
 }
 
-/// Preferences shared by the settings window, the menu bar extra and the store.
+/// Preferences shared by Settings, the menu bar extra, and the store.
 enum Preference {
     static let menuBarExtra = "showMenuBarExtra"
     static let notifications = "notifyWhenInactive"
-    /// A `GlassStyle` raw value.
-    static let glassStyle = "glassStyle"
-    /// A `BackdropStyle` raw value, and the custom picture's path.
-    static let backdrop = "backdropStyle"
-    static let backdropPicture = "backdropPicture"
-    /// Whether deterministic Key Hints badges are shown for keyboard and agent control.
-    static let keyHints = "showKeyHints"
-    /// Whether Harbor asks GitHub once a day for the latest Apple Container release.
     static let updateCheck = "checkForUpdates"
-    /// When that check last asked GitHub and what it found, so it stays daily across launches.
     static let lastUpdateCheck = "lastUpdateCheck"
     static let latestRelease = "latestRelease"
+    static let lastVisit = "lastVisitDate"
     static func enabled(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 }
 
@@ -130,85 +153,901 @@ enum Preference {
     enum Status { case running, succeeded, failed, canceled }
     let id = UUID()
     let title: String
-    /// The resource this job changes; other actions on it wait until the job finishes.
     let subject: String?
+    let cliPreview: String
     let started = Date()
     var status = Status.running
     var output = ""
     @ObservationIgnored var task: Task<Void, Never>?
-    init(title: String, subject: String?) { self.title = title; self.subject = subject }
+    init(title: String, subject: String?, cliPreview: String = "") {
+        self.title = title; self.subject = subject; self.cliPreview = cliPreview
+    }
     var isRunning: Bool { status == .running }
     func cancel() { task?.cancel() }
-    /// Appends a line of Harbor's own, as opposed to command output.
     func note(_ line: String) { output += (output.isEmpty || output.hasSuffix("\n") ? "" : "\n") + line + "\n" }
+}
+
+/// Slow-tier resources polled every 45 s plus on-demand when opened or touched by a job.
+struct SlowRefreshScope: OptionSet {
+    let rawValue: Int
+    static let df       = SlowRefreshScope(rawValue: 1 << 0) // system df
+    static let host     = SlowRefreshScope(rawValue: 1 << 1) // system status, registries, DNS, properties, builder
+    static let machines = SlowRefreshScope(rawValue: 1 << 2) // machine list
+    static let clusterNodes = SlowRefreshScope(rawValue: 1 << 3) // cluster list --nodes (per-node CPU and memory)
+    static let all: SlowRefreshScope = [.df, .host, .machines, .clusterNodes]
 }
 
 @MainActor @Observable final class Store {
     var config: RuntimeConfig
     private(set) var engine = EngineState.checking
+    private(set) var initialRefreshCompleted = false
+
+    // MARK: Live Apple Container 1.7.1 Runtime State
     private(set) var containers: [ContainerRow] = []
     private(set) var images: [ImageRow] = []
+    private(set) var networks: [NetworkRecord] = []
+    private(set) var volumes: [VolumeRecord] = []
+    private(set) var clusters: [ClusterRecord] = []
+    private(set) var clusterNodeSpecs: [String: String] = [:]
+    private(set) var machines: [MachineRecord] = []
+    private(set) var builderStatus: BuilderStatus?
+    private(set) var registries: [RegistryRecord] = []
+    private(set) var dnsDomains: [DNSDomainRecord] = []
+    private(set) var dnsDefaults = ContainerDNSDefaults()
+    private(set) var systemStatus: SystemStatusInfo?
+    private(set) var diskUsage: SystemDiskUsage?
+    private(set) var liveMetrics: [String: ContainerMetricSample] = [:]
+
     private(set) var imageError: String?
-    /// What the CLI said about images it skipped while listing the rest (the CLI lists what it can read).
     private(set) var imageWarning: String?
-    /// Why the last container list could not be read while the engine answered; the previous list stays shown.
     private(set) var containerError: String?
-    /// Raw CLI listings of the resource pages, keyed by their arguments. A page shows its last read at once
-    /// and refreshes in place, so switching pages does not make the content jump.
-    private(set) var listings: [String: String] = [:]
-    /// The installed CLI's version, from `container --version`; nil until read or when it cannot be read.
+
     private(set) var installedVersion: String?
-    /// The installed version when it is older than Harbor supports (`ReleaseVersion.minimumSupported`).
     var unsupportedVersion: String? { installedVersion.flatMap { ReleaseVersion.isSupported($0) ? nil : $0 } }
-    /// The newest release on GitHub, when the update check is on and has run (set by `checkForUpdate`).
-    var latestRelease: InstallerPackage? = UserDefaults.standard.data(forKey: Preference.latestRelease).flatMap { try? JSONDecoder().decode(InstallerPackage.self, from: $0) }
-    /// Newest first. Jobs run concurrently; only jobs on the same `subject` exclude each other.
+    var latestRelease: InstallerPackage? = UserDefaults.standard.data(forKey: Preference.latestRelease)
+        .flatMap { try? JSONDecoder().decode(InstallerPackage.self, from: $0) }
+
+    // MARK: Jobs, Changes & Notifications
     private(set) var jobs: [Job] = []
-    /// Bumped whenever a job finishes, so views showing raw CLI listings know to read them again.
     private(set) var changeCount = 0
-    /// The finished job the activity capsule reports.
-    var banner: Job?
-    var sheet: SheetRoute?
-    /// Active in-window confirmation modal, dismissible by clicking outside or pressing Esc.
-    var confirmation: ConfirmationRequest?
-    /// A page another part of the app wants the window to show, such as Images after a dropped archive.
-    var requestedPage: Page?
-    /// Active top-level spatial lens (`Orbit`, `Artifacts` or `Machines`).
-    var activeLens: HarborLens = .orbit
-    /// Active section inside the `Artifacts` lens.
-    var artifactSection: ArtifactSection = .images
-    /// Active section inside the `Machines` lens.
-    var machineSection: MachineSection = .kubernetes
-    /// Whether the top-left Engine floating control cabin is open.
-    var enginePopoverOpen = false
-    /// Currently focused container or resource ID in Orbit.
-    var selectedOrbitTarget: String?
-    /// Whether the floating Command Deck (⌘K) overlay is open.
-    var commandDeckOpen = false
-    /// Whether the floating Activity tray is expanded (user clicked the HUD Activity pill).
-    var activityExpanded = false
-    /// Whether deterministic keyboard / agent keycap hints are shown on nodes and actions.
-    var showKeyHints: Bool = UserDefaults.standard.object(forKey: Preference.keyHints) as? Bool ?? false {
-        didSet { UserDefaults.standard.set(showKeyHints, forKey: Preference.keyHints) }
+    private(set) var changes: [ChangeEvent] = []
+    private(set) var lastVisitDate: Date = UserDefaults.standard.object(forKey: Preference.lastVisit) as? Date ?? Date()
+    var toastMessage: String?
+
+    // MARK: Switchboard Layout & Navigation State
+    var col1Collapsed = false
+    var col2Collapsed = false
+    var col3Collapsed = false
+    var containerFilter: ContainerFilter = .all
+    var foldedNetworks: Set<String> = []
+    var volumesFolded = false
+    var imagesFolded = false
+    var unusedImagesExpanded = false
+
+    var activeTarget: SwitchboardResourceID = .engine
+    var pinnedTabs: [SwitchboardResourceID] = [.engine]
+    var traceActive = false
+    var tracedTarget: SwitchboardResourceID?
+
+    var deckMode: DeckMode = .resource
+    var deckHeight: DeckHeight = .std
+    var deckSubTab: DeckSubTab = .logsExec
+    var createSubMode: CreateSubMode = .run
+
+    // Inline Deck Create drafts (kept in Store so + Run on a network or Run on an image prefills smoothly)
+    var runDraftImage = ""
+    var runDraftName = ""
+    var runDraftHostPort = ""
+    var runDraftContainerPort = ""
+    var runContainerPortFocusRequest = 0
+    var pendingContainerPortFocus = false
+    var runDraftNetwork = "default"
+    var runDraftVolume = ""
+    var runDraftCPUs = "2"
+    var runDraftMemory = "512m"
+    var runDraftEnv = ""
+    var pullDraftRef = ""
+    var buildDraftTag = ""
+    var buildDraftContext = ""
+
+    // Per-resource inline Exec console history (kept across tab switches)
+    private(set) var execHistory: [SwitchboardResourceID: [ExecHistoryEntry]] = [:]
+
+    // Header command bar & Host Fabric popover
+    var commandQuery = ""
+    var commandStartersOpen = false
+    var commandDropdownDismissed = false
+    var commandSelectedIndex: Int? = nil
+    var commandFocusRequest = 0
+    var hostPopoverOpen = false {
+        didSet {
+            if hostPopoverOpen && !oldValue {
+                legendPopoverOpen = false
+                Task { await refreshSlow(.host) }
+            }
+        }
     }
-    /// Containers manually marked as agent sandboxes in addition to label/heuristic detection.
+    var legendPopoverOpen = false {
+        didSet {
+            if legendPopoverOpen && !oldValue {
+                hostPopoverOpen = false
+                commandStartersOpen = false
+            }
+        }
+    }
+
+    // Modals & Confirmations
+    var sheet: SheetRoute?
+    var confirmation: ConfirmationRequest?
+
+    // Agent sandbox markers & Topology (preserved for context JSON export & context menu)
     private(set) var markedAgentIDs: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "markedAgentIDs") ?? [])
-    /// Agent sandboxes currently locked under human takeover (TTL frozen).
     private(set) var takenOverIDs: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "takenOverIDs") ?? [])
-    /// Snapshot image references created via `container commit` during takeover, keyed by container ID.
     private(set) var takeoverSnapshots: [String: String] = (UserDefaults.standard.dictionary(forKey: "takeoverSnapshots") as? [String: String]) ?? [:]
-    /// Cached spatial topology; rebuilt only when containers, network subnets or sandbox state actually change.
     private(set) var topology: TopologyGraph = TopologyGraph.build(containers: [])
+
+    @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var lastBackgroundRead = Date.distantPast
+    @ObservationIgnored private var lastSlowRefresh = Date.distantPast
+    @ObservationIgnored private var pendingSlowScope: SlowRefreshScope = []
+    @ObservationIgnored private var pendingIncludeSlowDue = false
+    @ObservationIgnored private var pendingFullRefresh = false
+    @ObservationIgnored private var skippedAuxiliaryInBackground = false
+    @ObservationIgnored private var refreshQueued = false
+    @ObservationIgnored private var seededInitialSelection = false
+    @ObservationIgnored private weak var savedFirstResponder: NSResponder?
+    @ObservationIgnored var versionPath = ""
+    @ObservationIgnored var lastUpdateCheck = UserDefaults.standard.object(forKey: Preference.lastUpdateCheck) as? Date ?? .distantPast
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private var toastToken = 0
+
+    init() {
+        config = UserDefaults.standard.data(forKey: "runtime").flatMap { try? JSONDecoder().decode(RuntimeConfig.self, from: $0) } ?? RuntimeConfig()
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.jobs.forEach { $0.cancel() } }
+        })
+        observers.append(center.addObserver(forName: NSApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let now = Date()
+                self.lastVisitDate = now
+                UserDefaults.standard.set(now, forKey: Preference.lastVisit)
+            }
+        })
+        if SnapshotMode.isSampleMode {
+            applySnapshotSample(SnapshotSampleData.makePayload())
+        } else {
+            pollTask = Task { [weak self] in await self?.poll() }
+        }
+    }
+
+    func applySnapshotSample(_ sample: SnapshotSamplePayload) {
+        guard SnapshotMode.isSampleMode else { return }
+        engine = .running
+        installedVersion = sample.installedVersion
+        systemStatus = sample.systemStatus
+        containers = sample.containers
+        images = sample.images
+        networks = sample.networks
+        volumes = sample.volumes
+        clusters = sample.clusters
+        clusterNodeSpecs = sample.clusterNodeSpecs
+        machines = sample.machines
+        builderStatus = sample.builderStatus
+        registries = sample.registries
+        dnsDomains = sample.dnsDomains
+        diskUsage = sample.diskUsage
+        liveMetrics = sample.liveMetrics
+        changes = sample.changes
+        pinnedTabs = sample.pinnedTabs
+        activeTarget = sample.activeTarget
+        traceActive = false
+        tracedTarget = nil
+        deckMode = .resource
+        deckSubTab = .logsExec
+        deckHeight = .std
+        topology = TopologyGraph.build(
+            containers: containers,
+            markedAgentIDs: markedAgentIDs,
+            takenOverIDs: takenOverIDs,
+            snapshots: takeoverSnapshots
+        )
+        seededInitialSelection = true
+        initialRefreshCompleted = true
+    }
+
+    func save() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(config), forKey: "runtime")
+    }
+
+    func applySettings(_ edited: RuntimeConfig) {
+        guard edited != config else { return }
+        config = edited; save()
+        Task { await refresh() }
+    }
+
+    // MARK: Computed Switchboard Derivations
+
+    var volumeSummaries: [SwitchboardVolumeSummary] {
+        SwitchboardVolumeSummary.build(volumes: volumes, containers: containers)
+    }
+
+    var imageCatalog: SwitchboardImageCatalog {
+        SwitchboardImageCatalog.build(images: images, containers: containers, clusters: clusters, builder: builderStatus)
+    }
+
+    var activeFaults: [SwitchboardFault] {
+        let stopReason: String? = if case .stopped(let msg) = engine { msg } else { nil }
+        return SwitchboardFault.detect(
+            engineRunning: engine.isRunning,
+            engineInstalled: engine.isInstalled || engine == .checking,
+            engineStopReason: stopReason,
+            unsupportedVersion: unsupportedVersion,
+            containers: containers,
+            clusters: clusters,
+            containerError: containerError,
+            imageError: imageError
+        )
+    }
+
+    var activeTrace: SwitchboardTrace.Result? {
+        guard traceActive, let origin = tracedTarget else { return nil }
+        return SwitchboardTrace.compute(
+            origin: origin,
+            containers: containers,
+            networks: networks,
+            volumes: volumes,
+            images: images,
+            clusters: clusters,
+            machines: machines,
+            builder: builderStatus,
+            dnsDomains: dnsDomains,
+            registries: registries
+        )
+    }
+
+    var commandContext: SwitchboardCommandParser.Context {
+        SwitchboardCommandParser.Context(containers: containers, clusters: clusters, machines: machines)
+    }
+
+    var parsedCommand: SwitchboardCommandParser.Parsed? {
+        SwitchboardCommandParser.parse(commandQuery, context: commandContext)
+    }
+
+    var unseenChangeCount: Int {
+        changes.filter(\.isNew).count
+    }
+
+    var lastVisitTimeLabel: String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        return fmt.string(from: lastVisitDate)
+    }
+
+    var totalReclaimableBytes: Int64 {
+        diskUsage?.reclaimableBytes ?? 0
+    }
+
+    func formattedReclaimableBytes() -> String {
+        SystemDiskUsage.formatCompact(totalReclaimableBytes)
+    }
+
+    var totalClusterNodes: Int { clusters.reduce(0) { $0 + $1.nodes.count } }
+    var runningClusterNodes: Int { clusters.reduce(0) { $0 + $1.runningNodes } }
+    var runningContainersCount: Int { containers.filter(\.running).count }
+    var runningMachinesCount: Int { machines.filter(\.running).count }
+
+    /// All network groups in Column 01: configured networks plus any network referenced by containers.
+    var effectiveNetworks: [NetworkRecord] {
+        guard engine.isRunning else { return [] }
+        var result = networks
+        var seen = Set(result.map(\.name))
+        if !seen.contains("default") {
+            result.insert(NetworkRecord(name: "default", subnet: "", isBuiltin: true), at: 0)
+            seen.insert("default")
+        }
+        for ctr in containers {
+            for n in ctr.details?.networks ?? [] where !n.name.isEmpty && !seen.contains(n.name) {
+                result.append(NetworkRecord(name: n.name, subnet: "", isBuiltin: false))
+                seen.insert(n.name)
+            }
+        }
+        return result.sorted { lhs, rhs in
+            if lhs.name == "default" { return true }
+            if rhs.name == "default" { return false }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    func containers(on networkName: String) -> [ContainerRow] {
+        containers.filter { ctr in
+            let nets = ctr.details?.networks.map(\.name) ?? []
+            if nets.isEmpty { return networkName == "default" }
+            return nets.contains(networkName)
+        }.sorted { lhs, rhs in
+            let lf = SwitchboardFault.isFaultedState(lhs.state)
+            let rf = SwitchboardFault.isFaultedState(rhs.state)
+            if lf != rf { return lf }
+            if lhs.running != rhs.running { return lhs.running }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    func displayName(for target: SwitchboardResourceID) -> String {
+        switch target {
+        case .engine: return "engine"
+        case .builder: return builderStatus?.id ?? "builder"
+        case .dns: return dnsDomains.first?.domain ?? (dnsDefaults.domain.isEmpty ? "container.dns" : dnsDefaults.domain)
+        case .registry(let h): return h.isEmpty ? (registries.first?.hostname ?? "registries") : h
+        case .network(let n): return n
+        case .container(let id): return containers.first { $0.id == id }?.name ?? id
+        case .cluster(let n): return n
+        case .clusterNode(_, let n): return n
+        case .machine(let n): return n
+        case .volume(let n): return n
+        case .image(let ref):
+            let img = images.first { ImageReference.sameImage($0.reference, ref) }
+            let parts = ImageReference.displayParts(img?.reference ?? ref, digest: img?.digest ?? "")
+            return parts.isDigestBadge ? parts.name : "\(parts.name):\(parts.badge)"
+        case .unusedImages: return "+\(imageCatalog.unused.count) unused images"
+        }
+    }
+
+    func statusKind(for target: SwitchboardResourceID) -> SBStatusKind {
+        if !engine.isRunning {
+            switch target {
+            case .engine:
+                return engine == .checking ? .idle : .bad
+            case .builder, .container, .cluster, .clusterNode, .machine:
+                return .idle
+            case .dns, .registry, .network, .volume, .image, .unusedImages:
+                return .none
+            }
+        }
+        switch target {
+        case .engine:
+            switch engine {
+            case .running: return .ok
+            case .checking: return .idle
+            case .stopped, .missingCLI: return .bad
+            }
+        case .builder:
+            return builderStatus?.running == true ? .ok : .idle
+        case .dns, .registry, .network, .volume, .image, .unusedImages:
+            return .none
+        case .container(let id):
+            guard let c = containers.first(where: { $0.id == id }) else { return .idle }
+            if SwitchboardFault.isFaultedState(c.state) { return .bad }
+            return c.running ? .ok : .idle
+        case .cluster(let name):
+            guard let clu = clusters.first(where: { $0.name == name }) else { return .idle }
+            switch clu.state {
+            case .running: return .ok
+            case .degraded: return .warn
+            case .stopped: return .idle
+            }
+        case .clusterNode(let cluName, let nodeName):
+            guard let node = clusters.first(where: { $0.name == cluName })?.nodes.first(where: { $0.name == nodeName }) else { return .idle }
+            return node.running ? .ok : .bad
+        case .machine(let name):
+            guard let vm = machines.first(where: { $0.name == name }) else { return .idle }
+            return vm.running ? .ok : .idle
+        }
+    }
+
+    func iconKind(for target: SwitchboardResourceID) -> SBIconKind {
+        switch target {
+        case .engine: .engine
+        case .builder: .builder
+        case .dns: .dns
+        case .registry: .registry
+        case .network: .network
+        case .container: .container
+        case .cluster: .cluster
+        case .clusterNode: .node
+        case .machine: .machine
+        case .volume: .volume
+        case .image, .unusedImages: .image
+        }
+    }
+
+    // MARK: Focus, Tracing, Columns & Toasts
+
+    func focus(_ target: SwitchboardResourceID, subTab: DeckSubTab? = nil, forceTrace: Bool = false, noTrace: Bool = false, toggleTraceIfSame: Bool = false) {
+        if toggleTraceIfSame && activeTarget == target && traceActive && tracedTarget == target && deckMode == .resource && subTab == nil {
+            clearTrace()
+            return
+        }
+        activeTarget = target
+        if !pinnedTabs.contains(target) {
+            pinnedTabs.insert(target, at: 0)
+            if pinnedTabs.count > 6 { pinnedTabs = Array(pinnedTabs.prefix(6)) }
+        }
+        deckMode = .resource
+        if deckHeight == .min { deckHeight = .std }
+        let supported = target.supportedDeckTabs
+        if let subTab, supported.contains(subTab) {
+            deckSubTab = subTab
+        } else {
+            deckSubTab = supported.first ?? .overview
+        }
+        if noTrace {
+            traceActive = false
+            tracedTarget = nil
+        } else if forceTrace || !noTrace {
+            traceActive = true
+            tracedTarget = target
+        }
+        commandQuery = ""
+        commandStartersOpen = false
+        commandDropdownDismissed = false
+        commandSelectedIndex = nil
+        hostPopoverOpen = false
+        legendPopoverOpen = false
+        let onDemand = slowScope(for: target)
+        if !onDemand.isEmpty {
+            Task { await refreshSlow(onDemand) }
+        }
+    }
+
+    private func slowScope(for target: SwitchboardResourceID) -> SlowRefreshScope {
+        switch target {
+        case .engine: return [.host, .df]
+        case .builder, .dns, .registry: return .host
+        case .machine: return .machines
+        case .cluster, .clusterNode: return .clusterNodes
+        case .volume, .image, .unusedImages: return .df
+        case .container, .network: return []
+        }
+    }
+
+    func traceNetwork(_ name: String) {
+        let target = SwitchboardResourceID.network(name)
+        if traceActive && tracedTarget == target {
+            clearTrace()
+        } else {
+            traceActive = true
+            tracedTarget = target
+        }
+    }
+
+    func traceActiveResource() {
+        traceActive = true
+        tracedTarget = activeTarget
+    }
+
+    func clearTrace() {
+        traceActive = false
+        tracedTarget = nil
+    }
+
+    func closePinnedTab(_ target: SwitchboardResourceID) {
+        guard pinnedTabs.count > 1 else { return }
+        pinnedTabs.removeAll { $0 == target }
+        if activeTarget == target {
+            let next = pinnedTabs.first ?? .engine
+            activeTarget = next
+            if !next.supportedDeckTabs.contains(deckSubTab) {
+                deckSubTab = next.supportedDeckTabs.first ?? .overview
+            }
+            if tracedTarget == target { clearTrace() }
+        }
+    }
+
+    func toggleColumn(_ col: Int) {
+        let c1 = col == 1 ? !col1Collapsed : col1Collapsed
+        let c2 = col == 2 ? !col2Collapsed : col2Collapsed
+        let c3 = col == 3 ? !col3Collapsed : col3Collapsed
+        if c1 && c2 && c3 {
+            showToast("Keep at least one column open")
+            return
+        }
+        col1Collapsed = c1; col2Collapsed = c2; col3Collapsed = c3
+        if col == 2 && !col2Collapsed { Task { await refreshSlow([.machines, .clusterNodes]) } }
+        if col == 3 && !col3Collapsed { Task { await refreshSlow(.df) } }
+    }
+
+    func toggleNetworkFold(_ name: String) {
+        if foldedNetworks.contains(name) { foldedNetworks.remove(name) } else { foldedNetworks.insert(name) }
+    }
+
+    func openUtility(_ mode: DeckMode) {
+        if deckMode == mode && deckHeight != .min {
+            deckMode = .resource
+        } else {
+            deckMode = mode
+            if deckHeight == .min { deckHeight = .std }
+            if mode == .disk { Task { await refreshSlow(.df) } }
+        }
+        hostPopoverOpen = false
+        legendPopoverOpen = false
+        commandStartersOpen = false
+    }
+
+    func openCreate(
+        mode: CreateSubMode = .run,
+        image: String? = nil,
+        name: String? = nil,
+        network: String? = nil,
+        hostPort: String? = nil,
+        focusContainerPort: Bool = false
+    ) {
+        createSubMode = mode
+        if let image {
+            runDraftImage = image
+            if let name {
+                runDraftName = name
+            } else if runDraftName.isEmpty {
+                let base = ImageReference.displayParts(image, digest: "").name
+                    .split(separator: "/").last.map(String.init) ?? "app"
+                let clean = base.filter { $0.isLetter || $0.isNumber || $0 == "-" }
+                runDraftName = clean.isEmpty ? "app-1" : "\(clean)-1"
+            }
+        } else if let name {
+            runDraftName = name
+        }
+        if let network { runDraftNetwork = network }
+        if let hostPort {
+            runDraftHostPort = hostPort
+            if focusContainerPort { runDraftContainerPort = "" }
+        }
+        deckMode = .create
+        if deckHeight == .min { deckHeight = .std }
+        hostPopoverOpen = false
+        legendPopoverOpen = false
+        commandStartersOpen = false
+        if focusContainerPort {
+            pendingContainerPortFocus = true
+            runContainerPortFocusRequest += 1
+        }
+    }
+
+    func focusCommandBar() {
+        hostPopoverOpen = false
+        legendPopoverOpen = false
+        commandDropdownDismissed = false
+        commandSelectedIndex = nil
+        commandStartersOpen = true
+        commandFocusRequest += 1
+    }
+
+    func showToast(_ message: String) {
+        toastToken += 1
+        let current = toastToken
+        toastMessage = message
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if self.toastToken == current { self.toastMessage = nil }
+        }
+    }
+
+    func clearToast() {
+        toastToken += 1
+        toastMessage = nil
+    }
+
+    // MARK: Native State Polling & Refresh
+
+    private func poll() async {
+        guard !SnapshotMode.isSampleMode else { return }
+        while !Task.isCancelled {
+            let forceInitial = !initialRefreshCompleted
+            if forceInitial || NSApplication.shared.isActive {
+                await refresh(includeSlowDue: true)
+                Task { await checkForUpdate() }
+            } else if Preference.enabled(Preference.menuBarExtra), Date().timeIntervalSince(lastBackgroundRead) >= 30 {
+                lastBackgroundRead = Date()
+                await refresh(backgroundOnly: true)
+            }
+            try? await Task.sleep(for: .seconds(6))
+        }
+    }
+
+    func refresh(slowScope: SlowRefreshScope = [], includeSlowDue: Bool = false, backgroundOnly: Bool = false) async {
+        guard !SnapshotMode.isSampleMode else { return }
+        pendingSlowScope.formUnion(slowScope)
+        if includeSlowDue { pendingIncludeSlowDue = true }
+        if !backgroundOnly { pendingFullRefresh = true }
+        guard !refreshing else { refreshQueued = true; return }
+        refreshing = true; defer { refreshing = false }
+        repeat {
+            refreshQueued = false
+            let runFull = pendingFullRefresh
+            pendingFullRefresh = false
+            let runSlowDue = runFull ? pendingIncludeSlowDue : false
+            if runFull { pendingIncludeSlowDue = false }
+            await readNativeState(tier: runFull ? (runSlowDue ? .activeFull : .activeFast) : .backgroundMenuBar, includeSlowDue: runSlowDue)
+        } while refreshQueued
+        if !initialRefreshCompleted {
+            initialRefreshCompleted = true
+        }
+    }
+
+    private func readNativeState(tier: SwitchboardPollTier, includeSlowDue: Bool) async {
+        if !FileManager.default.isExecutableFile(atPath: config.container), let found = RuntimeConfig.locate("container") { adoptCLI(found) }
+        let snapshot = config
+        guard FileManager.default.isExecutableFile(atPath: snapshot.container) else {
+            apply(.missingCLI, snapshot)
+            return
+        }
+        if versionPath != snapshot.container { await refreshVersion() }
+        let list = snapshot.nativeCommand(SwitchboardPollTier.backgroundMenuBar.commandPaths[0])
+        let output: String
+        do {
+            output = try await Runner.checked(list, timeout: 10)
+        } catch {
+            guard engine.isRunning, !Task.isCancelled else {
+                apply(.stopped(error.localizedDescription), snapshot)
+                return
+            }
+            try? await Task.sleep(for: .seconds(1))
+            do { output = try await Runner.checked(list, timeout: 10) }
+            catch {
+                apply(.stopped(error.localizedDescription), snapshot)
+                return
+            }
+        }
+
+        var rows = containers, listFailure: String?
+        do { rows = try NativeParser.containers(output) } catch { listFailure = error.localizedDescription }
+
+        // Background menu-bar polling reads ONLY engine state and the container list; all other reads resume on window activation.
+        if !tier.readsAuxiliaryResources {
+            skippedAuxiliaryInBackground = true
+            apply(.running, snapshot, containers: rows, containerError: listFailure, preserveImages: true)
+            return
+        }
+
+        let resumingFromBackground = skippedAuxiliaryInBackground
+        skippedAuxiliaryInBackground = false
+
+        var imageRows = images, imageFailure: String?, skipped: String?
+        do {
+            let result = try await Runner.run(snapshot.nativeCommand(["image", "list", "--format", "json"]), timeout: 10)
+            let listing = try NativeParser.imageListing(output: result.output, errorOutput: result.errorOutput, status: result.status)
+            imageRows = listing.rows; skipped = listing.skipped
+        } catch { imageFailure = error.localizedDescription }
+
+        apply(.running, snapshot, containers: rows, containerError: listFailure, images: imageRows, imageError: imageFailure, imageWarning: skipped)
+        await refreshFastAuxiliaryState(snapshot: snapshot)
+
+        if !seededInitialSelection && engine == .running {
+            seededInitialSelection = true
+            seedInitialTabs()
+        }
+
+        var dueScope = pendingSlowScope
+        pendingSlowScope = []
+        let now = Date()
+        if lastSlowRefresh == .distantPast || resumingFromBackground || (includeSlowDue && now.timeIntervalSince(lastSlowRefresh) >= 45) {
+            dueScope.formUnion(.all)
+        }
+        if !dueScope.isEmpty {
+            await refreshSlow(dueScope, snapshot: snapshot)
+        }
+    }
+
+    private func apply(_ state: EngineState, _ snapshot: RuntimeConfig, containers rows: [ContainerRow] = [],
+                       containerError listFailure: String? = nil, images imageRows: [ImageRow] = [],
+                       imageError failure: String? = nil, imageWarning warning: String? = nil,
+                       preserveImages: Bool = false) {
+        guard config == snapshot else { return }
+        let prevContainers = containers
+        let prevEngine = engine
+
+        if engine != state {
+            engine = state
+            if prevEngine != .checking {
+                recordChange(
+                    tone: state.isRunning ? .ok : .bad,
+                    text: state.isRunning ? "Apple Container engine connected" : "Apple Container engine stopped",
+                    cli: state.isRunning ? "container system status" : "container system start",
+                    target: .engine
+                )
+            }
+        }
+
+        if !state.isRunning {
+            let offline = SwitchboardDaemonState.offlineReset()
+            if containers != offline.containers {
+                containers = offline.containers
+                rebuildTopology()
+            }
+            if images != offline.images { images = offline.images }
+            if networks != offline.networks { networks = offline.networks }
+            if volumes != offline.volumes { volumes = offline.volumes }
+            if clusters != offline.clusters { clusters = offline.clusters }
+            if clusterNodeSpecs != offline.clusterNodeSpecs { clusterNodeSpecs = offline.clusterNodeSpecs }
+            if machines != offline.machines { machines = offline.machines }
+            if builderStatus != offline.builderStatus { builderStatus = offline.builderStatus }
+            if systemStatus != offline.systemStatus { systemStatus = offline.systemStatus }
+            if !liveMetrics.isEmpty { liveMetrics = [:] }
+            if containerError != nil { containerError = nil }
+            if imageError != nil { imageError = nil }
+            if imageWarning != nil { imageWarning = nil }
+            lastSlowRefresh = .distantPast
+            return
+        }
+
+        if containers != rows {
+            if initialRefreshCompleted {
+                recordContainerTransitions(old: prevContainers, new: rows)
+            }
+            containers = rows
+            rebuildTopology()
+        }
+        if containerError != listFailure { containerError = listFailure }
+        if !preserveImages {
+            if images != imageRows { images = imageRows }
+            if imageError != failure { imageError = failure }
+            if failure == nil, imageWarning != warning { imageWarning = warning }
+        }
+    }
+
+    private func seedInitialTabs() {
+        var tabs: [SwitchboardResourceID] = []
+        if let faulted = containers.first(where: { SwitchboardFault.isFaultedState($0.state) }) {
+            tabs.append(.container(faulted.id))
+        }
+        for c in containers.filter(\.running).prefix(3) {
+            let id = SwitchboardResourceID.container(c.id)
+            if !tabs.contains(id) { tabs.append(id) }
+        }
+        if tabs.isEmpty, let first = containers.first {
+            tabs.append(.container(first.id))
+        }
+        for clu in clusters where clu.state == .degraded {
+            if let badNode = clu.nodes.first(where: { !$0.running }) {
+                let nid = SwitchboardResourceID.clusterNode(cluster: clu.name, node: badNode.name)
+                if !tabs.contains(nid) { tabs.append(nid) }
+            }
+        }
+        if !tabs.contains(.engine) { tabs.append(.engine) }
+        pinnedTabs = Array(tabs.prefix(5))
+        activeTarget = pinnedTabs.first ?? .engine
+        deckSubTab = activeTarget.hasLiveLogs ? .logsExec : .overview
+    }
+
+    private func recordContainerTransitions(old: [ContainerRow], new: [ContainerRow]) {
+        let oldByID = Dictionary(uniqueKeysWithValues: old.map { ($0.id, $0) })
+        for ctr in new {
+            if let prev = oldByID[ctr.id], prev.state != ctr.state {
+                let tone: SBStatusKind = SwitchboardFault.isFaultedState(ctr.state) ? .bad : (ctr.running ? .ok : .idle)
+                recordChange(
+                    tone: tone,
+                    text: "\(ctr.name) changed to \(ctr.state)",
+                    cli: ctr.running ? "container start \(Command.quote(ctr.id))" : "container stop \(Command.quote(ctr.id))",
+                    target: .container(ctr.id)
+                )
+            }
+        }
+    }
+
+    /// Fast 6 s cadence auxiliary reads: networks, volumes, a single `cluster list --format json`, and running container stats.
+    private func refreshFastAuxiliaryState(snapshot: RuntimeConfig) async {
+        guard config == snapshot, engine.isRunning else { return }
+
+        async let netOut = try? Runner.checked(snapshot.nativeCommand(["network", "list", "--format", "json"]), timeout: 10)
+        async let volOut = try? Runner.checked(snapshot.nativeCommand(["volume", "list", "--format", "json"]), timeout: 10)
+        async let cluOut = try? Runner.checked(snapshot.nativeCommand(["cluster", "list", "--format", "json"]), timeout: 10)
+
+        let runningIDs = containers.filter(\.running).map(\.id)
+        async let statsOut: String? = runningIDs.isEmpty ? nil : (try? Runner.checked(snapshot.nativeCommand(["stats", "--format", "json", "--no-stream"] + runningIDs), timeout: 12))
+
+        let (netJSON, volJSON, cluJSON, statsJSON) = await (netOut, volOut, cluOut, statsOut)
+        guard config == snapshot else { return }
+
+        if let netJSON, let parsed = try? NetworkRecord.parseJSON(netJSON), networks != parsed {
+            networks = parsed
+            rebuildTopology()
+        }
+        if let volJSON, let parsed = try? VolumeRecord.parseJSON(volJSON), volumes != parsed {
+            volumes = parsed
+        }
+        if let cluJSON, let parsed = try? NativeParser.clusters(cluJSON), clusters != parsed {
+            clusters = parsed
+        }
+        if let statsJSON, let rows = try? NativeParser.stats(statsJSON) {
+            var nextMetrics = liveMetrics
+            for stat in rows {
+                let cpu = stat.cpuPercent ?? 0
+                let mem = stat.memoryUsageBytes ?? 0
+                var hist = nextMetrics[stat.id]?.history ?? []
+                hist.append(cpu)
+                if hist.count > 12 { hist.removeFirst(hist.count - 12) }
+                nextMetrics[stat.id] = ContainerMetricSample(cpuPercent: cpu, memoryBytes: mem, history: hist)
+            }
+            if liveMetrics != nextMetrics { liveMetrics = nextMetrics }
+        }
+    }
+
+    /// Slow 45 s / on-demand reads: `system df`, `system status`, registries, DNS, properties, builder, Linux machines,
+    /// and `cluster list --nodes` for per-node CPU and memory (kept between reads; the 6 s pass reads only the JSON list).
+    func refreshSlow(_ scope: SlowRefreshScope, snapshot: RuntimeConfig? = nil) async {
+        guard !SnapshotMode.isSampleMode else { return }
+        let snap = snapshot ?? config
+        guard config == snap, engine.isRunning, !scope.isEmpty else { return }
+
+        let readDF = scope.contains(.df)
+        let readHost = scope.contains(.host)
+        let readMachines = scope.contains(.machines)
+        let readNodes = scope.contains(.clusterNodes)
+
+        async let dfOut: String? = readDF ? (try? Runner.checked(snap.nativeCommand(["system", "df", "--format", "json"]), timeout: 12)) : nil
+        async let statusOut: String? = readHost ? (try? Runner.checked(snap.nativeCommand(["system", "status", "--format", "json"]), timeout: 10)) : nil
+        async let bldOut: String? = readHost ? (try? Runner.checked(snap.nativeCommand(["builder", "status", "--format", "json"]), timeout: 10)) : nil
+        async let regOut: String? = readHost ? (try? Runner.checked(snap.nativeCommand(["registry", "list", "--format", "json"]), timeout: 10)) : nil
+        async let dnsOut: String? = readHost ? (try? Runner.checked(snap.nativeCommand(["system", "dns", "list", "--format", "json"]), timeout: 10)) : nil
+        async let propOut: String? = readHost ? (try? Runner.checked(snap.nativeCommand(["system", "property", "list", "--format", "json"]), timeout: 10)) : nil
+        async let vmOut: String? = readMachines ? (try? Runner.checked(snap.nativeCommand(["machine", "list", "--format", "json"]), timeout: 10)) : nil
+        async let nodesOut: String? = readNodes ? (try? Runner.checked(snap.nativeCommand(["cluster", "list", "--nodes"]), timeout: 10)) : nil
+
+        let (dfJSON, statusJSON, bldJSON, regJSON, dnsJSON, propJSON, vmJSON, nodesTable) =
+            await (dfOut, statusOut, bldOut, regOut, dnsOut, propOut, vmOut, nodesOut)
+
+        guard config == snap else { return }
+
+        if let dfJSON, let parsed = try? SystemDiskUsage.parse(dfJSON), diskUsage != parsed {
+            diskUsage = parsed
+        }
+        if let statusJSON, let parsed = try? SystemStatusInfo.parse(statusJSON), systemStatus != parsed {
+            systemStatus = parsed
+        }
+        if let bldJSON, let parsed = try? BuilderStatus.parseJSON(bldJSON), builderStatus != parsed {
+            builderStatus = parsed
+        }
+        if let regJSON, let parsed = try? RegistryRecord.parseJSON(regJSON), registries != parsed {
+            registries = parsed
+        }
+        if let dnsJSON, let parsed = try? DNSDomainRecord.parseJSON(dnsJSON), dnsDomains != parsed {
+            dnsDomains = parsed
+        }
+        if let propJSON {
+            let parsed = ContainerDNSDefaults.inUse(properties: propJSON)
+            if dnsDefaults != parsed { dnsDefaults = parsed }
+        }
+        if let vmJSON, let parsed = try? MachineRecord.parseJSON(vmJSON), machines != parsed {
+            machines = parsed
+        }
+        // A failed read keeps the last known specs; a successful one replaces them (nodes that are gone drop out).
+        if let nodesTable, TextTable.parse(nodesTable) != nil {
+            let parsed = ClusterNodeSpecs.parse(nodesTable)
+            if clusterNodeSpecs != parsed { clusterNodeSpecs = parsed }
+        }
+        if readHost {
+            await refreshVersion()
+        }
+        if scope.contains(.all) {
+            lastSlowRefresh = Date()
+        }
+    }
+
+    private func touchedSlowScope(subject: String?, cliPreview: String, target: SwitchboardResourceID?) -> SlowRefreshScope {
+        var scope: SlowRefreshScope = [.df]
+        let lowerCLI = cliPreview.lowercased()
+        let lowerSub = subject?.lowercased() ?? ""
+
+        if lowerSub.hasPrefix("machine") || lowerCLI.contains(" machine ") { scope.insert(.machines) }
+        if lowerSub.hasPrefix("cluster") || lowerCLI.contains(" cluster ") { scope.insert(.clusterNodes) }
+        if lowerSub == "engine" || lowerSub == "builder" || lowerSub.hasPrefix("registry")
+            || lowerCLI.contains(" system ") || lowerCLI.contains(" builder ")
+            || lowerCLI.contains(" registry ") || lowerCLI.contains(" dns ") {
+            scope.insert(.host)
+        }
+        if let target {
+            scope.formUnion(slowScope(for: target))
+        }
+        if subject == nil && target == nil && lowerCLI.hasPrefix("container ") {
+            scope.formUnion(.all)
+        }
+        return scope
+    }
 
     private func rebuildTopology() {
         var subnets: [String: String] = [:]
-        if let raw = listings["network list"], let table = TextTable.parse(raw),
-           let nameIdx = table.columns.firstIndex(where: { $0.contains("NAME") }),
-           let subIdx = table.columns.firstIndex(where: { $0.contains("SUBNET") || $0.contains("CIDR") || $0.contains("ADDR") }) {
-            for row in table.rows where row.indices.contains(nameIdx) && row.indices.contains(subIdx) {
-                subnets[row[nameIdx]] = row[subIdx]
-            }
-        }
+        for net in networks where !net.subnet.isEmpty { subnets[net.name] = net.subnet }
         let next = TopologyGraph.build(
             containers: containers,
             networkSubnets: subnets,
@@ -218,106 +1057,14 @@ enum Preference {
         )
         if topology != next { topology = next }
     }
-    @ObservationIgnored private var presentation = 0
-    @ObservationIgnored private var refreshing = false
-    @ObservationIgnored private var pollTask: Task<Void, Never>?
-    @ObservationIgnored private var lastBackgroundRead = Date.distantPast
-    @ObservationIgnored private var refreshQueued = false
-    /// The CLI path `installedVersion` belongs to.
-    @ObservationIgnored var versionPath = ""
-    @ObservationIgnored var lastUpdateCheck = UserDefaults.standard.object(forKey: Preference.lastUpdateCheck) as? Date ?? .distantPast
-    @ObservationIgnored private var terminationObserver: NSObjectProtocol?
 
-    init() {
-        config = UserDefaults.standard.data(forKey: "runtime").flatMap { try? JSONDecoder().decode(RuntimeConfig.self, from: $0) } ?? RuntimeConfig()
-        // No queue: AppKit posts this on the main thread and running jobs must be canceled before the app exits.
-        terminationObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.jobs.forEach { $0.cancel() } }
-        }
-        // The store outlives the window (the menu bar extra keeps showing state), so it owns the polling.
-        pollTask = Task { [weak self] in await self?.poll() }
-    }
-    func save() {
-        UserDefaults.standard.set(try? JSONEncoder().encode(config), forKey: "runtime")
-    }
-    /// Applies edited settings: persists them, clears cached listings and reconnects.
-    func applySettings(_ edited: RuntimeConfig) {
-        guard edited != config else { return }
-        config = edited; save(); listings = [:]
-        Task { await refresh() }
-    }
-
-    // MARK: Native state
-
-    /// Reads state every 6 s while Harbor is the active app. In the background it reads only for the menu
-    /// bar extra, and only every 30 s; otherwise it waits until Harbor is active again.
-    private func poll() async {
-        while !Task.isCancelled {
-            // The release check runs beside the poll: a slow or unreachable GitHub must not hold up the state reads.
-            if NSApplication.shared.isActive { await refresh(); Task { await checkForUpdate() } }
-            else if Preference.enabled(Preference.menuBarExtra), Date().timeIntervalSince(lastBackgroundRead) >= 30 {
-                lastBackgroundRead = Date(); await refresh()
-            }
-            try? await Task.sleep(for: .seconds(6))
-        }
-    }
-    func refresh() async {
-        // A request during a read may predate a change that read cannot see, so run one more pass.
-        guard !refreshing else { refreshQueued = true; return }
-        refreshing = true; defer { refreshing = false }
-        repeat { refreshQueued = false; await readNativeState() } while refreshQueued
-    }
-    private func readNativeState() async {
-        // Picks up a CLI installed since launch, or by a different method than the configured path assumes.
-        if !FileManager.default.isExecutableFile(atPath: config.container), let found = RuntimeConfig.locate("container") { adoptCLI(found) }
-        let snapshot = config
-        guard FileManager.default.isExecutableFile(atPath: snapshot.container) else { return apply(.missingCLI, snapshot) }
-        if versionPath != snapshot.container { await refreshVersion() }
-        let list = snapshot.nativeCommand(["list", "--all", "--format", "json"])
-        let output: String
-        do { output = try await Runner.checked(list, timeout: 10) }
-        catch {
-            // One failed read is often a hiccup (a busy engine, a slow answer), not a stopped engine: ask once more
-            // before the pages switch to setup and the lists are cleared.
-            guard engine.isRunning, !Task.isCancelled else { return apply(.stopped(error.localizedDescription), snapshot) }
-            try? await Task.sleep(for: .seconds(1))
-            do { output = try await Runner.checked(list, timeout: 10) }
-            catch { return apply(.stopped(error.localizedDescription), snapshot) }
-        }
-        // The engine answered, so it runs. A list or image read that fails keeps what was shown before.
-        var rows = containers, listFailure: String?
-        do { rows = try NativeParser.containers(output) } catch { listFailure = error.localizedDescription }
-        var imageRows = images, imageFailure: String?, skipped: String?
-        do {
-            let result = try await Runner.run(snapshot.nativeCommand(["image", "list", "--format", "json"]), timeout: 10)
-            let listing = try NativeParser.imageListing(output: result.output, errorOutput: result.errorOutput, status: result.status)
-            imageRows = listing.rows; skipped = listing.skipped
-        } catch { imageFailure = error.localizedDescription }
-        apply(.running, snapshot, containers: rows, containerError: listFailure, images: imageRows, imageError: imageFailure, imageWarning: skipped)
-    }
-    /// Publishes a read unless the settings changed meanwhile. Unchanged values are not reassigned,
-    /// so the 6-second poll does not redraw views that have nothing new to show.
-    private func apply(_ state: EngineState, _ snapshot: RuntimeConfig, containers rows: [ContainerRow] = [], containerError listFailure: String? = nil,
-                       images imageRows: [ImageRow] = [], imageError failure: String? = nil, imageWarning warning: String? = nil) {
-        guard config == snapshot else { return }
-        // Read what the other pages show as soon as the engine is up, so none of them opens empty.
-        if state == .running && engine != .running { Task { await prefetchPages() } }
-        if engine != state { engine = state }
-        if containers != rows { containers = rows; rebuildTopology() }
-        if containerError != listFailure { containerError = listFailure }
-        if images != imageRows { images = imageRows }
-        if imageError != failure { imageError = failure }
-        // A failed read keeps the previous rows, and with them the previous warning.
-        if failure == nil, imageWarning != warning { imageWarning = warning }
-    }
-    /// Points Harbor at a newly found CLI.
     func adoptCLI(_ path: String) {
         guard config.container != path else { return }
         config.container = path; save()
     }
-    /// Reads the CLI's version; `--version` answers whether or not the engine runs. Read when the path changes and
-    /// whenever the engine comes up, since updating Apple Container means restarting it.
+
     func refreshVersion() async {
+        guard !SnapshotMode.isSampleMode else { return }
         let path = config.container
         versionPath = path
         let output = try? await Runner.checked(config.nativeCommand(["--version"]), timeout: 10)
@@ -325,56 +1072,52 @@ enum Preference {
         guard config.container == path, installedVersion != version else { return }
         installedVersion = version
     }
+
     func read(_ arguments: [String], timeout: TimeInterval = 20) async throws -> String {
-        try await Runner.checked(config.nativeCommand(arguments), timeout: timeout)
-    }
-    func listing(_ arguments: [String]) -> String? { listings[arguments.joined(separator: " ")] }
-    /// Reads a resource listing into `listings`, leaving it untouched when nothing changed.
-    func readListing(_ arguments: [String]) async throws {
-        let snapshot = config
-        let text = try await read(arguments, timeout: 15)
-        let key = arguments.joined(separator: " ")
-        guard config == snapshot, listings[key] != text else { return }
-        listings[key] = text
-        if key == "network list" { rebuildTopology() }
-    }
-    /// One quiet pass over every page's data; failures are left for the page itself to show.
-    private func prefetchPages() async {
-        await refreshVersion()
-        for page in Page.allCases where !page.listing.isEmpty { try? await readListing(page.listing) }
+        guard !SnapshotMode.isSampleMode else { return "" }
+        return try await Runner.checked(config.nativeCommand(arguments), timeout: timeout)
     }
 
-    // MARK: Jobs
+    // MARK: Jobs & Changes Ledger
 
     var runningJobs: [Job] { jobs.filter { $0.isRunning } }
     func isBusy(_ subject: String) -> Bool { jobs.contains { $0.subject == subject && $0.isRunning } }
 
-    /// The one path for user-triggered work. The job runs in the background; its output is kept for the
-    /// Activity list and shown in a sheet right away only when `showOutput` (logs, reports, raw commands).
     @discardableResult
-    func run(_ title: String, subject: String? = nil, showOutput: Bool = false, _ work: @escaping @MainActor (Job) async throws -> Void) -> Job? {
+    func run(_ title: String, subject: String? = nil, cliPreview: String = "", showOutput: Bool = false,
+             target: SwitchboardResourceID? = nil, _ work: @escaping @MainActor (Job) async throws -> Void) -> Job? {
         if let subject, isBusy(subject) { return nil }
-        let job = Job(title: title, subject: subject)
+        let job = Job(title: title, subject: subject, cliPreview: cliPreview)
         jobs.insert(job, at: 0)
         if jobs.count > 40 { jobs.removeLast(jobs.count - 40) }
         if showOutput { present(.output(job)) }
         job.task = Task { [self] in
-            do { try await work(job); if job.output.isEmpty { job.output = "Done." }; job.status = .succeeded }
-            catch {
+            do {
+                try await work(job)
+                if job.output.isEmpty { job.output = "Done." }
+                job.status = .succeeded
+            } catch {
                 let canceled = Task.isCancelled
                 job.note(error is CancellationError ? "Canceled." : error.localizedDescription)
                 job.status = canceled ? .canceled : .failed
             }
-            finished(job, showOutput: showOutput)
-            await refresh()
+            finished(job, showOutput: showOutput, target: target)
+            await refresh(slowScope: touchedSlowScope(subject: subject, cliPreview: cliPreview, target: target))
         }
         return job
     }
+
     @discardableResult
-    func perform(_ title: String, command: Command, subject: String? = nil, showOutput: Bool = false, timeout: TimeInterval = 120) -> Job? {
-        run(title, subject: subject, showOutput: showOutput) { [self] job in try await stream(command, into: job, timeout: timeout) }
+    func perform(_ title: String, command: Command, subject: String? = nil, cliPreview: String? = nil, showOutput: Bool = false,
+                 timeout: TimeInterval = 120, target: SwitchboardResourceID? = nil) -> Job? {
+        let preview = cliPreview ?? (command.executable == config.container
+            ? "container " + command.arguments.map(Command.quote).joined(separator: " ")
+            : command.display)
+        return run(title, subject: subject, cliPreview: preview, showOutput: showOutput, target: target) { [self] job in
+            try await stream(command, into: job, timeout: timeout)
+        }
     }
-    /// Runs `command` inside a job, appending its output as it arrives; a nonzero exit fails the job.
+
     func stream(_ command: Command, into job: Job, timeout: TimeInterval) async throws {
         let (chunks, sink) = AsyncStream.makeStream(of: String.self)
         let reader = Task { for await chunk in chunks { job.output += chunk } }
@@ -384,37 +1127,53 @@ enum Preference {
         sink.finish(); await reader.value
         guard result.status == 0 else { throw HarborError.message("Exited with code \(result.status).") }
     }
-    private func finished(_ job: Job, showOutput: Bool) {
+
+    private func finished(_ job: Job, showOutput: Bool, target: SwitchboardResourceID?) {
         changeCount += 1
         notifyIfInactive(job)
+        let tone: SBStatusKind = switch job.status {
+        case .succeeded: .ok
+        case .failed: .bad
+        case .canceled, .running: .idle
+        }
+        recordChange(
+            tone: tone,
+            text: job.status == .failed ? "\(job.title) failed" : job.title,
+            cli: job.cliPreview.isEmpty ? job.title : job.cliPreview,
+            target: target,
+            jobID: job.id,
+            canRerun: job.cliPreview.hasPrefix("container ") && !job.cliPreview.contains(" && ")
+        )
         switch job.status {
         case .failed:
-            banner = job
+            showToast("\(job.title) failed")
         case .succeeded where !(showOutput && isShowing(job)):
-            banner = job
-            Task { try? await Task.sleep(for: .seconds(4)); if banner === job { banner = nil } }
+            showToast(job.title)
         default:
             break
         }
     }
 
-    func collapseActivity() {
-        activityExpanded = false
+    func recordChange(tone: SBStatusKind, text: String, cli: String, target: SwitchboardResourceID? = nil,
+                      jobID: UUID? = nil, canRerun: Bool = false) {
+        let entry = ChangeEvent(time: Date(), tone: tone, isNew: true, text: text, cliCommand: cli,
+                                target: target, jobID: jobID, canRerun: canRerun)
+        changes.insert(entry, at: 0)
+        if changes.count > 50 { changes.removeLast(changes.count - 50) }
     }
-    func toggleActivity() {
-        let next = !activityExpanded
-        commandDeckOpen = false
-        enginePopoverOpen = false
-        activityExpanded = next
+
+    func markAllChangesSeen() {
+        for i in changes.indices { changes[i].isNew = false }
+        let now = Date()
+        lastVisitDate = now
+        UserDefaults.standard.set(now, forKey: Preference.lastVisit)
+        showToast("Marked all changes as seen")
     }
-    func toggleEnginePopover() {
-        let next = !enginePopoverOpen
-        commandDeckOpen = false
-        activityExpanded = false
-        enginePopoverOpen = next
+
+    func clearFinishedJobs() {
+        jobs.removeAll { !$0.isRunning }
     }
-    func clearFinishedJobs() { jobs.removeAll { !$0.isRunning }; banner = nil }
-    /// A job that ends while Harbor is in the background posts a notification, if it failed or took a while.
+
     private func notifyIfInactive(_ job: Job) {
         guard !NSApplication.shared.isActive, Preference.enabled(Preference.notifications), job.status != .canceled,
               job.status == .failed || Date().timeIntervalSince(job.started) >= 5 else { return }
@@ -423,118 +1182,208 @@ enum Preference {
         content.body = job.output.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
         let request = UNNotificationRequest(identifier: job.id.uuidString, content: content, trigger: nil)
         Task {
-            // macOS asks once; after that this returns the person's choice.
             let center = UNUserNotificationCenter.current()
             guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
             try? await center.add(request)
         }
     }
 
-    // MARK: Sheets (rendered inside the unified Spatial Modal overlay)
+    // MARK: Inline Exec Console (Argv-Safe, No Shell Eval)
+
+    func runInlineExec(for target: SwitchboardResourceID, rawCommand: String) async {
+        let trimmed = rawCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let parts: [String]
+        do {
+            parts = try ArgumentTokenizer.split(trimmed)
+        } catch {
+            appendExec(target: target, command: trimmed, output: error.localizedDescription, status: 1)
+            return
+        }
+        guard !parts.isEmpty else { return }
+
+        let command: Command
+        switch target {
+        case .container(let id):
+            command = config.nativeCommand(["exec", id] + parts)
+        case .clusterNode(_, let node):
+            command = config.nativeCommand(["exec", node] + parts)
+        case .machine(let name):
+            let machineArgs = parts.first == "--" ? parts : ["--"] + parts
+            command = config.nativeCommand(["machine", "run", "--name", name] + machineArgs)
+        default:
+            appendExec(target: target, command: trimmed, output: "Exec is only available on running containers, cluster nodes, and Linux machines.", status: 1)
+            return
+        }
+
+        do {
+            let res = try await Runner.run(command, timeout: 30)
+            let out = res.combined.trimmingCharacters(in: .whitespacesAndNewlines)
+            appendExec(target: target, command: trimmed, output: out.isEmpty ? "(exit \(res.status), no output)" : out, status: res.status)
+        } catch {
+            appendExec(target: target, command: trimmed, output: error.localizedDescription, status: 1)
+        }
+    }
+
+    private func appendExec(target: SwitchboardResourceID, command: String, output: String, status: Int32) {
+        var list = execHistory[target] ?? []
+        list.append(ExecHistoryEntry(command: command, output: output, exitCode: status))
+        if list.count > 16 { list.removeFirst(list.count - 16) }
+        execHistory[target] = list
+    }
+
+    // MARK: Sheets & Confirmations
+
+    private func captureFirstResponderIfNeeded() {
+        guard sheet == nil && confirmation == nil else { return }
+        if let responder = NSApp.keyWindow?.firstResponder, responder !== NSApp.keyWindow {
+            savedFirstResponder = responder
+        }
+    }
+
+    private func restoreFirstResponderIfIdle() {
+        guard sheet == nil && confirmation == nil else { return }
+        let target = savedFirstResponder
+        savedFirstResponder = nil
+        Task { @MainActor in
+            guard self.sheet == nil && self.confirmation == nil, let window = NSApp.keyWindow else { return }
+            if let view = target as? NSView, view.window === window, view.acceptsFirstResponder {
+                window.makeFirstResponder(view)
+            } else if let target, !(target is NSView), target.acceptsFirstResponder {
+                window.makeFirstResponder(target)
+            } else {
+                window.makeFirstResponder(window.contentView)
+            }
+        }
+    }
 
     func present(_ route: SheetRoute) {
-        presentation += 1
-        commandDeckOpen = false
-        enginePopoverOpen = false
+        captureFirstResponderIfNeeded()
+        hostPopoverOpen = false
+        legendPopoverOpen = false
+        commandStartersOpen = false
+        commandSelectedIndex = nil
         confirmation = nil
-        collapseActivity()
         sheet = route
+        if case .engine = route {
+            Task { await refreshSlow([.host, .df]) }
+        }
     }
+
     func dismissSheet() {
-        presentation += 1
         sheet = nil
+        restoreFirstResponderIfIdle()
     }
+
     func confirm(title: String, message: String, confirmTitle: String, destructive: Bool = true, action: @escaping @MainActor () -> Void) {
-        commandDeckOpen = false
-        enginePopoverOpen = false
-        collapseActivity()
+        captureFirstResponderIfNeeded()
+        hostPopoverOpen = false
+        legendPopoverOpen = false
+        commandStartersOpen = false
+        commandSelectedIndex = nil
         confirmation = ConfirmationRequest(title: title, message: message, confirmTitle: confirmTitle, destructive: destructive, action: action)
     }
+
     func dismissConfirmation() {
         confirmation = nil
+        restoreFirstResponderIfIdle()
     }
-    func openCommandDeck() {
-        sheet = nil
-        confirmation = nil
-        enginePopoverOpen = false
-        collapseActivity()
-        commandDeckOpen = true
-    }
-    func toggleCommandDeck() {
-        if commandDeckOpen { commandDeckOpen = false }
-        else { openCommandDeck() }
-    }
+
     private func isShowing(_ job: Job) -> Bool {
         if case .output(let shown)? = sheet { return shown === job }
         return false
     }
 
-    // MARK: Engine, containers and images
+    // MARK: Engine, Containers, Images, Builder, Networks, Volumes, Clusters, Machines
 
-    func startEngine() { perform("Start engine", command: config.nativeCommand(["system", "start", "--enable-kernel-install"]), subject: "engine", timeout: 600) }
-    func stopEngine() { perform("Stop engine", command: config.nativeCommand(["system", "stop"]), subject: "engine", timeout: 300) }
-    /// Stops and starts the engine, which then reads config.toml again (`[container.dns]`, for one).
+    func startEngine() {
+        perform("Start engine", command: config.nativeCommand(["system", "start", "--enable-kernel-install"]), subject: "engine", timeout: 600, target: .engine)
+    }
+    func stopEngine() {
+        perform("Stop engine", command: config.nativeCommand(["system", "stop"]), subject: "engine", timeout: 300, target: .engine)
+    }
     func restartEngine() {
         let snapshot = config
-        run("Restart engine", subject: "engine") { [self] job in
+        run("Restart engine", subject: "engine", cliPreview: "container system stop && container system start --enable-kernel-install", target: .engine) { [self] job in
             try await stream(snapshot.nativeCommand(["system", "stop"]), into: job, timeout: 300)
             try await stream(snapshot.nativeCommand(["system", "start", "--enable-kernel-install"]), into: job, timeout: 600)
         }
     }
-    func start(_ container: ContainerRow) { perform("Start \(container.name)", command: config.nativeCommand(["start", container.id]), subject: container.id) }
-    func stop(_ container: ContainerRow) { perform("Stop \(container.name)", command: config.nativeCommand(["stop", container.id]), subject: container.id) }
+
+    func startBuilder() {
+        perform("Start builder", command: config.nativeCommand(["builder", "start"]), subject: "builder", timeout: 300, target: .builder)
+    }
+    func stopBuilder() {
+        perform("Stop builder", command: config.nativeCommand(["builder", "stop"]), subject: "builder", timeout: 120, target: .builder)
+    }
+    func deleteBuilder(force: Bool = true) {
+        let args = force ? ["builder", "delete", "--force"] : ["builder", "delete"]
+        perform("Delete builder cache", command: config.nativeCommand(args), subject: "builder", timeout: 120, target: .builder)
+    }
+
+    func start(_ container: ContainerRow) {
+        perform("Start \(container.name)", command: config.nativeCommand(["start", container.id]), subject: container.id, target: .container(container.id))
+    }
+    func stop(_ container: ContainerRow) {
+        perform("Stop \(container.name)", command: config.nativeCommand(["stop", container.id]), subject: container.id, target: .container(container.id))
+    }
     func restart(_ container: ContainerRow) {
         let snapshot = config
-        run("Restart \(container.name)", subject: container.id) { [self] job in
-            try await stream(snapshot.nativeCommand(["stop", container.id]), into: job, timeout: 120)
+        run("Restart \(container.name)", subject: container.id, cliPreview: "container stop \(Command.quote(container.id)) && container start \(Command.quote(container.id))", target: .container(container.id)) { [self] job in
+            if container.running { try await stream(snapshot.nativeCommand(["stop", container.id]), into: job, timeout: 120) }
             try await stream(snapshot.nativeCommand(["start", container.id]), into: job, timeout: 120)
         }
     }
-    /// Deletes a container, stopping it first when it is running.
     func delete(_ container: ContainerRow) {
         let snapshot = config
-        run("Delete \(container.name)", subject: container.id) { [self] job in
+        run("Delete \(container.name)", subject: container.id, cliPreview: "container delete \(Command.quote(container.id))", target: .container(container.id)) { [self] job in
             if container.running { try await stream(snapshot.nativeCommand(["stop", container.id]), into: job, timeout: 120) }
             try await stream(snapshot.nativeCommand(["delete", container.id]), into: job, timeout: 120)
         }
+    }
+    func pruneStoppedContainers() {
+        perform("Prune stopped containers", command: config.nativeCommand(["prune"]), subject: "prune-containers", timeout: 300)
     }
     func runContainer(_ options: RunOptions) throws {
         let arguments = try options.arguments()
         perform("Run \(options.image.trimmingCharacters(in: .whitespaces))", command: config.nativeCommand(arguments), timeout: 1800)
     }
-    /// A new image from the container's filesystem (`container commit`).
     func commit(_ container: ContainerRow, as reference: String) throws {
         let arguments = try ContainerCommit.arguments(container: container.id, reference: reference)
-        perform("Commit \(container.name) to \(reference)", command: config.nativeCommand(arguments), subject: container.id, timeout: 3600)
+        perform("Commit \(container.name) to \(reference)", command: config.nativeCommand(arguments), subject: container.id, timeout: 3600, target: .container(container.id))
     }
-    /// The container's filesystem as a tar archive.
     func export(_ container: ContainerRow) {
-        let panel = NSSavePanel(); panel.title = "Export \(container.name)’s Filesystem"
+        let panel = NSSavePanel(); panel.title = "Export \(container.name)’s filesystem"
         panel.nameFieldStringValue = container.name + ".tar"; panel.allowedContentTypes = [.tarArchive]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        perform("Export \(container.name)", command: config.nativeCommand(["export", "--output", url.path, container.id]), subject: container.id, timeout: 3600)
+        perform("Export \(container.name)", command: config.nativeCommand(["export", "--output", url.path, container.id]), subject: container.id, timeout: 3600, target: .container(container.id))
     }
-    func pull(_ reference: String) { perform("Pull \(reference)", command: config.nativeCommand(["image", "pull", reference]), subject: "image " + reference, timeout: 1800) }
-    func delete(_ image: ImageRow) { perform("Delete \(image.reference)", command: config.nativeCommand(["image", "delete", image.reference]), subject: "image " + image.reference) }
+
+    func pull(_ reference: String) {
+        perform("Pull \(reference)", command: config.nativeCommand(["image", "pull", reference]), subject: "image " + reference, timeout: 1800, target: .image(reference))
+    }
+    func delete(_ image: ImageRow) {
+        perform("Delete \(image.reference)", command: config.nativeCommand(["image", "delete", image.reference]), subject: "image " + image.reference)
+    }
     func build(_ options: BuildOptions) throws {
         let arguments = try options.arguments()
-        perform("Build \(BuildOptions.entries(options.tags).first ?? "image")", command: config.nativeCommand(arguments), subject: "build " + options.context, timeout: 3600)
+        perform("Build \(BuildOptions.entries(options.tags).first ?? "image")", command: config.nativeCommand(arguments), subject: "build " + options.context, timeout: 3600, target: .builder)
     }
     func tag(_ image: ImageRow, as target: String) {
-        perform("Tag \(target)", command: config.nativeCommand(["image", "tag", image.reference, target]), subject: "image " + target)
+        perform("Tag \(target)", command: config.nativeCommand(["image", "tag", image.reference, target]), subject: "image " + target, target: .image(target))
     }
     func push(_ image: ImageRow) {
-        perform("Push \(image.reference)", command: config.nativeCommand(["image", "push", "--progress", "plain", image.reference]), subject: "image " + image.reference, timeout: 3600)
+        perform("Push \(image.reference)", command: config.nativeCommand(["image", "push", "--progress", "plain", image.reference]), subject: "image " + image.reference, timeout: 3600, target: .image(image.reference))
     }
     func save(_ images: [ImageRow]) {
-        let panel = NSSavePanel(); panel.title = "Save Images as Archive"
+        let panel = NSSavePanel(); panel.title = "Save images as archive"
         panel.nameFieldStringValue = (images.count == 1 ? images[0].repository.split(separator: "/").last.map(String.init) ?? "image" : "images") + ".tar"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         perform("Save \(images.count == 1 ? images[0].reference : "\(images.count) images")",
                 command: config.nativeCommand(["image", "save", "--output", url.path] + images.map(\.reference)), timeout: 3600)
     }
     func loadImages() {
-        let panel = NSOpenPanel(); panel.title = "Load Image Archives"; panel.allowsMultipleSelection = true
+        let panel = NSOpenPanel(); panel.title = "Load image archives"; panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [.tarArchive, .gzip, .data]
         guard panel.runModal() == .OK else { return }
         panel.urls.forEach { loadImages(from: $0) }
@@ -542,43 +1391,227 @@ enum Preference {
     func loadImages(from archive: URL) {
         perform("Load \(archive.lastPathComponent)", command: config.nativeCommand(["image", "load", "--input", archive.path]), timeout: 3600)
     }
-    /// The image's configuration and manifests, as indented JSON in the output sheet.
-    func inspect(_ image: ImageRow) {
-        let snapshot = config
-        run("Inspect \(image.reference)", showOutput: true) { job in
-            job.output = JSONText.pretty(try await Runner.checked(snapshot.nativeCommand(["image", "inspect", image.reference]), timeout: 30))
+    func pruneImages(all: Bool) {
+        perform(all ? "Prune unused images" : "Prune dangling images", command: config.nativeCommand(["image", "prune"] + (all ? ["--all"] : [])), subject: "prune-images", timeout: 600)
+    }
+
+    func createNetwork(_ options: NetworkOptions) throws {
+        perform("Create network \(options.name)", command: config.nativeCommand(try options.arguments()), subject: "network " + options.name, target: .network(options.name))
+    }
+    func deleteNetwork(_ name: String) {
+        perform("Delete network \(name)", command: config.nativeCommand(["network", "delete", name]), subject: "network " + name)
+    }
+
+    func createVolume(_ options: VolumeOptions) throws {
+        perform("Create volume \(options.name)", command: config.nativeCommand(try options.arguments()), subject: "volume " + options.name, target: .volume(options.name))
+    }
+    func deleteVolume(_ name: String) {
+        perform("Delete volume \(name)", command: config.nativeCommand(["volume", "delete", name]), subject: "volume " + name)
+    }
+    func pruneVolumes() {
+        perform("Prune unattached volumes", command: config.nativeCommand(["volume", "prune"]), subject: "prune-volumes", timeout: 300)
+    }
+
+    func createCluster(_ options: ClusterOptions) throws {
+        perform("Create cluster \(options.name)", command: config.nativeCommand(try options.arguments()), subject: "cluster " + options.name, timeout: 3600, target: .cluster(options.name))
+    }
+    func writeKubeconfig(cluster name: String) {
+        perform("Write kubeconfig for \(name)", command: config.nativeCommand(["cluster", "write-config", "--name", name]), subject: "cluster " + name, target: .cluster(name))
+    }
+    func deleteCluster(_ name: String) {
+        perform("Delete cluster \(name)", command: config.nativeCommand(["cluster", "delete", "--name", name]), subject: "cluster " + name, timeout: 300)
+    }
+
+    func openMachineInTerminal(_ name: String) {
+        openInTerminal(config.nativeCommand(["machine", "run", "--name", name]), title: "Open Linux machine \(name)")
+    }
+    func stopMachine(_ name: String) {
+        perform("Stop Linux machine \(name)", command: config.nativeCommand(["machine", "stop", name]), subject: "machine " + name, target: .machine(name))
+    }
+    func deleteMachine(_ name: String) {
+        perform("Delete Linux machine \(name)", command: config.nativeCommand(["machine", "delete", name]), subject: "machine " + name)
+    }
+
+    func logoutRegistry(_ hostname: String) {
+        perform("Log out of \(hostname)", command: config.nativeCommand(["registry", "logout", hostname]), subject: "registry " + hostname)
+    }
+
+    func confirmLogoutRegistry(_ hostname: String) {
+        confirm(
+            title: "Log out of \(hostname)?",
+            message: "Removes saved credentials from macOS Keychain.\n\nExact command:\ncontainer registry logout \(Command.quote(hostname))",
+            confirmTitle: "Log out",
+            destructive: true
+        ) {
+            self.logoutRegistry(hostname)
         }
     }
-    func pruneImages(all: Bool) {
-        perform(all ? "Remove unused images" : "Remove dangling images", command: config.nativeCommand(["image", "prune"] + (all ? ["--all"] : [])), showOutput: true, timeout: 600)
+
+    func pruneAllSafe() {
+        let snapshot = config
+        let hasCtrs = (diskUsage?.containers.reclaimable ?? 0) > 0 || containers.contains(where: { !$0.running })
+        let hasVols = (diskUsage?.volumes.reclaimable ?? 0) > 0 || volumeSummaries.contains(where: { !$0.isMounted })
+        let hasImgs = (diskUsage?.images.reclaimable ?? 0) > 0 || !imageCatalog.unused.isEmpty
+        guard hasCtrs || hasVols || hasImgs else {
+            showToast("Disk is already clean")
+            return
+        }
+        var steps: [String] = []
+        if hasCtrs { steps.append("container prune") }
+        if hasVols { steps.append("container volume prune") }
+        if hasImgs { steps.append("container image prune --all") }
+        // Remove stopped containers first so volumes and images they held become reclaimable in the same pass.
+        run("Prune all unused artifacts", subject: "prune-all", cliPreview: steps.joined(separator: " && ")) { [self] job in
+            if hasCtrs { try await stream(snapshot.nativeCommand(["prune"]), into: job, timeout: 300) }
+            if hasVols { try await stream(snapshot.nativeCommand(["volume", "prune"]), into: job, timeout: 300) }
+            if hasImgs { try await stream(snapshot.nativeCommand(["image", "prune", "--all"]), into: job, timeout: 600) }
+        }
     }
-    func createNetwork(_ options: NetworkOptions) throws {
-        perform("Create network \(options.name)", command: config.nativeCommand(try options.arguments()), subject: "network " + options.name)
-    }
-    func createVolume(_ options: VolumeOptions) throws {
-        perform("Create volume \(options.name)", command: config.nativeCommand(try options.arguments()), subject: "volume " + options.name)
-    }
-    /// Pulls the node image and boots every node, which takes minutes; the output streams into the job.
-    func createCluster(_ options: ClusterOptions) throws {
-        perform("Create cluster \(options.name)", command: config.nativeCommand(try options.arguments()), subject: "cluster " + options.name, timeout: 3600)
-    }
-    /// Names from a `--quiet` listing (`network list -q`, `volume list -q`); empty when the read fails.
+
     func names(_ listing: [String]) async -> [String] {
         guard let text = try? await read(listing + ["--quiet"], timeout: 10) else { return [] }
         return text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
-    // MARK: Container files
+    // MARK: Fault & Command Bar Dispatch
+
+    func runFaultAction(_ action: SwitchboardFault.FixAction) {
+        switch action {
+        case .startEngine:
+            startEngine()
+        case .openEngineModal:
+            present(.engine)
+        case .focusLogs(let target):
+            focus(target, subTab: .logsExec, forceTrace: true)
+        case .focusInspect(let target):
+            focus(target, subTab: .inspect, forceTrace: true)
+        case .writeKubeconfig(let cluster):
+            writeKubeconfig(cluster: cluster)
+        case .restartContainer(let id):
+            if let ctr = containers.first(where: { $0.id == id }) { restart(ctr) }
+        case .refresh:
+            Task { await refresh(slowScope: .all) }
+        }
+    }
+
+    func executeCommand(_ parsed: SwitchboardCommandParser.Parsed) {
+        commandQuery = ""
+        commandStartersOpen = false
+        commandDropdownDismissed = false
+        commandSelectedIndex = nil
+        switch parsed.action {
+        case .runContainer(let args, let image, _):
+            perform("Run \(image)", command: config.nativeCommand(args), timeout: 1800)
+        case .openRunForm(let image, let name, let hostPort):
+            openCreate(mode: .run, image: image, name: name, hostPort: hostPort, focusContainerPort: true)
+        case .openLogs(let target):
+            focus(target, subTab: .logsExec, forceTrace: true)
+        case .openShell(let target):
+            focus(target, subTab: .logsExec, forceTrace: true)
+            switch target {
+            case .container(let id):
+                if let c = containers.first(where: { $0.id == id }) {
+                    if c.running { openShell(c) }
+                    else { showToast("\(c.name) is stopped — start it before opening a shell") }
+                }
+            case .clusterNode(_, let node):
+                openInTerminal(config.nativeCommand(["exec", "--interactive", "--tty", node, "/bin/bash"]), title: "Open shell in \(node)")
+            case .machine(let name):
+                openMachineInTerminal(name)
+            default: break
+            }
+        case .pullImage(let ref):
+            pull(ref)
+        case .buildImage(let tag, let ctx):
+            let resolvedCtx = (ctx as NSString).expandingTildeInPath
+            var opts = BuildOptions(context: resolvedCtx)
+            opts.tags = [tag]
+            // A relative context such as `.` would resolve against the app's own working directory (usually `/`), not a
+            // project folder, so only an absolute folder builds directly; anything else opens the Build form.
+            if resolvedCtx.hasPrefix("/"), opts.problem == nil {
+                do {
+                    try build(opts)
+                } catch {
+                    report("Build \(tag)", error)
+                    showToast(error.localizedDescription)
+                }
+            } else {
+                buildDraftTag = tag; buildDraftContext = resolvedCtx.hasPrefix("/") ? resolvedCtx : ""
+                openCreate(mode: .build)
+            }
+        case .startContainer(let id):
+            if let c = containers.first(where: { $0.id == id }) { start(c) }
+        case .stopContainer(let id):
+            if let c = containers.first(where: { $0.id == id }) { stop(c) }
+        case .restartContainer(let id):
+            if let c = containers.first(where: { $0.id == id }) { restart(c) }
+        case .startBuilder:
+            startBuilder()
+        case .stopBuilder:
+            stopBuilder()
+        case .startMachine(let name):
+            openMachineInTerminal(name)
+        case .stopMachine(let name):
+            stopMachine(name)
+        case .startEngine:
+            startEngine()
+        case .stopEngine:
+            confirm(title: "Stop Apple Container?", message: "All running containers stop with it.", confirmTitle: "Stop engine", destructive: true) {
+                self.stopEngine()
+            }
+        case .openDisk:
+            deckMode = .disk
+            if deckHeight == .min { deckHeight = .std }
+            Task { await refreshSlow(.df) }
+        case .writeKubeconfig(let cluster):
+            writeKubeconfig(cluster: cluster)
+        case .noClusters:
+            showToast("No clusters — create a Kubernetes cluster first")
+        case .rawCLI(let args):
+            let preview = parsed.cliPreview
+            let runNow: @MainActor () -> Void = {
+                if parsed.runsInTerminal {
+                    let isAdminDNS = args.count >= 3 && args[0].lowercased() == "system"
+                        && args[1].lowercased() == "dns"
+                        && ["create", "delete", "rm"].contains(args[2].lowercased())
+                    if isAdminDNS {
+                        self.openInTerminal(self.config.nativeCommand(args), admin: true, title: preview)
+                    } else {
+                        self.openInTerminal(self.config.nativeCommand(args), title: preview)
+                    }
+                } else {
+                    self.perform("container " + args.prefix(2).joined(separator: " "), command: self.config.nativeCommand(args), showOutput: true)
+                }
+            }
+            if parsed.requiresConfirmation {
+                confirm(
+                    title: "Run destructive command?",
+                    message: "Exact command:\n\(preview)",
+                    confirmTitle: parsed.runsInTerminal ? "Open in Terminal" : "Run",
+                    destructive: true,
+                    action: runNow
+                )
+            } else {
+                runNow()
+            }
+        case .blockedClusterNodeLifecycle(let cluster, let node, let verb):
+            focus(.clusterNode(cluster: cluster, node: node), subTab: .logsExec, forceTrace: true)
+            showToast("Apple Container 1.7.1 does not allow '\(verb)' on cluster node \(node) — opened logs instead")
+        }
+    }
+
+    // MARK: Container Files, Dropped Files, Terminal, Clipboard
 
     func download(_ path: String, from container: ContainerRow) {
-        let panel = NSOpenPanel(); panel.title = "Choose Where to Save \(URL(fileURLWithPath: path).lastPathComponent)"
-        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true; panel.prompt = "Save Here"
+        let panel = NSOpenPanel(); panel.title = "Choose where to save \(URL(fileURLWithPath: path).lastPathComponent)"
+        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true; panel.prompt = "Save here"
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         do {
             let arguments = try ContainerFiles.downloadArguments(container: container.id, path: path, to: folder.path)
             perform("Copy \(URL(fileURLWithPath: path).lastPathComponent) from \(container.name)", command: config.nativeCommand(arguments), timeout: 1800)
         } catch { report("Copy from \(container.name)", error) }
     }
+
     func upload(_ files: [URL], to folder: String, in container: ContainerRow) {
         for file in files {
             do {
@@ -587,15 +1620,11 @@ enum Preference {
             } catch { report("Copy to \(container.name)", error) }
         }
     }
-    /// A failure found before anything ran, shown like any other failed job.
+
     func report(_ title: String, _ error: Error) {
         run(title) { _ in throw error }
     }
 
-    // MARK: Dropped files
-
-    /// Routes files dropped on the window: image archives are loaded and a build context or Dockerfile
-    /// opens the Build Image form. Returns false when nothing matched.
     @discardableResult
     func open(_ urls: [URL]) -> Bool {
         let archives = urls.filter { ["tar", "gz", "tgz"].contains($0.pathExtension.lowercased()) }
@@ -604,137 +1633,55 @@ enum Preference {
             return isFolder(url) || name.hasPrefix("dockerfile") || name.hasPrefix("containerfile") || name.hasSuffix(".dockerfile")
         }
         archives.forEach { loadImages(from: $0) }
-        if !archives.isEmpty { requestedPage = .images }
+        if !archives.isEmpty { col3Collapsed = false }
         if let first = builds.first { present(.build(BuildOptions(dropped: first.path))) }
         return !(archives.isEmpty && builds.isEmpty)
     }
+
     private func isFolder(_ url: URL) -> Bool {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
-    // MARK: Terminal, Finder and clipboard
+    func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
 
-    func copy(_ text: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
-    func reveal(_ path: String) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+    func reveal(_ path: String) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    func openPort(_ url: URL, for target: SwitchboardResourceID) {
+        NSWorkspace.shared.open(url)
+        recordChange(tone: .ok, text: "Opened \(url.absoluteString)", cli: "open \(Command.quote(url.absoluteString))", target: target)
+        showToast("Opened \(url.absoluteString)")
+    }
+
     func openShell(_ container: ContainerRow) {
         openInTerminal(config.nativeCommand(["exec", "--interactive", "--tty", container.id, "/bin/sh"]), title: "Open shell in \(container.name)")
     }
+
+    func openNodeShell(_ nodeName: String) {
+        openInTerminal(config.nativeCommand(["exec", "--interactive", "--tty", nodeName, "/bin/bash"]), title: "Open shell in \(nodeName)")
+    }
+
     /// The only shell path; `TerminalScript` quotes every argument and the working directory.
     func openInTerminal(_ command: Command, admin: Bool = false, title: String = "Open in Terminal") {
-        perform(title, command: Command("/usr/bin/osascript", ["-e", TerminalScript.appleScript(command, admin: admin)]))
-    }
-
-    // MARK: Spatial Orbit, Sandbox Takeover & Command Deck
-
-    private func persistSandboxState() {
-        UserDefaults.standard.set(Array(markedAgentIDs), forKey: "markedAgentIDs")
-        UserDefaults.standard.set(Array(takenOverIDs), forKey: "takenOverIDs")
-        UserDefaults.standard.set(takeoverSnapshots, forKey: "takeoverSnapshots")
-        rebuildTopology()
-    }
-
-    func toggleAgentMark(_ container: ContainerRow) {
-        if markedAgentIDs.contains(container.id) {
-            markedAgentIDs.remove(container.id)
-            takenOverIDs.remove(container.id)
+        let preview: String = if command.executable == config.container {
+            (admin ? "sudo " : "") + "container " + command.arguments.map(Command.quote).joined(separator: " ")
         } else {
-            markedAgentIDs.insert(container.id)
+            TerminalScript.shellLine(command, admin: admin)
         }
-        persistSandboxState()
+        perform(title, command: Command("/usr/bin/osascript", ["-e", TerminalScript.appleScript(command, admin: admin)]), cliPreview: preview)
     }
 
-    /// Takes human ownership of an agent sandbox: locks lease / freezes Harbor TTL and optionally commits a snapshot image.
-    func takeOver(_ container: ContainerRow, createSnapshot: Bool = false) {
-        markedAgentIDs.insert(container.id)
-        takenOverIDs.insert(container.id)
-        persistSandboxState()
-        activeLens = .orbit
-        selectedOrbitTarget = container.id
-        if createSnapshot {
-            let stamp = Int(Date().timeIntervalSince1970)
-            let safeName = container.name.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
-            let reference = "local/\(safeName.isEmpty ? "sandbox" : safeName):takeover-\(stamp)"
-            takeoverSnapshots[container.id] = reference
-            persistSandboxState()
-            do { try commit(container, as: reference) } catch { report("Snapshot \(container.name)", error) }
-        } else {
-            recordNote("Took over sandbox \(container.name) (TTL frozen)", subject: container.id)
-        }
-    }
+    // MARK: Context Export
 
-    /// Releases human takeover lock and copies a structured handoff JSON bundle for the agent.
-    func releaseTakeover(_ container: ContainerRow, recentLogs: String? = nil) {
-        takenOverIDs.remove(container.id)
-        persistSandboxState()
-        let bundle = topology.agentContextJSON(for: container.id, recentLogs: recentLogs)
-        copy(bundle)
-        recordNote("Released \(container.name) to agent (context copied)", subject: container.id)
-    }
-
-    /// Copies a deterministic JSON diagnostic bundle for a container or the whole topology.
     func copyAgentContext(for containerID: String?, recentLogs: String? = nil) {
         let json = topology.agentContextJSON(for: containerID, recentLogs: recentLogs)
         copy(json)
-        let label = containerID.flatMap { id in containers.first { $0.id == id }?.name } ?? "topology"
-        recordNote("Copied structured context for \(label)")
-    }
-
-    /// Commits a real point-in-time OCI image snapshot of an agent sandbox via `container commit`.
-    func snapshotSandbox(_ container: ContainerRow) {
-        let stamp = Int(Date().timeIntervalSince1970)
-        let safeName = container.name.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
-        let reference = "local/\(safeName.isEmpty ? "sandbox" : safeName):snap-\(stamp)"
-        takeoverSnapshots[container.id] = reference
-        persistSandboxState()
-        do { try commit(container, as: reference) } catch { report("Snapshot \(container.name)", error) }
-    }
-
-    /// Jumps to the first active agent sandbox in Orbit.
-    func focusFirstSandbox() {
-        activeLens = .orbit
-        if let sb = topology.workloads.first(where: \.isSandbox) {
-            selectedOrbitTarget = sb.id
-        }
-    }
-
-    /// Records a lightweight local event (snapshot, context copy) in the Activity list & capsule.
-    func recordNote(_ title: String, subject: String? = nil) {
-        let job = Job(title: title, subject: subject)
-        job.output = title
-        job.status = .succeeded
-        jobs.insert(job, at: 0)
-        if jobs.count > 40 { jobs.removeLast(jobs.count - 40) }
-        banner = job
-        Task { try? await Task.sleep(for: .seconds(4)); if banner === job { banner = nil } }
-    }
-
-    /// Executes an inline Command Deck string via `CommandDeckParser` (argv array only, never a shell).
-    func executeInlineCommand(_ raw: String) {
-        let intent = CommandDeckParser.parse(raw)
-        switch intent {
-        case .run(let arguments, let image):
-            perform("Run \(image)", command: config.nativeCommand(arguments), timeout: 1800)
-        case .pull(let reference):
-            pull(reference)
-        case .takeover(let name):
-            if let target = containers.first(where: { $0.name.localizedCaseInsensitiveContains(name) || $0.id == name }) {
-                activeLens = .orbit
-                selectedOrbitTarget = target.id
-                snapshotSandbox(target)
-            } else {
-                recordNote("No container matching \(name)")
-            }
-        case .exec(let name, let shell):
-            if let target = containers.first(where: { $0.name.localizedCaseInsensitiveContains(name) || $0.id == name }) {
-                openInTerminal(config.nativeCommand(["exec", "--interactive", "--tty", target.id] + shell), title: "Exec in \(target.name)")
-            } else {
-                recordNote("No container matching \(name)")
-            }
-        case .native(let arguments):
-            perform("container " + arguments.prefix(2).joined(separator: " "), command: config.nativeCommand(arguments), showOutput: true)
-        case .search:
-            break
-        }
+        let label = containerID.flatMap { id in containers.first { $0.id == id }?.name } ?? "switchboard"
+        showToast("Copied context JSON for \(label)")
     }
 }

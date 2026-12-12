@@ -304,6 +304,9 @@ public struct ClusterRecord: Identifiable, Equatable, Sendable {
         public var state: String
         public var addresses: [String]
         public var ports: [String]
+        public init(name: String, roles: [String], state: String, addresses: [String] = [], ports: [String] = []) {
+            self.name = name; self.roles = roles; self.state = state; self.addresses = addresses; self.ports = ports
+        }
         public var id: String { name }
         public var isControlPlane: Bool { roles.contains("control-plane") }
         public var running: Bool { state == "running" }
@@ -321,6 +324,13 @@ public struct ClusterRecord: Identifiable, Equatable, Sendable {
     public var state: State
     /// In configuration order: the control plane first, then `<name>-worker-<n>`.
     public var nodes: [Node]
+    public init(name: String, kubernetesVersion: String, cni: String? = nil, sharedImageStore: Bool = false,
+                removeWhenStopped: Bool = false, created: Date? = nil, labels: [String: String] = [:],
+                state: State, nodes: [Node]) {
+        self.name = name; self.kubernetesVersion = kubernetesVersion; self.cni = cni
+        self.sharedImageStore = sharedImageStore; self.removeWhenStopped = removeWhenStopped
+        self.created = created; self.labels = labels; self.state = state; self.nodes = nodes
+    }
     public var id: String { name }
     public var controlPlane: Node? { nodes.first(where: \.isControlPlane) }
     public var workers: [Node] { nodes.filter { !$0.isControlPlane } }
@@ -335,6 +345,14 @@ public struct ClusterRecord: Identifiable, Equatable, Sendable {
     }
     /// Whether `name` is one of this cluster's node containers.
     public func owns(node name: String) -> Bool { nodes.contains { $0.name == name } }
+    /// Compact label for a node inside its cluster's card: workers drop the repeated `<cluster>-` prefix (`worker-1`),
+    /// while the control plane keeps the cluster name.
+    public static func shortNodeName(_ nodeName: String, in clusterName: String) -> String {
+        let prefix = clusterName + "-"
+        return nodeName.count > prefix.count && nodeName.hasPrefix(prefix)
+            ? String(nodeName.dropFirst(prefix.count))
+            : nodeName
+    }
 }
 
 extension NativeParser {

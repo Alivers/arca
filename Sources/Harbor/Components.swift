@@ -6,17 +6,15 @@ import HarborCore
 /// output stays fast, multi-line drag selection copies clean text, and Command-F opens the system find bar.
 struct LogTextView: NSViewRepresentable {
     var text: String
-    /// Identifies where the text comes from; a new source replaces the content instead of appending.
     var source: AnyHashable
-    /// Follow the end of growing output (logs) rather than starting at the top (help, JSON).
     var followsEnd = true
-    /// Renders alternating logical-line bands and subtle row dividers for log clarity.
     var showLineChrome: Bool? = nil
 
     private var effectiveLineChrome: Bool { showLineChrome ?? followsEnd }
 
     final class Coordinator { var source: AnyHashable?; var length = 0; var lastText = "" }
     func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> NSScrollView {
         let contentStorage = NSTextContentStorage()
         let layoutManager = NSTextLayoutManager()
@@ -39,7 +37,7 @@ struct LogTextView: NSViewRepresentable {
         textView.drawsBackground = false
         textView.usesFindBar = true
         textView.isIncrementalSearchingEnabled = true
-        textView.textContainerInset = NSSize(width: 8, height: 8)
+        textView.textContainerInset = NSSize(width: 8, height: 6)
 
         let scrollView = NSScrollView()
         scrollView.drawsBackground = false
@@ -50,6 +48,7 @@ struct LogTextView: NSViewRepresentable {
         scrollView.documentView = textView
         return scrollView
     }
+
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? StyledLogTextView else { return }
         let lineChrome = effectiveLineChrome
@@ -79,8 +78,8 @@ struct LogTextView: NSViewRepresentable {
     private static let chromeParagraph: NSParagraphStyle = {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 2.5
-        style.paragraphSpacingBefore = 3.5
-        style.paragraphSpacing = 5.5
+        style.paragraphSpacingBefore = 2.5
+        style.paragraphSpacing = 3.5
         return style
     }()
     private static let plainParagraph: NSParagraphStyle = {
@@ -91,18 +90,16 @@ struct LogTextView: NSViewRepresentable {
     }()
     private static let chromeAttributes: [NSAttributedString.Key: Any] = [
         .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
-        .foregroundColor: NSColor.labelColor,
+        .foregroundColor: NSColor.sbInkNS,
         .paragraphStyle: chromeParagraph
     ]
     private static let plainAttributes: [NSAttributedString.Key: Any] = [
         .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
-        .foregroundColor: NSColor.labelColor,
+        .foregroundColor: NSColor.sbInkNS,
         .paragraphStyle: plainParagraph
     ]
 }
 
-/// TextKit 2 NSTextView subclass that draws per-logical-line alternating bands and horizontal dividers
-/// directly in the background so multi-line drag selection copies clean log lines unobstructed.
 private final class StyledLogTextView: NSTextView {
     var showLineChrome = true
     private var lineStarts: [Int] = [0]
@@ -139,13 +136,11 @@ private final class StyledLogTextView: NSTextView {
               let storage = textStorage,
               storage.length > 0 else { return }
 
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let origin = textContainerOrigin
-
         let startLocation = layoutManager.textLayoutFragment(for: CGPoint(x: 0, y: max(0, rect.minY - origin.y)))?.rangeInElement.location
             ?? contentStorage.documentRange.location
-        let bandColor = dark ? NSColor.white.withAlphaComponent(0.032) : NSColor(srgbRed: 0.12, green: 0.18, blue: 0.35, alpha: 0.036)
-        let ruleColor = dark ? NSColor.white.withAlphaComponent(0.075) : NSColor(srgbRed: 0.14, green: 0.20, blue: 0.38, alpha: 0.095)
+        let bandColor = NSColor.sbLogBandNS
+        let ruleColor = NSColor.sbLogRuleNS
 
         layoutManager.enumerateTextLayoutFragments(from: startLocation, options: [.ensuresLayout]) { fragment in
             let fragFrame = fragment.layoutFragmentFrame
@@ -162,7 +157,6 @@ private final class StyledLogTextView: NSTextView {
                 bandColor.setFill()
                 rowRect.fill()
             }
-
             ruleColor.setFill()
             CGRect(x: 0, y: rowRect.maxY - 0.5, width: bounds.width, height: 0.5).fill()
             return true
@@ -170,8 +164,7 @@ private final class StyledLogTextView: NSTextView {
     }
 
     private func lineIndex(forUTF16Offset offset: Int) -> Int {
-        var low = 0
-        var high = lineStarts.count - 1
+        var low = 0, high = lineStarts.count - 1
         while low < high {
             let mid = (low + high + 1) / 2
             if lineStarts[mid] <= offset { low = mid } else { high = mid - 1 }
@@ -189,177 +182,133 @@ private final class StyledLogTextView: NSTextView {
     }
 }
 
-/// A log or report panel: text in a lighter well, with a placeholder while empty.
+/// A log or report panel: text in a Switchboard well with a placeholder while empty.
 struct OutputPanel: View {
     var text: String
     var source: AnyHashable
     var followsEnd = true
     var placeholder = "No output."
     var showLineChrome: Bool? = nil
-    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         LogTextView(text: text, source: source, followsEnd: followsEnd, showLineChrome: showLineChrome)
-            .overlay { if text.isEmpty { Text(placeholder).foregroundStyle(Color.harborSub) } }
-            .background(scheme == .dark ? Color.black.opacity(0.22) : Color.white.opacity(0.55), in: shape)
-            .overlay { shape.strokeBorder(Color.white.opacity(scheme == .dark ? 0.1 : 0.7)).allowsHitTesting(false) }
-    }
-}
-
-/// Running or stopped, as the design's small pill: deep violet on a violet wash, or muted.
-struct StateBadge: View {
-    let state: String
-    let running: Bool
-    var body: some View {
-        Text(state.capitalized)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(running ? Color.harborLive : Color.harborSub)
-            .padding(.horizontal, 9).padding(.vertical, 3)
-            .background((running ? Color.harborLive.opacity(0.16) : Color.harborSub.opacity(0.14)), in: .capsule)
-            .contentTransition(.interpolate)
-    }
-}
-
-/// Published ports as links that open the service in the browser.
-struct PortLinks: View {
-    let mappings: [PortMapping]
-    var limit = 2
-    var running = true
-    var body: some View {
-        ForEach(mappings.prefix(limit), id: \.self) { port in
-            if let url = port.url {
-                Link(destination: url) {
-                    Label(port.label, systemImage: "arrow.up.forward").labelStyle(.titleAndIcon)
-                        .foregroundStyle(running ? Color.harborLive : Color.harborSub)
+            .overlay {
+                if text.isEmpty {
+                    Text(placeholder)
+                        .font(SBFont.mono)
+                        .foregroundStyle(Color.sbInk2)
                 }
-                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .help("Open \(url.absoluteString)")
-            } else {
-                Text(port.label).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(Color.harborSub)
             }
-        }
-        if mappings.count > limit { Text("+\(mappings.count - limit)").font(.system(size: 11)).foregroundStyle(Color.harborSub) }
+            .background(Color.sbWell, in: shape)
+            .overlay { shape.strokeBorder(Color.sbBorder, lineWidth: 1).allowsHitTesting(false) }
     }
 }
 
-/// The design's icon tile for list rows: violet on a violet wash when active, muted otherwise.
-struct RowIcon: View {
-    let systemName: String
-    var active = true
-    var body: some View {
-        Image(systemName: systemName)
-            .font(.system(size: 16, weight: .medium))
-            .foregroundStyle(active ? Color.harbor : Color.harborSub)
-            .frame(width: 34, height: 34)
-            .background((active ? Color.harbor.opacity(0.16) : Color.harborSub.opacity(0.14)), in: .rect(cornerRadius: 10, style: .continuous))
-    }
-}
-
-/// An editable list of single-line entries, such as port mappings, for spatial glass forms.
+/// Editable list of single-line entries for modal forms.
 struct EntryListEditor: View {
     struct Entry: Identifiable, Hashable { var id = UUID(); var text = "" }
     @Binding var entries: [Entry]
     let placeholder: String
     let addTitle: String
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach($entries) { $entry in
-                HStack(spacing: 8) {
-                    SpatialTextField(placeholder, text: $entry.text, monospaced: true)
+                HStack(spacing: 6) {
+                    SBFormTextField(placeholder, text: $entry.text, monospaced: true)
                     Button {
-                        withAnimation(.easeOut(duration: 0.14)) { entries.removeAll { $0.id == entry.id } }
+                        entries.removeAll { $0.id == entry.id }
                     } label: {
-                        Image(systemName: "minus.circle.fill")
-                            .foregroundStyle(Color.harborSub)
+                        Text("×").font(SBFont.bodyMedium)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     .help("Remove")
+                    .accessibilityLabel("Remove")
                 }
             }
-            Button {
-                withAnimation(.easeOut(duration: 0.14)) { entries.append(Entry()) }
-            } label: {
-                Label(addTitle, systemImage: "plus")
+            Button("+ \(addTitle)") {
+                entries.append(Entry())
             }
-            .buttonStyle(OpticalButtonStyle(tone: .neutral, compact: true))
+            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
         }
     }
 }
 
-/// Unified glass-well section used inside modal forms, replacing opaque system `.grouped` Form boxes.
-struct SpatialFormSection<Content: View>: View {
+/// Switchboard modal form section box.
+struct SBFormSection<Content: View>: View {
     let title: String
     var footer: String? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(title)
-                .font(.system(size: 11.5, weight: .bold))
-                .foregroundStyle(Color.harborInk)
+        VStack(alignment: .leading, spacing: 6) {
+            SBSectionHeader(title)
                 .padding(.horizontal, 2)
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 9) {
                 content
             }
-            .spatialWell(radius: 11, padding: 13)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.sbHairline, lineWidth: 1)
+            }
             if let footer, !footer.isEmpty {
                 Text(footer)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.harborSub)
-                    .padding(.horizontal, 3)
+                    .font(SBFont.secondary)
+                    .foregroundStyle(Color.sbInk2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 2)
             }
         }
     }
 }
 
-/// Labeled horizontal row inside a `SpatialFormSection`.
-struct SpatialFieldRow<Control: View>: View {
+/// Labeled horizontal row inside a modal form section.
+struct SBFormRow<Control: View>: View {
     let label: String
     var labelWidth: CGFloat = 114
     @ViewBuilder var control: Control
 
     init(_ label: String, labelWidth: CGFloat = 114, @ViewBuilder control: () -> Control) {
-        self.label = label
-        self.labelWidth = labelWidth
-        self.control = control()
+        self.label = label; self.labelWidth = labelWidth; self.control = control()
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Text(label)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.harborInk)
+                .font(SBFont.bodyMedium)
+                .foregroundStyle(Color.sbInk)
                 .frame(width: labelWidth, alignment: .leading)
             control
         }
     }
 }
 
-/// Recessed translucent text input matching Harbor's optical glass modals.
-struct SpatialTextField: View {
-    @Environment(\.colorScheme) private var scheme
+/// Monospace or sans input field styled strictly with Switchboard tokens.
+struct SBFormTextField: View {
     let prompt: String
     @Binding var text: String
     var monospaced: Bool = false
 
     init(_ prompt: String, text: Binding<String>, monospaced: Bool = false) {
-        self.prompt = prompt
-        self._text = text
-        self.monospaced = monospaced
+        self.prompt = prompt; self._text = text; self.monospaced = monospaced
     }
 
     var body: some View {
-        let dark = scheme == .dark
-        TextField(prompt, text: $text, prompt: Text(prompt))
+        TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(Color.sbPlaceholder))
             .textFieldStyle(.plain)
-            .font(monospaced ? .system(size: 11.5, design: .monospaced) : .system(size: 12))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
+            .font(monospaced ? SBFont.mono : SBFont.body)
+            .foregroundStyle(Color.sbInk)
+            .padding(.horizontal, 8)
+            .frame(height: 27)
             .frame(maxWidth: .infinity)
-            .background(Color.black.opacity(dark ? 0.30 : 0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.white.opacity(dark ? 0.12 : 0.72), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(Color.sbBorder, lineWidth: 1)
             }
     }
 }

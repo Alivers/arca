@@ -585,6 +585,520 @@ final class HarborCoreTests {
         XCTAssertNotNil(CommandDeckParser.preview(for: CommandDeckParser.parse("run redis:7-alpine")))
         XCTAssertNil(CommandDeckParser.preview(for: CommandDeckParser.parse("postgres")))
     }
+    func testSwitchboardParsers() throws {
+        let dfJSON = #"{"containers":{"active":1,"reclaimable":537321472,"sizeInBytes":537321472,"total":2},"images":{"active":1,"reclaimable":1530474496,"sizeInBytes":1949888512,"total":4},"volumes":{"active":1,"reclaimable":0,"sizeInBytes":1048576,"total":1}}"#
+        let df = try SystemDiskUsage.parse(dfJSON)
+        XCTAssertEqual(df.images.total, 4)
+        XCTAssertEqual(df.reclaimableBytes, 537_321_472 + 1_530_474_496)
+        XCTAssertEqual(SystemDiskUsage.formatCompact(1_530_474_496), "1.5G")
+        XCTAssertEqual(SystemDiskUsage.formatCompact(537_321_472), "537M")
+        XCTAssertEqual(SystemDiskUsage.formatCompact(0), "0 B")
+
+        // cluster list --nodes (1.7.1 table): node resources by header name.
+        let nodeTable = """
+        CLUSTER  NODE              ROLE           STATE    CPUS  MEMORY  ADDR          PORTS
+        dev      dev               control-plane  running  4     4 GB    192.168.66.2  6443
+        dev      dev-worker-1      worker         stopped  2     2 GB
+        """
+        XCTAssertEqual(ClusterNodeSpecs.parse(nodeTable), ["dev": "4 CPU · 4 GB", "dev-worker-1": "2 CPU · 2 GB"])
+        XCTAssertEqual(ClusterNodeSpecs.parse("CLUSTER  NODE  ROLE  STATE  CPUS  MEMORY  ADDR  PORTS\n"), [:])
+        XCTAssertEqual(ClusterNodeSpecs.parse("not a table"), [:])
+
+        let statusJSON = #"{"client":{"version":"1.7.1"},"host":{"architecture":"arm64","cpus":14,"operatingSystem":"Version 27.2.1"},"paths":{"appRoot":"/app","installRoot":"/opt/homebrew/"},"resources":{"containersRunning":1,"containersTotal":2,"images":4},"server":{"version":"1.7.1"},"status":"running"}"#
+        let status = try SystemStatusInfo.parse(statusJSON)
+        XCTAssertEqual(status.serverVersion, "1.7.1"); XCTAssertEqual(status.hostCPUs, 14)
+
+        let netJSON = #"[{"configuration":{"labels":{"com.apple.container.resource.role":"builtin"},"mode":"nat","name":"default"},"id":"default","status":{"ipv4Gateway":"192.168.64.1","ipv4Subnet":"192.168.64.0/24"}}]"#
+        let nets = try NetworkRecord.parseJSON(netJSON)
+        XCTAssertEqual(nets.count, 1); XCTAssertEqual(nets[0].subnet, "192.168.64.0/24"); XCTAssertTrue(nets[0].isBuiltin)
+
+        let builderJSON = #"[{"configuration":{"id":"buildkit","image":{"reference":"ghcr.io/apple/container-builder-shim/builder:0.13.3"},"resources":{"cpus":2,"memoryInBytes":2147483648}},"id":"buildkit","status":{"networks":[],"state":"stopped"}}]"#
+        let bld = try XCTUnwrap(try BuilderStatus.parseJSON(builderJSON))
+        XCTAssertEqual(bld.id, "buildkit"); XCTAssertFalse(bld.running); XCTAssertEqual(bld.cpus, 2)
+
+        let vols = try VolumeRecord.parseJSON(#"[{"name":"pgdata","driver":"local","sizeInBytes":1300000000},{"name":"cache","driver":"local","sizeInBytes":64000000}]"#)
+        XCTAssertEqual(vols.map(\.name), ["pgdata", "cache"])
+        XCTAssertEqual(vols[0].sizeLabel, "1.3G")
+
+        let machines = MachineRecord.parseTable("NAME    CREATED  IP             CPUS  MEMORY  DISK  STATE    DEFAULT\narm-ci  1d ago   192.168.64.20  4     4G      32G   running  true\n")
+        XCTAssertEqual(machines.count, 1); XCTAssertTrue(machines[0].running); XCTAssertTrue(machines[0].isDefault)
+
+        // Shapes printed by Apple Container 1.7.1 (`VolumeResource`, `PrintableMachine`, `RegistryResource`).
+        let realVols = try VolumeRecord.parseJSON(#"[{"id":"pgdata","configuration":{"name":"pgdata","driver":"local","format":"ext4","source":"/vols/pgdata/volume.img","sizeInBytes":1300000000,"labels":{},"options":{}}}]"#)
+        XCTAssertEqual(realVols.first?.name, "pgdata"); XCTAssertEqual(realVols.first?.sizeLabel, "1.3G")
+        XCTAssertEqual(realVols.first?.source, "/vols/pgdata/volume.img")
+        let realVMs = try MachineRecord.parseJSON(#"[{"id":"arm-ci","status":"running","default":true,"ipAddress":"192.168.64.20/24","cpus":4,"memory":4294967296,"diskSize":34359738368,"createdDate":"2026-12-10T08:00:00Z"}]"#)
+        XCTAssertEqual(realVMs.first?.name, "arm-ci"); XCTAssertEqual(realVMs.first?.running, true)
+        XCTAssertEqual(realVMs.first?.ip, "192.168.64.20"); XCTAssertEqual(realVMs.first?.memory, "4.3G")
+        XCTAssertEqual(realVMs.first?.isDefault, true)
+        let realRegs = try RegistryRecord.parseJSON(#"[{"id":"ghcr.io","name":"ghcr.io","username":"aliver","creationDate":"2026-12-01T00:00:00Z","modificationDate":"2026-12-01T00:00:00Z","labels":{}}]"#)
+        XCTAssertEqual(realRegs.first?.hostname, "ghcr.io"); XCTAssertEqual(realRegs.first?.username, "aliver")
+
+        let regs = RegistryRecord.parseTable("HOSTNAME  USERNAME  MODIFIED  CREATED\nghcr.io   aliver    today     today\n")
+        XCTAssertEqual(regs.first?.hostname, "ghcr.io")
+
+        let dns = try DNSDomainRecord.parseJSON(#"["container.local"]"#)
+        XCTAssertEqual(dns.first?.domain, "container.local")
+    }
+    func testSwitchboardTraceAndFaults() throws {
+        var pgDetails = ContainerDetails()
+        pgDetails.networks = [ContainerDetails.Network(name: "default", address: "192.168.64.12", aliases: ["db.container.local"])]
+        pgDetails.mounts = [ContainerDetails.Mount(kind: "volume", source: "pgdata", destination: "/var/lib/postgresql/data", readOnly: false)]
+        let pg = ContainerRow(id: "postgres", name: "postgres", image: "postgres:17", state: "running", status: "2 CPU", ports: "5432 → 5432",
+                              portMappings: [PortMapping(hostPort: 5432, containerPort: 5432)], details: pgDetails)
+        let stoppedCtr = ContainerRow(id: "redis", name: "redis", image: "redis:7", state: "stopped", status: "1 CPU", ports: "", details: ContainerDetails())
+        let unknownCtr = ContainerRow(id: "worker", name: "worker", image: "web:dev", state: "unknown", status: "1 CPU", ports: "", details: ContainerDetails())
+
+        let vols = [VolumeRecord(name: "pgdata", sizeBytes: 1_300_000_000), VolumeRecord(name: "cache", sizeBytes: 64_000_000)]
+        let summaries = SwitchboardVolumeSummary.build(volumes: vols, containers: [pg])
+        XCTAssertEqual(summaries[0].volume.name, "pgdata"); XCTAssertEqual(summaries[0].mountSummary, "rw → postgres")
+        XCTAssertEqual(summaries[1].volume.name, "cache"); XCTAssertEqual(summaries[1].mountSummary, "unused · reclaimable")
+
+        let imgs = [
+            ImageRow(reference: "docker.io/library/postgres:17", repository: "docker.io/library/postgres", tag: "17", digest: "sha256:aaa", size: "438 MB"),
+            ImageRow(reference: "docker.io/library/alpine:latest", repository: "docker.io/library/alpine", tag: "latest", digest: "sha256:bbb", size: "4 MB")
+        ]
+        let catalog = SwitchboardImageCatalog.build(images: imgs, containers: [pg], clusters: [], builder: nil)
+        XCTAssertEqual(catalog.active.count, 1); XCTAssertEqual(catalog.unused.count, 1)
+
+        let trace = SwitchboardTrace.compute(
+            origin: .container("postgres"),
+            containers: [pg],
+            networks: [NetworkRecord(name: "default", subnet: "192.168.64.0/24", isBuiltin: true)],
+            volumes: vols,
+            images: imgs,
+            clusters: [],
+            machines: [],
+            builder: nil,
+            dnsDomains: [DNSDomainRecord(domain: "container.local")],
+            registries: []
+        )
+        XCTAssertEqual(trace.relations[.volume("pgdata")], "mounts rw")
+        XCTAssertEqual(trace.relations[.image("docker.io/library/postgres:17")], "from image")
+        XCTAssertEqual(trace.relations[.network("default")], "on default")
+        XCTAssertEqual(trace.relations[.dns], "db.container.local")
+
+        // Degraded cluster + unknown-state container produce faults; stopped container does not.
+        let degradedCluster = ClusterRecord(
+            name: "dev", kubernetesVersion: "v1.32", cni: nil, sharedImageStore: true, removeWhenStopped: false,
+            created: nil, labels: [:], state: .degraded,
+            nodes: [
+                .init(name: "dev", roles: ["control-plane"], state: "running", addresses: ["192.168.67.10"], ports: []),
+                .init(name: "dev-worker-1", roles: ["worker"], state: "stopped", addresses: [], ports: [])
+            ]
+        )
+        let faults = SwitchboardFault.detect(
+            engineRunning: true, engineInstalled: true, engineStopReason: nil, unsupportedVersion: nil,
+            containers: [pg, stoppedCtr, unknownCtr], clusters: [degradedCluster], containerError: nil, imageError: nil
+        )
+        XCTAssertEqual(faults.count, 2)
+        XCTAssertEqual(faults[0].name, "worker")
+        XCTAssertEqual(faults[0].reason, "state unknown")
+        XCTAssertEqual(faults[0].primaryAction, .focusLogs(.container("worker")))
+        XCTAssertEqual(faults[0].secondaryAction, .focusInspect(.container("worker")))
+        XCTAssertEqual(faults[1].name, "dev-worker-1")
+    }
+    func testSwitchboardContainerFaultRule() {
+        // Apple Container 1.7.1 RuntimeStatus is only unknown, stopped, running, or stopping.
+        XCTAssertTrue(SwitchboardFault.isFaultedState("unknown"))
+        XCTAssertTrue(SwitchboardFault.isFaultedState(" UNKNOWN "))
+        XCTAssertFalse(SwitchboardFault.isFaultedState("running"))
+        XCTAssertFalse(SwitchboardFault.isFaultedState("stopped"))
+        XCTAssertFalse(SwitchboardFault.isFaultedState("stopping"))
+        // Legacy/non-1.7.1 heuristic strings must not fire.
+        for nonFault in ["crashed (137)", "failed", "error", "dead", "unhealthy", "restarting", "exited"] {
+            XCTAssertFalse(SwitchboardFault.isFaultedState(nonFault))
+        }
+
+        let rows = [
+            ContainerRow(id: "c1", name: "c1", image: "alpine", state: "running", status: "", ports: ""),
+            ContainerRow(id: "c2", name: "c2", image: "alpine", state: "stopped", status: "", ports: ""),
+            ContainerRow(id: "c3", name: "c3", image: "alpine", state: "stopping", status: "", ports: ""),
+            ContainerRow(id: "c4", name: "c4", image: "alpine", state: "unknown", status: "", ports: "")
+        ]
+        let faults = SwitchboardFault.detect(
+            engineRunning: true, engineInstalled: true, engineStopReason: nil, unsupportedVersion: nil,
+            containers: rows, clusters: [], containerError: nil, imageError: nil
+        )
+        XCTAssertEqual(faults.count, 1)
+        XCTAssertEqual(faults[0].name, "c4")
+        XCTAssertEqual(faults[0].reason, "state unknown")
+        XCTAssertEqual(faults[0].primaryLabel, "Logs")
+        XCTAssertEqual(faults[0].primaryAction, .focusLogs(.container("c4")))
+        XCTAssertEqual(faults[0].secondaryLabel, "Inspect")
+        XCTAssertEqual(faults[0].secondaryAction, .focusInspect(.container("c4")))
+    }
+    func testSwitchboardCommandParserAndNodeGuard() throws {
+        let web = ContainerRow(id: "web-api", name: "web-api", image: "web:dev", state: "running", status: "", ports: "")
+        let cluster = ClusterRecord(
+            name: "dev", kubernetesVersion: "v1.32", cni: nil, sharedImageStore: false, removeWhenStopped: false,
+            created: nil, labels: [:], state: .running,
+            nodes: [
+                .init(name: "dev", roles: ["control-plane"], state: "running", addresses: [], ports: []),
+                .init(name: "dev-worker-1", roles: ["worker"], state: "running", addresses: [], ports: [])
+            ]
+        )
+        let ctx = SwitchboardCommandParser.Context(containers: [web], clusters: [cluster], machines: [MachineRecord(name: "arm-ci", state: "running")])
+
+        let runMapped = try XCTUnwrap(SwitchboardCommandParser.parse("run nginx on 8089:80", context: ctx))
+        XCTAssertEqual(runMapped.cliPreview, "container run --detach --name nginx-8089 --network default --publish 8089:80 nginx")
+        XCTAssertEqual(runMapped.action, .runContainer(arguments: ["run", "--detach", "--name", "nginx-8089", "--network", "default", "--publish", "8089:80", "nginx"], image: "nginx", name: "nginx-8089"))
+
+        let logsParsed = try XCTUnwrap(SwitchboardCommandParser.parse("logs web-api", context: ctx))
+        XCTAssertEqual(logsParsed.action, .openLogs(.container("web-api")))
+
+        let shellParsed = try XCTUnwrap(SwitchboardCommandParser.parse("shell web-api", context: ctx))
+        XCTAssertEqual(shellParsed.action, .openShell(.container("web-api")))
+
+        let pullParsed = try XCTUnwrap(SwitchboardCommandParser.parse("pull alpine", context: ctx))
+        XCTAssertEqual(pullParsed.action, .pullImage(reference: "alpine:latest"))
+
+        let dfParsed = try XCTUnwrap(SwitchboardCommandParser.parse("df", context: ctx))
+        XCTAssertEqual(dfParsed.action, .openDisk)
+
+        let kcParsed = try XCTUnwrap(SwitchboardCommandParser.parse("kubeconfig", context: ctx))
+        XCTAssertEqual(kcParsed.action, .writeKubeconfig(cluster: "dev"))
+
+        // Lifecycle commands on cluster nodes MUST be refused in 1.7.1.
+        for phrase in ["stop dev-worker-1", "start dev-worker-1", "restart dev-worker-1", "container delete dev-worker-1"] {
+            let blocked = try XCTUnwrap(SwitchboardCommandParser.parse(phrase, context: ctx))
+            XCTAssertTrue(blocked.isWarning)
+            if case .blockedClusterNodeLifecycle(let clu, let nd, _) = blocked.action {
+                XCTAssertEqual(clu, "dev"); XCTAssertEqual(nd, "dev-worker-1")
+            } else {
+                XCTFail("Expected blocked cluster node lifecycle for: \(phrase)")
+            }
+        }
+
+        // Raw CLI commands only refuse exact node names; a container whose name is part of a node name is not blocked.
+        let rawStop = try XCTUnwrap(SwitchboardCommandParser.parse("container stop dev", context: SwitchboardCommandParser.Context(containers: [web], clusters: [cluster])))
+        XCTAssertTrue(rawStop.isWarning)
+        let looseCtx = SwitchboardCommandParser.Context(
+            containers: [ContainerRow(id: "worker", name: "worker", image: "web:dev", state: "running", status: "", ports: "")],
+            clusters: [cluster]
+        )
+        let stopWorker = try XCTUnwrap(SwitchboardCommandParser.parse("stop worker", context: looseCtx))
+        XCTAssertEqual(stopWorker.action, .stopContainer(id: "worker"))
+        let rawStopWorker = try XCTUnwrap(SwitchboardCommandParser.parse("container stop worker", context: looseCtx))
+        XCTAssertEqual(rawStopWorker.action, .stopContainer(id: "worker"))
+
+        // Literal quoting preserved with no shell evaluation.
+        let rawRun = try XCTUnwrap(SwitchboardCommandParser.parse("run --env 'TOKEN=$(rm -rf /)' alpine", context: ctx))
+        XCTAssertTrue(rawRun.cliPreview.contains("'TOKEN=$(rm -rf /)'"))
+    }
+    func testSwitchboardDestructiveAndInteractiveCLI() throws {
+        let web = ContainerRow(id: "web", name: "web", image: "nginx", state: "running", status: "", ports: "")
+        let ctx = SwitchboardCommandParser.Context(containers: [web])
+
+        // Destructive raw `container …` commands must require confirmation and preserve the exact command.
+        let destructiveCases = [
+            "container delete web",
+            "container rm web",
+            "container delete --all",
+            "container delete -a",
+            "container prune",
+            "container prune --all",
+            "container image prune -a",
+            "container system stop",
+            "container kill web",
+            "container stop --all",
+            "container stop -a",
+            "container registry logout ghcr.io",
+            "container volume delete pgdata",
+            "container network delete backend",
+            "container image delete alpine",
+            "container cluster delete dev",
+            "container machine delete ubuntu",
+            "container builder delete --force"
+        ]
+        for cmd in destructiveCases {
+            let parsed = try XCTUnwrap(SwitchboardCommandParser.parse(cmd, context: ctx))
+            XCTAssertTrue(parsed.requiresConfirmation)
+            XCTAssertTrue(parsed.isWarning)
+            XCTAssertEqual(parsed.cliPreview, cmd)
+            if case .rawCLI = parsed.action { } else { XCTFail("Expected rawCLI for destructive command: \(cmd)") }
+        }
+
+        // Non-destructive commands must not trigger destructive confirmation.
+        XCTAssertFalse(SwitchboardCommandParser.isDestructiveCLI(["list", "--all"]))
+        XCTAssertFalse(SwitchboardCommandParser.isDestructiveCLI(["stop", "web"]))
+        XCTAssertFalse(SwitchboardCommandParser.isDestructiveCLI(["stop", "-t", "10", "web"]))
+        XCTAssertFalse(SwitchboardCommandParser.isDestructiveCLI(["system", "status"]))
+        XCTAssertFalse(SwitchboardCommandParser.isDestructiveCLI(["run", "-a", "arm64", "alpine"]))
+
+        // Interactive flags and interactive exec must route to Terminal (never inline runner, never add --detach).
+        let terminalCases = [
+            "container run -i alpine /bin/sh",
+            "container run -t alpine /bin/sh",
+            "container run -it alpine /bin/sh",
+            "container run --interactive --tty alpine /bin/sh",
+            "container exec -it web /bin/bash",
+            "container exec -i web cat",
+            "container exec -t web top",
+            "container exec --interactive web sh",
+            "container exec --tty web top",
+            "container exec web /bin/sh",
+            "container exec web",
+            "container registry login ghcr.io",
+            "container machine run --name ubuntu"
+        ]
+        for cmd in terminalCases {
+            let parsed = try XCTUnwrap(SwitchboardCommandParser.parse(cmd, context: ctx))
+            XCTAssertTrue(parsed.runsInTerminal)
+            XCTAssertEqual(parsed.cliPreview, cmd)
+            XCTAssertFalse(parsed.cliPreview.contains("--detach"))
+        }
+
+        // Non-interactive exec and commands where `-i`/`-t` mean input/tag/time must NOT trigger Terminal routing.
+        XCTAssertFalse(SwitchboardCommandParser.requiresTerminalCLI(["exec", "web", "ls", "-la"]))
+        XCTAssertFalse(SwitchboardCommandParser.requiresTerminalCLI(["exec", "web", "ls", "-t"]))
+        XCTAssertFalse(SwitchboardCommandParser.requiresTerminalCLI(["image", "load", "-i", "/tmp/a.tar"]))
+        XCTAssertFalse(SwitchboardCommandParser.requiresTerminalCLI(["build", "-t", "app:dev", "/tmp/ctx"]))
+        XCTAssertFalse(SwitchboardCommandParser.requiresTerminalCLI(["stop", "-t", "10", "web"]))
+        let inlineExec = try XCTUnwrap(SwitchboardCommandParser.parse("container exec web ls -la", context: ctx))
+        XCTAssertFalse(inlineExec.runsInTerminal)
+        XCTAssertEqual(inlineExec.action, .rawCLI(arguments: ["exec", "web", "ls", "-la"]))
+    }
+    func testSwitchboardRunPortsAndEmptyKubeconfig() throws {
+        let emptyCtx = SwitchboardCommandParser.Context()
+
+        // Pure port token parser.
+        XCTAssertEqual(SwitchboardCommandParser.parseRunPort("8080"), .hostOnly(host: "8080"))
+        XCTAssertEqual(SwitchboardCommandParser.parseRunPort("8080:80"), .mapping(host: "8080", container: "80"))
+        XCTAssertNil(SwitchboardCommandParser.parseRunPort("0"))
+        XCTAssertNil(SwitchboardCommandParser.parseRunPort("70000"))
+        XCTAssertNil(SwitchboardCommandParser.parseRunPort("8080:"))
+        XCTAssertNil(SwitchboardCommandParser.parseRunPort("abc"))
+
+        // Explicit H:C runs directly with --publish H:C.
+        let mapped = try XCTUnwrap(SwitchboardCommandParser.parse("run nginx on 8080:80", context: emptyCtx))
+        XCTAssertEqual(mapped.action, .runContainer(
+            arguments: ["run", "--detach", "--name", "nginx-8080", "--network", "default", "--publish", "8080:80", "nginx"],
+            image: "nginx",
+            name: "nginx-8080"
+        ))
+        XCTAssertEqual(mapped.cliPreview, "container run --detach --name nginx-8080 --network default --publish 8080:80 nginx")
+
+        // Single host port opens the Run form prefilled with host port instead of guessing :80.
+        let single = try XCTUnwrap(SwitchboardCommandParser.parse("run nginx on 8080", context: emptyCtx))
+        XCTAssertEqual(single.action, .openRunForm(image: "nginx", name: "nginx-8080", hostPort: "8080"))
+        XCTAssertFalse(single.cliPreview.contains("8080:80"))
+
+        // `kubeconfig` with no clusters shows "No clusters" instead of fabricating a name.
+        let noClu = try XCTUnwrap(SwitchboardCommandParser.parse("kubeconfig", context: emptyCtx))
+        XCTAssertEqual(noClu.title, "No clusters")
+        XCTAssertTrue(noClu.isWarning)
+        XCTAssertEqual(noClu.action, .noClusters)
+    }
+    func testSwitchboardReviewEdgeCases() throws {
+        let web = ContainerRow(id: "web", name: "web", image: "nginx", state: "running", status: "", ports: "")
+        let cluster = ClusterRecord(
+            name: "cluster-dev", kubernetesVersion: "v1.35.5", state: .degraded,
+            nodes: [
+                .init(name: "cluster-dev", roles: ["control-plane"], state: "running"),
+                .init(name: "cluster-dev-worker-1", roles: ["worker"], state: "running"),
+                .init(name: "cluster-dev-worker-2", roles: ["worker"], state: "stopped")
+            ]
+        )
+        let ctx = SwitchboardCommandParser.Context(containers: [web], clusters: [cluster])
+
+        // Boolean flags `--ssh` and `--virtualization` on `container run` must not swallow `-it`.
+        XCTAssertTrue(SwitchboardCommandParser.requiresTerminalCLI(["run", "--ssh", "-it", "alpine", "/bin/sh"]))
+        XCTAssertTrue(SwitchboardCommandParser.requiresTerminalCLI(["run", "--virtualization", "-it", "alpine", "/bin/sh"]))
+        XCTAssertFalse(SwitchboardCommandParser.requiresTerminalCLI(["run", "--shm-size", "64m", "alpine"]))
+
+        // `--` terminates option parsing without breaking `exec` positional scanning.
+        XCTAssertFalse(SwitchboardCommandParser.requiresTerminalCLI(["exec", "web", "--", "ls", "-la"]))
+        XCTAssertTrue(SwitchboardCommandParser.requiresTerminalCLI(["exec", "--", "web", "/bin/sh"]))
+        XCTAssertTrue(SwitchboardCommandParser.requiresTerminalCLI(["exec", "web", "--", "/bin/sh"]))
+
+        // `container clean <id>` is a real 1.7.1 command and must not be hijacked to `.openDisk`; bare `clean` opens Disk.
+        let rawClean = try XCTUnwrap(SwitchboardCommandParser.parse("container clean web", context: ctx))
+        XCTAssertEqual(rawClean.action, .rawCLI(arguments: ["clean", "web"]))
+        let bareClean = try XCTUnwrap(SwitchboardCommandParser.parse("clean", context: ctx))
+        XCTAssertEqual(bareClean.action, .openDisk)
+
+        // Raw `container build` and `container cluster write-config` with extra flags pass through verbatim as `.rawCLI`.
+        let rawBuild = try XCTUnwrap(SwitchboardCommandParser.parse("container build --no-cache -t local/app:dev /tmp/ctx", context: ctx))
+        XCTAssertEqual(rawBuild.action, .rawCLI(arguments: ["build", "--no-cache", "-t", "local/app:dev", "/tmp/ctx"]))
+        let rawWriteConfig = try XCTUnwrap(SwitchboardCommandParser.parse("container cluster write-config --name cluster-dev --kubeconfig /tmp/kc", context: ctx))
+        XCTAssertEqual(rawWriteConfig.action, .rawCLI(arguments: ["cluster", "write-config", "--name", "cluster-dev", "--kubeconfig", "/tmp/kc"]))
+
+        // Registry ports do not corrupt the generated container name in `run <image>`.
+        let regPortRun = try XCTUnwrap(SwitchboardCommandParser.parse("run localhost:5000/my-app:v1 on 8080:80", context: ctx))
+        XCTAssertEqual(regPortRun.action, .runContainer(
+            arguments: ["run", "--detach", "--name", "my-app-8080", "--network", "default", "--publish", "8080:80", "localhost:5000/my-app:v1"],
+            image: "localhost:5000/my-app:v1",
+            name: "my-app-8080"
+        ))
+
+        // `VolumeRecord.parseTable` prefers DRIVER over TYPE in 1.7.1's `NAME  TYPE  DRIVER  OPTIONS` table.
+        let volTable = "NAME    TYPE    DRIVER  OPTIONS\npgdata  volume  local   \n"
+        let parsedVols = VolumeRecord.parseTable(volTable)
+        XCTAssertEqual(parsedVols.first?.name, "pgdata")
+        XCTAssertEqual(parsedVols.first?.driver, "local")
+
+        // `ClusterNodeSpecs.parse` ignores dash placeholders and `shortNodeName` keeps control plane named after the cluster.
+        let dashNodes = "CLUSTER  NODE          ROLE    STATE    CPUS  MEMORY  ADDR  PORTS\ndev      dev-worker-1  worker  stopped  -     -\n"
+        XCTAssertEqual(ClusterNodeSpecs.parse(dashNodes), [:])
+        XCTAssertEqual(ClusterRecord.shortNodeName("cluster-dev", in: "cluster-dev"), "cluster-dev")
+        XCTAssertEqual(ClusterRecord.shortNodeName("cluster-dev-worker-1", in: "cluster-dev"), "worker-1")
+    }
+    func testSwitchboardOfflineResetPollTiersAndDropdownSelection() throws {
+        // 1) Named volume metadata: driver/format from 1.7.1, never "virtiofs" fallback.
+        let localVol = VolumeRecord(name: "pgdata", driver: "local", format: "ext4")
+        XCTAssertEqual(localVol.sizeLabel, "local")
+        XCTAssertEqual(VolumeRecord(name: "custom", driver: "nfs").sizeLabel, "nfs")
+        XCTAssertEqual(VolumeRecord.sectionHeader(for: [localVol]), "VOLUMES · LOCAL")
+        XCTAssertEqual(VolumeRecord.sectionHeader(for: [localVol, VolumeRecord(name: "other", driver: "nfs")]), "VOLUMES")
+        XCTAssertEqual(VolumeRecord.sectionHeader(for: []), "VOLUMES")
+        let parsedVol = try XCTUnwrap(try VolumeRecord.parseJSON(#"[{"id":"pgdata","configuration":{"name":"pgdata","driver":"local","format":"ext4","source":"/vols/pgdata/volume.img"}}]"#).first)
+        XCTAssertEqual(parsedVol.driver, "local")
+        XCTAssertEqual(parsedVol.format, "ext4")
+        XCTAssertEqual(parsedVol.sizeLabel, "local")
+
+        // 2) Engine-stopped / CLI-missing offline reset clears all daemon-owned running state.
+        let live = SwitchboardDaemonState(
+            containers: [ContainerRow(id: "web", name: "web", image: "nginx", state: "running", status: "", ports: "")],
+            images: [ImageRow(reference: "nginx:alpine", repository: "nginx", tag: "alpine", digest: "sha256:1", size: "40M")],
+            networks: [NetworkRecord(name: "backend", subnet: "192.168.65.0/24")],
+            volumes: [localVol],
+            clusters: [ClusterRecord(name: "dev", kubernetesVersion: "v1.35.5", state: .running, nodes: [.init(name: "dev", roles: ["control-plane"], state: "running")])],
+            clusterNodeSpecs: ["dev": "4 CPU · 4 GB"],
+            machines: [MachineRecord(name: "ubuntu", state: "running", ip: "192.168.67.5")],
+            builderStatus: BuilderStatus(id: "buildkit", state: "running"),
+            systemStatus: SystemStatusInfo(status: "running")
+        )
+        XCTAssertTrue(live.hasAnyRunningState)
+        let offline = SwitchboardDaemonState.offlineReset()
+        XCTAssertFalse(offline.hasAnyRunningState)
+        XCTAssertTrue(offline.containers.isEmpty && offline.images.isEmpty && offline.networks.isEmpty && offline.volumes.isEmpty)
+        XCTAssertTrue(offline.clusters.isEmpty && offline.clusterNodeSpecs.isEmpty && offline.machines.isEmpty)
+        XCTAssertNil(offline.builderStatus)
+        XCTAssertNil(offline.systemStatus)
+
+        // 3) 30 s background menu-bar poll reads ONLY the container list (engine state + containers).
+        XCTAssertEqual(SwitchboardPollTier.backgroundMenuBar.commandPaths, [["list", "--all", "--format", "json"]])
+        XCTAssertFalse(SwitchboardPollTier.backgroundMenuBar.readsAuxiliaryResources)
+        XCTAssertTrue(SwitchboardPollTier.activeFast.readsAuxiliaryResources)
+        XCTAssertTrue(SwitchboardPollTier.activeFast.commandPaths.contains(["image", "list", "--format", "json"]))
+        XCTAssertTrue(SwitchboardPollTier.activeFull.commandPaths.contains(["system", "df", "--format", "json"]))
+        XCTAssertTrue(SwitchboardPollTier.activeFull.commandPaths.contains(["cluster", "list", "--nodes"]))
+
+        // 4) ⌘K dropdown selection wraps cleanly in both directions and clamps on count shrink.
+        XCTAssertNil(SwitchboardDropdownSelection.move(current: nil, step: .down, count: 0))
+        XCTAssertNil(SwitchboardDropdownSelection.move(current: 0, step: .up, count: 0))
+        XCTAssertEqual(SwitchboardDropdownSelection.move(current: nil, step: .down, count: 3), 0)
+        XCTAssertEqual(SwitchboardDropdownSelection.move(current: 0, step: .down, count: 3), 1)
+        XCTAssertEqual(SwitchboardDropdownSelection.move(current: 2, step: .down, count: 3), 0)
+        XCTAssertEqual(SwitchboardDropdownSelection.move(current: nil, step: .up, count: 3), 2)
+        XCTAssertEqual(SwitchboardDropdownSelection.move(current: 0, step: .up, count: 3), 2)
+        XCTAssertEqual(SwitchboardDropdownSelection.move(current: 2, step: .up, count: 3), 1)
+        XCTAssertEqual(SwitchboardDropdownSelection.move(current: 99, step: .down, count: 3), 0)
+        XCTAssertEqual(SwitchboardDropdownSelection.clamp(5, count: 3), 2)
+        XCTAssertEqual(SwitchboardDropdownSelection.clamp(1, count: 3), 1)
+        XCTAssertNil(SwitchboardDropdownSelection.clamp(1, count: 0))
+        XCTAssertNil(SwitchboardDropdownSelection.clamp(nil, count: 3))
+    }
+    func testSwitchboardFollowUpHelpers() throws {
+        // 1) VM metadata matches container/node "N CPU · mem" format.
+        let runningVM = MachineRecord(name: "ubuntu-dev", state: "running", ip: "192.168.67.5", cpus: "4", memory: "4 GB")
+        XCTAssertEqual(runningVM.metaSummary, "4 CPU · 4 GB · .5")
+        let stoppedVM = MachineRecord(name: "fedora-arm", state: "stopped", ip: "", cpus: "2", memory: "2 GB")
+        XCTAssertEqual(stoppedVM.metaSummary, "2 CPU · 2 GB · stopped")
+        let suffixedVM = MachineRecord(name: "legacy", state: "stopped", cpus: "4c", memory: "8 GB")
+        XCTAssertEqual(suffixedVM.metaSummary, "4 CPU · 8 GB · stopped")
+
+        // 2) Deck tab availability per resource kind (no Files on 1.7.1 cluster nodes; no unusable tabs on volumes/images/networks/engine/VMs).
+        XCTAssertEqual(SwitchboardResourceID.container("web").supportedDeckTabs, [.logsExec, .overview, .stats, .files, .inspect])
+        XCTAssertEqual(SwitchboardResourceID.clusterNode(cluster: "dev", node: "dev-worker-1").supportedDeckTabs, [.logsExec, .overview, .stats, .inspect])
+        XCTAssertFalse(SwitchboardResourceID.clusterNode(cluster: "dev", node: "dev-worker-1").supportedDeckTabs.contains(.files))
+        XCTAssertEqual(SwitchboardResourceID.cluster("dev").supportedDeckTabs, [.logsExec, .overview, .inspect])
+        XCTAssertEqual(SwitchboardResourceID.machine("ubuntu").supportedDeckTabs, [.logsExec, .overview, .inspect])
+        XCTAssertEqual(SwitchboardResourceID.engine.supportedDeckTabs, [.logsExec, .overview, .inspect])
+        XCTAssertEqual(SwitchboardResourceID.builder.supportedDeckTabs, [.logsExec, .overview, .inspect])
+        for storageOrNet in [SwitchboardResourceID.volume("pgdata"), .image("postgres:17"), .unusedImages, .network("default"), .dns, .registry("ghcr.io")] {
+            XCTAssertEqual(storageOrNet.supportedDeckTabs, [.overview, .inspect])
+        }
+
+        // 3) Relation-first readable labels for Overview and Trace chips (never backwards or doubled).
+        XCTAssertEqual(SwitchboardTrace.Link(id: .container("postgres"), name: "postgres", relation: "mounted by").readableLabel, "mounted by postgres")
+        XCTAssertEqual(SwitchboardTrace.Link(id: .network("default"), name: "default", relation: "on default").readableLabel, "network default")
+        XCTAssertEqual(SwitchboardTrace.Link(id: .dns, name: "container.local", relation: "api.container.local").readableLabel, "alias api.container.local")
+        XCTAssertEqual(SwitchboardTrace.Link(id: .image("web-api:dev"), name: "web-api:dev", relation: "from image").readableLabel, "image web-api:dev")
+        XCTAssertEqual(SwitchboardTrace.Link(id: .container("caddy-proxy"), name: "caddy-proxy", relation: "shares app-config").readableLabel, "shares app-config with caddy-proxy")
+        XCTAssertEqual(SwitchboardTrace.Link(id: .container("postgres"), name: "postgres", relation: "uses postgres (DATABASE_URL)").readableLabel, "uses postgres (DATABASE_URL)")
+        XCTAssertEqual(SwitchboardTrace.Link(id: .container("web-api"), name: "web-api", relation: "used by web-api").readableLabel, "used by web-api")
+        XCTAssertEqual(SwitchboardTrace.Link(id: .engine, name: "engine", relation: "engine").readableLabel, "engine")
+
+        // 4) Exec availability & context-accurate unavailable messages.
+        let engineExec = SwitchboardExecStatus.evaluate(target: .engine, engineRunning: true)
+        XCTAssertFalse(engineExec.available)
+        XCTAssertTrue(engineExec.unavailableMessage.lowercased().contains("not available for the engine"))
+        XCTAssertFalse(engineExec.unavailableMessage.lowercased().contains("start this resource"))
+        let runningNodeExec = SwitchboardExecStatus.evaluate(target: .clusterNode(cluster: "dev", node: "dev-worker-1"), engineRunning: true, nodeRunning: true)
+        XCTAssertTrue(runningNodeExec.available)
+        let stoppedNodeExec = SwitchboardExecStatus.evaluate(target: .clusterNode(cluster: "dev", node: "dev-worker-2"), engineRunning: true, nodeRunning: false)
+        XCTAssertFalse(stoppedNodeExec.available)
+        XCTAssertTrue(stoppedNodeExec.unavailableMessage.contains("dev"))
+        XCTAssertFalse(stoppedNodeExec.unavailableMessage.lowercased().contains("start this resource"))
+        let stoppedCtrExec = SwitchboardExecStatus.evaluate(target: .container("db-migrate"), engineRunning: true, containerRunning: false)
+        XCTAssertFalse(stoppedCtrExec.available)
+        XCTAssertTrue(stoppedCtrExec.unavailableMessage.lowercased().contains("start this container"))
+        let stoppedEngineExec = SwitchboardExecStatus.evaluate(target: .container("web"), engineRunning: false, containerRunning: true)
+        XCTAssertFalse(stoppedEngineExec.available)
+
+        // 5) Engine-stopped fault offers Details only (single primary Start engine stays in setup card).
+        let stoppedFaults = SwitchboardFault.detect(
+            engineRunning: false, engineInstalled: true, engineStopReason: nil, unsupportedVersion: nil,
+            containers: [], clusters: [], containerError: nil, imageError: nil
+        )
+        XCTAssertEqual(stoppedFaults.count, 1)
+        XCTAssertEqual(stoppedFaults[0].primaryLabel, "Details")
+        XCTAssertEqual(stoppedFaults[0].primaryAction, .openEngineModal)
+        XCTAssertNil(stoppedFaults[0].secondaryLabel)
+
+        // 6) Run draft preview tokens match executed argv exactly and include all populated fields without fabricating empty ones.
+        let emptyDraft = SwitchboardRunDraft()
+        XCTAssertNotNil(emptyDraft.problem)
+        XCTAssertEqual(emptyDraft.previewTokens().last, "<image>")
+        XCTAssertFalse(emptyDraft.previewTokens().contains("nginx:alpine"))
+
+        let fullDraft = SwitchboardRunDraft(
+            image: "nginx:alpine",
+            name: "edge-proxy",
+            hostPort: "8080",
+            containerPort: "80",
+            network: "backend",
+            volume: "app-config:/etc/app:ro",
+            cpus: "2",
+            memory: "512m",
+            env: "NODE_ENV=development, LOG_LEVEL=debug"
+        )
+        XCTAssertNil(fullDraft.problem)
+        let exactArgs = try fullDraft.runArguments()
+        XCTAssertEqual(fullDraft.previewTokens(), ["container"] + exactArgs.map(Command.quote))
+        XCTAssertTrue(exactArgs.contains("--name") && exactArgs.contains("edge-proxy"))
+        XCTAssertTrue(exactArgs.contains("--publish") && exactArgs.contains("8080:80"))
+        XCTAssertTrue(exactArgs.contains("--volume") && exactArgs.contains("app-config:/etc/app:ro"))
+        XCTAssertTrue(exactArgs.contains("--env") && exactArgs.contains("NODE_ENV=development") && exactArgs.contains("LOG_LEVEL=debug"))
+        XCTAssertTrue(exactArgs.contains("--network") && exactArgs.contains("backend"))
+        XCTAssertTrue(exactArgs.contains("--cpus") && exactArgs.contains("2"))
+        XCTAssertTrue(exactArgs.contains("--memory") && exactArgs.contains("512m"))
+
+        // Build draft keeps placeholders atomic (no unrequested quotes).
+        let emptyBuild = SwitchboardBuildDraft()
+        XCTAssertEqual(emptyBuild.previewTokens(), ["container", "build", "--progress", "plain", "<context-dir>"])
+
+        // Command token splitter keeps flags and quoted strings intact.
+        let splitTokens = SwitchboardCommandTokens.split("container run --publish 8080:80 --env 'TOKEN=$(rm -rf /)' nginx")
+        XCTAssertEqual(splitTokens, ["container", "run", "--publish", "8080:80", "--env", "'TOKEN=$(rm -rf /)'", "nginx"])
+
+        // 7) Trace bar layout fits chips without clipping and reserves room for "+N more".
+        XCTAssertEqual(SwitchboardTraceBarLayout.visibleCount(itemWidths: [80, 90, 70], availableWidth: 300), 3)
+        XCTAssertEqual(SwitchboardTraceBarLayout.visibleCount(itemWidths: [80, 90, 70, 110], availableWidth: 260, moreChipWidth: 66, spacing: 5), 2)
+        XCTAssertEqual(SwitchboardTraceBarLayout.visibleCount(itemWidths: [200, 200], availableWidth: 100, moreChipWidth: 66, spacing: 5), 0)
+    }
 }
 
 final class Chunks: @unchecked Sendable {
@@ -643,6 +1157,15 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try await suite.testCancellationTerminatesProcess()
         suite.testTopologyGraphWiresAndSandboxTakeover()
         suite.testCommandDeckParserStaysLiteral()
-        print("PASS: 30 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser")
+        try suite.testSwitchboardParsers()
+        try suite.testSwitchboardTraceAndFaults()
+        suite.testSwitchboardContainerFaultRule()
+        try suite.testSwitchboardCommandParserAndNodeGuard()
+        try suite.testSwitchboardDestructiveAndInteractiveCLI()
+        try suite.testSwitchboardRunPortsAndEmptyKubeconfig()
+        try suite.testSwitchboardReviewEdgeCases()
+        try suite.testSwitchboardOfflineResetPollTiersAndDropdownSelection()
+        try suite.testSwitchboardFollowUpHelpers()
+        print("PASS: 39 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout)")
     }
 }

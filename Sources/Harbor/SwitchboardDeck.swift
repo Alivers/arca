@@ -1,0 +1,2128 @@
+import SwiftUI
+import AppKit
+import HarborCore
+
+// MARK: - Docked Bottom Workbench Deck
+
+struct WorkbenchDeckView: View {
+    @Environment(Store.self) private var store
+    let availableHeight: CGFloat
+
+    private var deckHeightPx: CGFloat {
+        switch store.deckHeight {
+        case .min: return 34
+        case .std: return min(296, max(246, floor(availableHeight * 0.34)))
+        case .tall: return min(420, max(330, floor(availableHeight * 0.48)))
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            deckTabBar
+
+            if store.deckHeight != .min {
+                Group {
+                    switch store.deckMode {
+                    case .resource:
+                        ResourceDeckContent()
+                    case .changes:
+                        ChangesDeckContent()
+                    case .disk:
+                        DiskDeckContent()
+                    case .create:
+                        CreateDeckContent()
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.sbCanvas)
+            }
+        }
+        .frame(height: deckHeightPx)
+        .background(Color.sbSurface)
+        .overlay(alignment: .top) {
+            if store.activeTrace == nil {
+                Rectangle().fill(Color.sbDivider).frame(height: 1)
+            }
+        }
+        .accessibilityIdentifier("switchboard.deck")
+    }
+
+    private var deckTabBar: some View {
+        let changesActive = store.deckMode == .changes && store.deckHeight != .min
+        let diskActive = store.deckMode == .disk && store.deckHeight != .min
+        let createActive = store.deckMode == .create && store.deckHeight != .min
+        return HStack(alignment: .bottom, spacing: 4) {
+            ScrollView(.horizontal) {
+                HStack(alignment: .bottom, spacing: 3) {
+                    ForEach(store.pinnedTabs) { tabID in
+                        PinnedTabItem(target: tabID)
+                    }
+                }
+            }
+            .scrollIndicators(.never)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 4) {
+                Button {
+                    store.openUtility(.changes)
+                } label: {
+                    HStack(spacing: 5) {
+                        if store.unseenChangeCount > 0 {
+                            Circle()
+                                .fill(changesActive ? Color.sbOnFill : Color.sbAccent)
+                                .frame(width: 5.5, height: 5.5)
+                                .accessibilityHidden(true)
+                        }
+                        Text("Changes")
+                    }
+                }
+                .buttonStyle(SBButtonStyle(tone: changesActive ? .primary : .normal, compact: true))
+                .accessibilityLabel(store.unseenChangeCount > 0 ? "Changes, \(store.unseenChangeCount) unseen" : "Changes")
+
+                Button("Disk") {
+                    store.openUtility(.disk)
+                }
+                .buttonStyle(SBButtonStyle(tone: diskActive ? .primary : .normal, compact: true))
+
+                Button("New") {
+                    store.openUtility(.create)
+                }
+                .buttonStyle(SBButtonStyle(tone: createActive ? .primary : .normal, compact: true))
+
+                Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14).padding(.horizontal, 2)
+
+                HStack(spacing: 1) {
+                    ForEach(DeckHeight.allCases) { preset in
+                        SBSegmentButton(label: preset.rawValue, active: store.deckHeight == preset) {
+                            store.deckHeight = preset
+                        }
+                    }
+                }
+                .sbSegmentedTrack()
+            }
+            .padding(.bottom, 5)
+            .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .background(Color.sbWell)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.sbHairline).frame(height: 1)
+        }
+    }
+}
+
+private struct PinnedTabItem: View {
+    @Environment(Store.self) private var store
+    let target: SwitchboardResourceID
+
+    var body: some View {
+        let on = store.deckMode == .resource && store.activeTarget == target
+        let status = store.statusKind(for: target)
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 5, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 5, style: .continuous)
+
+        HStack(spacing: 0) {
+            Button {
+                store.focus(target, noTrace: !store.traceActive)
+            } label: {
+                HStack(spacing: 5) {
+                    if status != .none { SBStatusGlyph(status: status, size: 8) }
+                    SBTag(text: target.code)
+                    Text(store.displayName(for: target))
+                        .font(SBFont.rowName)
+                        .foregroundStyle(on ? Color.sbInk : Color.sbInk2)
+                        .lineLimit(1)
+                }
+                .padding(.leading, 8).padding(.trailing, store.pinnedTabs.count > 1 ? 4 : 8)
+                .frame(height: 27)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+
+            if store.pinnedTabs.count > 1 {
+                Button {
+                    store.closePinnedTab(target)
+                } label: {
+                    Text("×")
+                        .font(SBFont.body)
+                        .foregroundStyle(Color.sbInk2)
+                        .padding(.leading, 2).padding(.trailing, 6)
+                        .frame(height: 27)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close \(store.displayName(for: target)) tab")
+            }
+        }
+        .background(on ? Color.sbSurface : Color.clear, in: shape)
+        .overlay(alignment: .bottom) {
+            if on {
+                Rectangle().fill(Color.sbSurface).frame(height: 1.5).padding(.horizontal, 1)
+            }
+        }
+    }
+}
+
+// MARK: - Resource Mode (Header + Sub-tabs: Logs+Exec, Overview, Stats, Files, Inspect)
+
+private struct ResourceDeckContent: View {
+    @Environment(Store.self) private var store
+    @ViewState<Bool> private var confirmRemove = false
+
+    private var availableSubTabs: [DeckSubTab] {
+        store.activeTarget.supportedDeckTabs
+    }
+
+    private var effectiveSubTab: DeckSubTab {
+        availableSubTabs.contains(store.deckSubTab) ? store.deckSubTab : (availableSubTabs.first ?? .overview)
+    }
+
+    var body: some View {
+        let target = store.activeTarget
+        VStack(spacing: 0) {
+            resourceActionBar(target: target)
+
+            if let notice = resourceNotice(for: target) {
+                HStack(spacing: 8) {
+                    Text(notice.tag)
+                        .font(SBFont.monoSmallMedium)
+                        .foregroundStyle(notice.color)
+                        .fixedSize()
+                    Text(notice.message)
+                        .font(SBFont.secondary)
+                        .foregroundStyle(notice.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 4)
+                .frame(minHeight: 26)
+                .background(notice.bg)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(notice.line).frame(height: 1)
+                }
+            }
+
+            Group {
+                switch effectiveSubTab {
+                case .logsExec:
+                    DeckLogsAndExecSplit(target: target)
+                case .overview:
+                    DeckOverviewPane(target: target)
+                case .stats:
+                    DeckStatsPane(target: target)
+                case .files:
+                    DeckFilesPane(target: target)
+                case .inspect:
+                    DeckInspectPane(target: target)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onChange(of: store.activeTarget) { _, _ in confirmRemove = false }
+    }
+
+    private func resourceActionBar(target: SwitchboardResourceID) -> some View {
+        let status = store.statusKind(for: target)
+        let stateLabel = resourceStateText(for: target)
+        let subLabel = resourceSubtitle(for: target)
+        let isTracingThis = store.traceActive && store.tracedTarget == target
+        let targetName = store.displayName(for: target)
+
+        return HStack(spacing: 8) {
+            SBIcon(kind: store.iconKind(for: target), size: 13, color: status == .bad ? .sbBad : .sbInk2)
+            SBTag(text: target.code)
+            Text(targetName)
+                .font(SBFont.deckTitle)
+                .foregroundStyle(Color.sbInk)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            if status != .none {
+                HStack(spacing: 4) {
+                    SBStatusGlyph(status: status, size: 8.5, decorative: true)
+                    Text(stateLabel)
+                        .font(SBFont.monoSmall)
+                        .foregroundStyle(stateColor(for: status))
+                }
+                .fixedSize()
+            }
+
+            if !subLabel.isEmpty {
+                Text(subLabel)
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            resourceButtons(for: target)
+
+            if isTracingThis {
+                Button {
+                    store.clearTrace()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .accessibilityHidden(true)
+                        Text("Tracing")
+                    }
+                    .font(SBFont.buttonCompact)
+                    .foregroundStyle(Color.sbAccent)
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(Color.sbAccentSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("Clear active signal trace")
+                .accessibilityLabel("Clear trace")
+                .accessibilityIdentifier("deck.traceButton")
+            } else {
+                Button {
+                    store.traceActiveResource()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .accessibilityHidden(true)
+                        Text("Trace")
+                    }
+                }
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .fixedSize()
+                .help("Trace \(targetName) connections across columns")
+                .accessibilityLabel("Trace \(targetName)")
+                .accessibilityIdentifier("deck.traceButton")
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 2) {
+                ForEach(availableSubTabs) { tab in
+                    SBSegmentButton(label: tab.rawValue, active: effectiveSubTab == tab) {
+                        store.deckSubTab = tab
+                    }
+                }
+            }
+            .sbSegmentedTrack()
+            .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .background(Color.sbSurface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.sbHairline).frame(height: 1)
+        }
+    }
+
+    @ViewBuilder
+    private func resourceButtons(for target: SwitchboardResourceID) -> some View {
+        HStack(spacing: 5) {
+            switch target {
+            case .container(let id):
+                if let c = store.containers.first(where: { $0.id == id }) {
+                    let busy = store.isBusy(c.id)
+                    let bad = SwitchboardFault.isFaultedState(c.state)
+                    if c.running, let port = c.portMappings.first(where: { $0.url != nil }), let url = port.url {
+                        Button("Open :\(String(port.hostPort)) ↗") { store.openPort(url, for: target) }
+                            .buttonStyle(SBButtonStyle(tone: .plug, compact: true))
+                    }
+                    Button(c.running ? "Stop" : "Start") {
+                        c.running ? store.stop(c) : store.start(c)
+                    }
+                    .buttonStyle(SBButtonStyle(tone: (!c.running && !bad) ? .primary : .normal, compact: true))
+                    .disabled(busy)
+
+                    if confirmRemove {
+                        inlineConfirm(label: "Remove \(c.name)?") {
+                            confirmRemove = false
+                            store.delete(c)
+                        }
+                    } else {
+                        Button("Remove") { confirmRemove = true }
+                            .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                            .disabled(busy)
+                    }
+                }
+            case .clusterNode(let cluName, _):
+                // Strictly Apple Container 1.7.1: NO node start/stop/restart/delete.
+                let busy = store.isBusy("cluster " + cluName)
+                Button("Write kubeconfig") { store.writeKubeconfig(cluster: cluName) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .disabled(busy)
+            case .cluster(let name):
+                let busy = store.isBusy("cluster " + name)
+                Button("Write kubeconfig") { store.writeKubeconfig(cluster: name) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .disabled(busy)
+                if confirmRemove {
+                    inlineConfirm(label: "Delete \(name)?") {
+                        confirmRemove = false
+                        store.deleteCluster(name)
+                    }
+                } else {
+                    Button("Delete") { confirmRemove = true }
+                        .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                        .disabled(busy)
+                }
+            case .machine(let name):
+                if let vm = store.machines.first(where: { $0.name == name }) {
+                    let busy = store.isBusy("machine " + name)
+                    Button(vm.running ? "Stop machine" : "Start machine") {
+                        vm.running ? store.stopMachine(name) : store.openMachineInTerminal(name)
+                    }
+                    .buttonStyle(SBButtonStyle(tone: vm.running ? .normal : .primary, compact: true))
+                    .disabled(busy)
+                }
+            case .image(let ref):
+                if let img = store.images.first(where: { ImageReference.sameImage($0.reference, ref) }) {
+                    let busy = store.isBusy("image " + img.reference)
+                    Button("Run container") { store.openCreate(mode: .run, image: img.reference) }
+                        .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+                    Button("Tag") { store.present(.tag(img)) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    if confirmRemove {
+                        inlineConfirm(label: "Delete image?") {
+                            confirmRemove = false
+                            store.delete(img)
+                        }
+                    } else {
+                        Button("Delete") { confirmRemove = true }
+                            .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                            .disabled(busy)
+                    }
+                }
+            case .unusedImages:
+                let pruneBusy = store.isBusy("prune-images") || store.isBusy("prune-all")
+                Button("Prune all unused") {
+                    store.confirm(title: "Prune all unused images?", message: "Runs container image prune --all. Active images stay protected.", confirmTitle: "Prune images", destructive: true) {
+                        store.pruneImages(all: true)
+                    }
+                }
+                .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                .disabled(store.imageCatalog.unused.isEmpty || pruneBusy || !store.engine.isRunning)
+            case .volume(let name):
+                let busy = store.isBusy("volume " + name)
+                if confirmRemove {
+                    inlineConfirm(label: "Delete \(name)?") {
+                        confirmRemove = false
+                        store.deleteVolume(name)
+                    }
+                } else {
+                    Button("Delete volume") { confirmRemove = true }
+                        .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                        .disabled(busy)
+                }
+            case .engine:
+                Button("Engine & DNS") { store.present(.engine) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                Button("All \(NativeOperation.all.count) CLI") { store.present(.catalog) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            case .builder:
+                let running = store.builderStatus?.running == true
+                let busy = store.isBusy("builder")
+                Button(running ? "Stop builder" : "Start builder") {
+                    running ? store.stopBuilder() : store.startBuilder()
+                }
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .disabled(busy || !store.engine.isRunning)
+            case .dns:
+                Button("Edit defaults") { store.present(.engine) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            case .registry(let host):
+                let activeHost = host.isEmpty ? (store.registries.first?.hostname ?? "") : host
+                let hasSavedLogin = !activeHost.isEmpty && store.registries.contains(where: { $0.hostname == activeHost })
+                if let op = NativeOperation.named("registry login") {
+                    Button(hasSavedLogin ? "Add registry…" : "Log in") { store.present(.operation(NativeRequest(op))) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                }
+                if hasSavedLogin {
+                    let busy = store.isBusy("registry " + activeHost)
+                    Button(busy ? "Logging out…" : "Log out") {
+                        store.confirmLogoutRegistry(activeHost)
+                    }
+                    .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                    .disabled(busy || !store.engine.isRunning)
+                }
+            case .network(let name):
+                Button("+ Run here") { store.openCreate(mode: .run, network: name) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            }
+        }
+        .fixedSize()
+    }
+
+    private func inlineConfirm(label: String, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 5) {
+            Text(label).font(SBFont.secondaryMedium).foregroundStyle(Color.sbBad)
+            Button("Cancel") { confirmRemove = false }
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            Button("Confirm", action: action)
+                .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+        }
+        .padding(.horizontal, 6).padding(.vertical, 2)
+        .background(Color.sbBadSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.sbBadLine, lineWidth: 1)
+        }
+    }
+
+    private func stateColor(for status: SBStatusKind) -> Color {
+        switch status {
+        case .ok: .sbOk
+        case .warn: .sbWarn
+        case .bad: .sbBad
+        case .idle, .none: .sbInk2
+        }
+    }
+
+    private func resourceStateText(for target: SwitchboardResourceID) -> String {
+        if !store.engine.isRunning {
+            switch target {
+            case .engine:
+                switch store.engine {
+                case .checking: return "connecting"
+                case .missingCLI: return "not installed"
+                case .stopped, .running: return "stopped"
+                }
+            case .builder, .container, .cluster, .clusterNode, .machine:
+                return "unknown"
+            default:
+                return ""
+            }
+        }
+        switch target {
+        case .engine: return "running"
+        case .builder: return store.builderStatus?.state ?? "stopped"
+        case .container(let id): return store.containers.first { $0.id == id }?.state ?? "stopped"
+        case .cluster(let name): return store.clusters.first { $0.name == name }?.stateText ?? "stopped"
+        case .clusterNode(let clu, let node):
+            return store.clusters.first { $0.name == clu }?.nodes.first { $0.name == node }?.state ?? "stopped"
+        case .machine(let name): return store.machines.first { $0.name == name }?.state ?? "stopped"
+        default: return ""
+        }
+    }
+
+    private func resourceSubtitle(for target: SwitchboardResourceID) -> String {
+        switch target {
+        case .container(let id):
+            guard let c = store.containers.first(where: { $0.id == id }) else { return "" }
+            let net = c.details?.networks.first
+            let parts = [net.map { "net \($0.name)" }, net.flatMap { $0.address.isEmpty ? nil : $0.address }, c.status].compactMap { $0 }
+            return parts.joined(separator: " · ")
+        case .engine:
+            return [store.installedVersion, store.systemStatus?.hostArch, store.systemStatus?.hostOS].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        case .builder:
+            return store.builderStatus?.summary ?? "BuildKit"
+        case .volume(let name):
+            return store.volumeSummaries.first { $0.volume.name == name }?.mountSummary ?? ""
+        case .image(let ref):
+            return store.images.first { ImageReference.sameImage($0.reference, ref) }?.size ?? ""
+        case .cluster(let name):
+            return store.clusters.first { $0.name == name }?.kubernetesVersion ?? ""
+        case .clusterNode(let clu, let node):
+            let addr = store.clusters.first { $0.name == clu }?.nodes.first { $0.name == node }?.addresses.first ?? ""
+            return [clu, addr].filter { !$0.isEmpty }.joined(separator: " · ")
+        case .machine(let name):
+            return store.machines.first { $0.name == name }?.metaSummary ?? ""
+        case .network(let name):
+            return store.effectiveNetworks.first { $0.name == name }?.subnet ?? ""
+        case .dns:
+            return "~/.config/container/config.toml"
+        case .registry:
+            return "macOS Keychain"
+        case .unusedImages:
+            return "\(store.imageCatalog.unused.count) unreferenced images"
+        }
+    }
+
+    private func resourceNotice(for target: SwitchboardResourceID) -> (tag: String, message: String, color: Color, bg: Color, line: Color)? {
+        switch target {
+        case .clusterNode:
+            return ("K8S NODE", "Cluster nodes in Apple Container 1.7.1 support logs, stats, inspect, and shell only (no node start/stop/restart).", .sbInk2, .sbWell, .sbHairline)
+        default:
+            return nil
+        }
+    }
+}
+
+// MARK: - Sub-Tab 1: Logs + Exec Side-by-Side (58% / 42%)
+
+private struct DeckLogsAndExecSplit: View {
+    @Environment(Store.self) private var store
+    let target: SwitchboardResourceID
+
+    @ViewState<String> private var logText = ""
+    @ViewState<String> private var logFilter = ""
+    @ViewState<Bool> private var followLogs = false
+    @ViewState<Int> private var reloadToken = 0
+    @ViewState<UUID> private var logSource = UUID()
+
+    @ViewState<String> private var execDraft = ""
+    @ViewState<Bool> private var execBusy = false
+
+    private struct LogKey: Hashable {
+        let id: SwitchboardResourceID
+        let follow: Bool
+        let reload: Int
+        let engineRunning: Bool
+    }
+
+    private var execStatus: SwitchboardExecStatus {
+        let ctrRunning: Bool = if case .container(let id) = target {
+            store.containers.first { $0.id == id }?.running == true
+        } else { false }
+        let nodeRunning: Bool = if case .clusterNode(let clu, let node) = target {
+            store.clusters.first { $0.name == clu }?.nodes.first { $0.name == node }?.running == true
+        } else { false }
+        let vmRunning: Bool = if case .machine(let name) = target {
+            store.machines.first { $0.name == name }?.running == true
+        } else { false }
+        return SwitchboardExecStatus.evaluate(
+            target: target,
+            engineRunning: store.engine.isRunning,
+            containerRunning: ctrRunning,
+            nodeRunning: nodeRunning,
+            machineRunning: vmRunning
+        )
+    }
+
+    private var canExec: Bool { execStatus.available }
+
+    private var logCommandArgs: [String]? {
+        switch target {
+        case .container(let id):
+            return ["logs", "-n", "300"] + (followLogs ? ["--follow"] : []) + [id]
+        case .clusterNode(_, let node):
+            return ["logs", "-n", "300"] + (followLogs ? ["--follow"] : []) + [node]
+        case .builder:
+            let bid = store.builderStatus?.id ?? "buildkit"
+            return ["logs", "-n", "300"] + (followLogs ? ["--follow"] : []) + [bid]
+        case .machine(let name):
+            return ["machine", "logs", "-n", "300"] + (followLogs ? ["--follow"] : []) + [name]
+        case .engine:
+            return ["system", "logs", "--last", "5m"] + (followLogs ? ["--follow"] : [])
+        case .cluster(let name):
+            if let cp = store.clusters.first(where: { $0.name == name })?.controlPlane {
+                return ["logs", "-n", "200"] + (followLogs ? ["--follow"] : []) + [cp.name]
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private var logCommandPreview: String {
+        guard let args = logCommandArgs else { return "no live log stream for \(target.code)" }
+        return "container " + args.map(Command.quote).joined(separator: " ")
+    }
+
+    private var filteredLogText: String {
+        let q = logFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return logText }
+        return logText.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { $0.localizedCaseInsensitiveContains(q) }
+            .joined(separator: "\n")
+    }
+
+    private var execPresets: [String] {
+        switch target {
+        case .clusterNode: return ["crictl ps", "uptime", "df -h"]
+        case .machine: return ["uname -a", "uptime", "df -h"]
+        default: return ["ps", "env", "uptime", "df -h"]
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let leftW = floor(geo.size.width * 0.58)
+            let rightW = geo.size.width - leftW
+
+            HStack(spacing: 0) {
+                // LEFT: Live Logs (58%)
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        Text("$").font(SBFont.monoSmallMedium).foregroundStyle(Color.sbAccent)
+                        Text(logCommandPreview)
+                            .font(SBFont.monoSmall)
+                            .foregroundStyle(Color.sbInk2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        TextField(
+                            "Filter logs",
+                            text: $logFilter,
+                            prompt: Text("Filter logs…").foregroundStyle(Color.sbPlaceholder)
+                        )
+                            .textFieldStyle(.plain)
+                            .font(SBFont.monoSmall)
+                            .foregroundStyle(Color.sbInk)
+                            .padding(.horizontal, 6).frame(width: 120, height: 21)
+                            .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.sbHairline, lineWidth: 1)
+                            }
+                        Button(followLogs ? "FOLLOW" : "TAIL") { followLogs.toggle() }
+                            .buttonStyle(SBButtonStyle(tone: followLogs ? .primary : .normal, compact: true))
+                            .help("Toggle streaming follow (--follow)")
+                            .disabled(!store.engine.isRunning)
+                        Button { reloadToken += 1 } label: { Image(systemName: "arrow.clockwise").font(.system(size: 11)) }
+                            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                            .help("Reload logs")
+                            .accessibilityLabel("Reload logs")
+                            .disabled(!store.engine.isRunning)
+                        Button { store.copy(filteredLogText); store.showToast("Copied logs") } label: {
+                            Image(systemName: "doc.on.doc").font(.system(size: 11))
+                        }
+                        .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                        .help("Copy logs")
+                        .accessibilityLabel("Copy logs")
+                        .disabled(filteredLogText.isEmpty)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 28)
+                    .background(Color.sbWell)
+                    .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+
+                    LogTextView(
+                        text: filteredLogText,
+                        source: "\(logSource.uuidString):\(logFilter)",
+                        followsEnd: true,
+                        showLineChrome: true
+                    )
+                    .overlay {
+                        if !store.engine.isRunning {
+                            Text("Engine is stopped — start Apple Container to stream logs.")
+                                .font(SBFont.mono)
+                                .foregroundStyle(Color.sbInk2)
+                        } else if filteredLogText.isEmpty {
+                            Text("No log output for \(store.displayName(for: target)).")
+                                .font(SBFont.mono)
+                                .foregroundStyle(Color.sbInk2)
+                        }
+                    }
+                }
+                .frame(width: leftW)
+                .background(Color.sbWell)
+                .overlay(alignment: .trailing) { Rectangle().fill(Color.sbHairline).frame(width: 1) }
+
+                // RIGHT: Interactive Exec Console + Terminal ↗ (42%)
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        Text(canExec ? "Exec · \(store.displayName(for: target))" : "Exec unavailable")
+                            .font(SBFont.monoSmall)
+                            .foregroundStyle(Color.sbInk2)
+                            .lineLimit(1)
+
+                        if canExec {
+                            ScrollView(.horizontal) {
+                                HStack(spacing: 4) {
+                                    ForEach(execPresets, id: \.self) { cmd in
+                                        SBMicroChip(kind: .plain) {
+                                            runExec(cmd)
+                                        } label: {
+                                            Text(cmd)
+                                        }
+                                        .disabled(execBusy)
+                                    }
+                                }
+                            }
+                            .scrollIndicators(.never)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if canExec {
+                            Button("Terminal ↗") { openTerminal() }
+                                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                .help("Open interactive shell in Terminal.app")
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 28)
+                    .background(Color.sbCanvas)
+                    .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+
+                    if canExec {
+                        HStack(spacing: 7) {
+                            Text("harbor ›")
+                                .font(SBFont.monoMedium)
+                                .foregroundStyle(Color.sbAccent)
+                            TextField(
+                                "Command",
+                                text: $execDraft,
+                                prompt: Text("ps, env, uptime, df -h, ls…").foregroundStyle(Color.sbPlaceholder)
+                            )
+                                .textFieldStyle(.plain)
+                                .font(SBFont.mono)
+                                .foregroundStyle(Color.sbInk)
+                                .disabled(execBusy)
+                                .onSubmit { runExec(execDraft) }
+                            if execBusy {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Button("Run ↵") { runExec(execDraft) }
+                                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                .disabled(execBusy || execDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 31)
+                        .background(Color.sbSurface)
+                        .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+                    }
+
+                    let entries = Array((store.execHistory[target] ?? []).suffix(6))
+                    if entries.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(canExec
+                                 ? "Run a command above (argv-safe, no shell eval) or pick a quick probe. Use Terminal ↗ for an interactive TTY."
+                                 : execStatus.unavailableMessage)
+                                .font(SBFont.secondary)
+                                .foregroundStyle(Color.sbInk2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 7) {
+                                ForEach(entries) { entry in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text("$ \(entry.command)")
+                                                .font(SBFont.monoMedium)
+                                                .foregroundStyle(Color.sbAccent)
+                                            if entry.exitCode != 0 {
+                                                Text("exit \(entry.exitCode)")
+                                                    .font(SBFont.monoSmallMedium)
+                                                    .foregroundStyle(Color.sbBad)
+                                                    .padding(.horizontal, 5).frame(height: 17)
+                                                    .background(Color.sbBadSoft, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                            }
+                                        }
+                                        Text(entry.output)
+                                            .font(SBFont.mono)
+                                            .foregroundStyle(entry.exitCode == 0 ? Color.sbInk : Color.sbBad)
+                                            .textSelection(.enabled)
+                                            .padding(.leading, 9)
+                                            .overlay(alignment: .leading) {
+                                                Rectangle().fill(Color.sbRail).frame(width: 1)
+                                            }
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                        }
+                    }
+                }
+                .frame(width: rightW)
+                .background(Color.sbCanvas)
+            }
+        }
+        .task(id: LogKey(id: target, follow: followLogs, reload: reloadToken, engineRunning: store.engine.isRunning)) {
+            await loadLogs()
+        }
+    }
+
+    private func runExec(_ cmd: String) {
+        let trimmed = cmd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, canExec, !execBusy else { return }
+        execDraft = ""
+        execBusy = true
+        Task {
+            defer { execBusy = false }
+            await store.runInlineExec(for: target, rawCommand: trimmed)
+        }
+    }
+
+    private func openTerminal() {
+        switch target {
+        case .container(let id):
+            if let c = store.containers.first(where: { $0.id == id }) { store.openShell(c) }
+        case .clusterNode(_, let node):
+            store.openNodeShell(node)
+        case .machine(let name):
+            store.openMachineInTerminal(name)
+        default: break
+        }
+    }
+
+    private static let kept = 1_000_000
+    private func loadLogs() async {
+        logText = ""; logSource = UUID()
+        guard store.engine.isRunning else { return }
+        if SnapshotMode.isSampleMode {
+            logText = SnapshotSampleData.logs(for: target)
+            return
+        }
+        guard let args = logCommandArgs else { return }
+        let (chunks, sink) = AsyncStream.makeStream(of: String.self)
+        let reader = Task {
+            for await chunk in chunks {
+                logText += chunk
+                if logText.utf16.count > Self.kept {
+                    logText = "[Earlier lines dropped]\n" + String(logText.suffix(Self.kept / 2))
+                }
+            }
+        }
+        let command = store.config.nativeCommand(args)
+        let limit: UInt64 = followLogs ? 256 * 1_048_576 : Runner.outputLimit
+        do { _ = try await Runner.run(command, timeout: followLogs ? 86_400 : 20, outputLimit: limit) { sink.yield($0) } }
+        catch { if !Task.isCancelled { sink.yield("\n" + error.localizedDescription + "\n") } }
+        sink.finish(); await reader.value
+    }
+}
+
+// MARK: - Sub-Tab 2: Overview (Masked Env Toggle + Mounts + Connected Neighbors)
+
+private struct DeckOverviewPane: View {
+    @Environment(Store.self) private var store
+    let target: SwitchboardResourceID
+    @ViewState<Bool> private var showEnvValues = false
+
+    var body: some View {
+        let trace = SwitchboardTrace.compute(
+            origin: target,
+            containers: store.containers,
+            networks: store.networks,
+            volumes: store.volumes,
+            images: store.images,
+            clusters: store.clusters,
+            machines: store.machines,
+            builder: store.builderStatus,
+            dnsDomains: store.dnsDomains,
+            registries: store.registries
+        )
+
+        ScrollView {
+            HStack(alignment: .top, spacing: 16) {
+                // Column 1: Runtime details
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        SBSectionHeader("Runtime details")
+                        Spacer(minLength: 0)
+                    }
+                    .frame(height: 22)
+                    ForEach(leftRows(for: target), id: \.0) { row in
+                        overviewKVRow(key: row.0, value: row.1, valueColor: row.2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                // Column 2: Limits & Environment (masked with Show/Hide toggle) or resource-specific list
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        SBSectionHeader(middleTitle(for: target))
+                        Spacer()
+                        if hasEnv(for: target) {
+                            Button(showEnvValues ? "Hide values" : "Show values") {
+                                showEnvValues.toggle()
+                            }
+                            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        }
+                    }
+                    .frame(height: 22)
+
+                    if target == .unusedImages {
+                        ForEach(store.imageCatalog.unused) { img in
+                            HStack(spacing: 6) {
+                                Text(store.displayName(for: .image(img.reference)))
+                                    .font(SBFont.rowName)
+                                    .foregroundStyle(Color.sbInk)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                Text(img.size).font(SBFont.monoSmall).foregroundStyle(Color.sbInk2)
+                                Button("Run") { store.openCreate(mode: .run, image: img.reference) }
+                                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                            }
+                            .padding(.vertical, 3)
+                            .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+                        }
+                    } else if case .registry = target, !store.registries.isEmpty {
+                        ForEach(store.registries) { reg in
+                            let busy = store.isBusy("registry " + reg.hostname)
+                            HStack(spacing: 8) {
+                                Text(reg.hostname)
+                                    .font(SBFont.rowName)
+                                    .foregroundStyle(Color.sbInk)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text(reg.username.isEmpty ? "authenticated" : reg.username)
+                                    .font(SBFont.monoSmall)
+                                    .foregroundStyle(Color.sbInk2)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Button(busy ? "Logging out…" : "Log out") {
+                                    store.confirmLogoutRegistry(reg.hostname)
+                                }
+                                .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                                .disabled(busy || !store.engine.isRunning)
+                            }
+                            .padding(.vertical, 3)
+                            .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+                        }
+                    } else {
+                        ForEach(middleRows(for: target), id: \.0) { row in
+                            overviewKVRow(key: row.0, value: row.1, valueColor: row.2)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                // Column 3: Connected on Switchboard + extra actions
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        SBSectionHeader("Connected on Switchboard")
+                        Spacer(minLength: 0)
+                    }
+                    .frame(height: 22)
+
+                    if trace.links.isEmpty {
+                        Text("No direct links detected.")
+                            .font(SBFont.secondary)
+                            .foregroundStyle(Color.sbInk2)
+                    } else {
+                        FlowWrap(spacing: 5) {
+                            ForEach(trace.links) { link in
+                                let parts = link.readableParts
+                                SBPillButton(active: false) {
+                                    store.focus(link.id, forceTrace: true)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        SBIcon(kind: store.iconKind(for: link.id), size: 11, color: .sbInk2)
+                                        if !parts.prefix.isEmpty {
+                                            Text(parts.prefix).font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                                        }
+                                        Text(parts.target).font(SBFont.monoSmall).foregroundStyle(Color.sbInk)
+                                        if !parts.suffix.isEmpty {
+                                            Text(parts.suffix).font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    extraActions(for: target)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+        }
+        .onChange(of: target) { _, _ in showEnvValues = false }
+    }
+
+    private func overviewKVRow(key: String, value: String, valueColor: Color = .sbInk) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(key)
+                .font(SBFont.mono)
+                .foregroundStyle(Color.sbInk2)
+                .frame(width: 100, alignment: .leading)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Text(value)
+                .font(SBFont.mono)
+                .foregroundStyle(valueColor)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 4)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+    }
+
+    private func hasEnv(for target: SwitchboardResourceID) -> Bool {
+        guard case .container(let id) = target,
+              let env = store.containers.first(where: { $0.id == id })?.details?.environment else { return false }
+        return !env.isEmpty
+    }
+
+    private func middleTitle(for target: SwitchboardResourceID) -> String {
+        switch target {
+        case .container: "Limits & environment"
+        case .volume: "Mounts & driver"
+        case .unusedImages: "Unreferenced images"
+        default: "Configuration"
+        }
+    }
+
+    private func leftRows(for target: SwitchboardResourceID) -> [(String, String, Color)] {
+        let name = store.displayName(for: target)
+        switch target {
+        case .container(let id):
+            guard store.engine.isRunning, let c = store.containers.first(where: { $0.id == id }) else {
+                return [("name", name, .sbInk), ("kind", "CTR", .sbInk), ("state", store.engine.isRunning ? "stopped" : "unknown", .sbInk2)]
+            }
+            let net = c.details?.networks.first
+            return [
+                ("name", c.name, .sbInk),
+                ("kind", "CTR", .sbInk),
+                ("state", c.state, c.running ? .sbOk : (SwitchboardFault.isFaultedState(c.state) ? .sbBad : .sbInk2)),
+                ("address", net?.address.isEmpty == false ? net!.address : "—", .sbInk),
+                ("network", net?.name ?? "default", .sbInk),
+                ("platform", c.details?.platform.isEmpty == false ? c.details!.platform : "linux/arm64", .sbInk2)
+            ]
+        case .volume(let vName):
+            let summary = store.volumeSummaries.first { $0.volume.name == vName }
+            let driverParts = [summary?.volume.driver, summary?.volume.format].compactMap { $0 }.filter { !$0.isEmpty }
+            let kindLabel = driverParts.isEmpty ? "VOL" : "VOL (\(driverParts.joined(separator: " / ")))"
+            return [
+                ("name", vName, .sbInk),
+                ("kind", kindLabel, .sbInk),
+                ("status", summary?.isMounted == true ? "mounted" : "unused", summary?.isMounted == true ? .sbOk : .sbInk2),
+                ("summary", summary?.mountSummary ?? "—", .sbInk),
+                ("size", summary?.volume.sizeLabel ?? "—", .sbInk)
+            ]
+        case .image(let ref):
+            let img = store.images.first { ImageReference.sameImage($0.reference, ref) }
+            return [
+                ("reference", img?.reference ?? ref, .sbInk),
+                ("kind", "IMG", .sbInk),
+                ("size", img?.size ?? "—", .sbInk),
+                ("digest", ImageReference.shortDigest(img?.digest ?? ""), .sbInk2),
+                ("created", img?.created?.formatted(date: .abbreviated, time: .shortened) ?? "—", .sbInk2)
+            ]
+        case .engine:
+            return [
+                ("runtime", "Apple Container", .sbInk),
+                ("version", store.installedVersion ?? "—", .sbInk),
+                ("state", store.engine.isRunning ? "running" : "stopped", store.engine.isRunning ? .sbOk : .sbBad),
+                ("host", store.systemStatus?.hostOS ?? "macOS 27", .sbInk2),
+                ("cli", store.config.container, .sbInk2)
+            ]
+        case .builder:
+            let b = store.engine.isRunning ? store.builderStatus : nil
+            let bState = store.engine.isRunning ? (b?.state ?? "stopped") : "unknown"
+            return [
+                ("name", b?.id ?? "buildkit", .sbInk),
+                ("kind", "BLD (BuildKit)", .sbInk),
+                ("state", bState, b?.running == true ? .sbOk : .sbInk2),
+                ("resources", b.map { "\($0.cpus) CPU · \(SystemDiskUsage.formatCompact($0.memoryBytes))" } ?? "—", .sbInk),
+                ("image", b?.image ?? "—", .sbInk2)
+            ]
+        default:
+            return [
+                ("name", name, .sbInk),
+                ("kind", target.code, .sbInk)
+            ]
+        }
+    }
+
+    private func middleRows(for target: SwitchboardResourceID) -> [(String, String, Color)] {
+        switch target {
+        case .container(let id):
+            guard let c = store.containers.first(where: { $0.id == id }) else { return [] }
+            var rows: [(String, String, Color)] = [
+                ("resources", c.status, .sbInk),
+                ("image", c.image, .sbInk)
+            ]
+            if let d = c.details {
+                if !d.command.isEmpty {
+                    rows.append(("cmd", d.command.map(Command.quote).joined(separator: " "), .sbInk2))
+                }
+                for entry in d.environment {
+                    let parts = entry.split(separator: "=", maxSplits: 1).map(String.init)
+                    let k = parts.first ?? entry
+                    let v = parts.count > 1 ? parts[1] : ""
+                    rows.append((k, showEnvValues ? v : "••••••••", showEnvValues ? .sbInk : .sbInk2))
+                }
+            }
+            return rows
+        case .volume(let vName):
+            guard let summary = store.volumeSummaries.first(where: { $0.volume.name == vName }) else { return [] }
+            var rows: [(String, String, Color)] = [
+                ("driver", summary.volume.driver, .sbInk),
+                ("attached", summary.mountSummary, .sbInk)
+            ]
+            if !summary.volume.source.isEmpty { rows.append(("source", summary.volume.source, .sbInk2)) }
+            for m in summary.mounts {
+                rows.append((m.containerName, "\(m.destination) (\(m.readOnly ? "ro" : "rw"))", .sbInk))
+            }
+            return rows
+        case .dns:
+            return [
+                ("domain", store.dnsDefaults.domain.isEmpty ? "default" : store.dnsDefaults.domain, .sbInk),
+                ("nameservers", store.dnsDefaults.nameservers.isEmpty ? "macOS system" : store.dnsDefaults.nameservers.joined(separator: ", "), .sbInk),
+                ("config", ContainerDNSDefaults.configFile().path, .sbInk2)
+            ]
+        case .registry:
+            if store.registries.isEmpty {
+                return [("logins", "None configured", .sbInk2), ("cli", "container registry login <host>", .sbAccent)]
+            }
+            return store.registries.map { ($0.hostname, $0.username.isEmpty ? "authenticated" : $0.username, .sbInk) }
+        default:
+            return [
+                ("platform", "linux/arm64 (Apple Container \(store.installedVersion ?? "1.7.1"))", .sbInk2),
+                ("inspect", inspectCommandString(for: target), .sbAccent)
+            ]
+        }
+    }
+
+    @ViewBuilder
+    private func extraActions(for target: SwitchboardResourceID) -> some View {
+        switch target {
+        case .container(let id):
+            if let c = store.containers.first(where: { $0.id == id }) {
+                HStack(spacing: 6) {
+                    Button("Commit to image") { store.present(.commit(c)) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    Button("Export tar") { store.export(c) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    Button("Copy context") { store.copyAgentContext(for: c.id) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                }
+                .padding(.top, 4)
+            }
+        case .image(let ref):
+            if let img = store.images.first(where: { ImageReference.sameImage($0.reference, ref) }) {
+                HStack(spacing: 6) {
+                    Button("Save archive") { store.save([img]) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    Button("Copy ref") { store.copy(img.reference); store.showToast("Copied \(img.reference)") }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                }
+                .padding(.top, 4)
+            }
+        default:
+            EmptyView()
+        }
+    }
+}
+
+// MARK: - Sub-Tab 3: Stats
+
+private struct DeckStatsPane: View {
+    @Environment(Store.self) private var store
+    let target: SwitchboardResourceID
+
+    var body: some View {
+        if case .container(let id) = target, let c = store.containers.first(where: { $0.id == id }), c.running {
+            ContainerStatsView(container: c)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+        } else if case .clusterNode(let cluName, let nodeName) = target,
+                  let node = store.clusters.first(where: { $0.name == cluName })?.nodes.first(where: { $0.name == nodeName }) {
+            ContainerStatsView(id: node.name, name: node.name, running: node.running, isClusterNode: true)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+        } else {
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+                    ForEach(summaryCards(for: target), id: \.0) { card in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                SBSectionHeader(card.0)
+                                Spacer()
+                                Text(card.2).font(SBFont.monoSmall).foregroundStyle(Color.sbInk2)
+                            }
+                            Text(card.1).font(SBFont.deckTitle).foregroundStyle(Color.sbInk)
+                            GeometryReader { g in
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 2).fill(Color.sbControlFill)
+                                    RoundedRectangle(cornerRadius: 2).fill(Color.sbAccent)
+                                        .frame(width: g.size.width * card.3)
+                                }
+                            }
+                            .frame(height: 4)
+                            .accessibilityHidden(true)
+                        }
+                        .padding(10)
+                        .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.sbHairline, lineWidth: 1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+            }
+        }
+    }
+
+    private func summaryCards(for target: SwitchboardResourceID) -> [(String, String, String, Double)] {
+        switch target {
+        case .engine:
+            let df = store.diskUsage
+            return [
+                ("engine", store.installedVersion ?? "1.7.1", store.engine.isRunning ? "running" : "stopped", store.engine.isRunning ? 1.0 : 0.0),
+                ("containers", "\(store.runningContainersCount) / \(store.containers.count)", "running", Double(store.runningContainersCount) / Double(max(1, store.containers.count))),
+                ("images", "\(df?.images.total ?? store.images.count)", SystemDiskUsage.formatCompact(df?.images.sizeInBytes ?? 0), df?.activeFraction ?? 0.5),
+                ("host cpus", "\(store.systemStatus?.hostCPUs ?? ProcessInfo.processInfo.activeProcessorCount)", store.systemStatus?.hostArch ?? "arm64", 1.0)
+            ]
+        case .container(let id):
+            let c = store.containers.first { $0.id == id }
+            return [
+                ("state", c?.state ?? "stopped", "container", c?.running == true ? 1.0 : 0.0),
+                ("resources", c?.status ?? "—", "configured", 0.3),
+                ("ports", "\(c?.portMappings.count ?? 0)", "published", c?.portMappings.isEmpty == false ? 0.5 : 0.0),
+                ("mounts", "\(c?.details?.mounts.count ?? 0)", "attached", c?.details?.mounts.isEmpty == false ? 0.5 : 0.0)
+            ]
+        case .cluster(let name):
+            let clu = store.clusters.first { $0.name == name }
+            let frac = Double(clu?.runningNodes ?? 0) / Double(max(1, clu?.nodes.count ?? 1))
+            return [
+                ("nodes", "\(clu?.runningNodes ?? 0) / \(clu?.nodes.count ?? 0)", clu?.state.rawValue ?? "stopped", frac),
+                ("kubernetes", clu?.kubernetesVersion ?? "—", "version", 1.0),
+                ("image store", clu?.sharedImageStore == true ? "shared" : "isolated", "--shared-image-store", clu?.sharedImageStore == true ? 1.0 : 0.2),
+                ("pod network", clu?.networkText ?? "kindnet", "CNI", 1.0)
+            ]
+        default:
+            return [
+                ("resource", store.displayName(for: target), target.code, 1.0),
+                ("platform", "linux/arm64", "Apple Container", 1.0),
+                ("engine", store.installedVersion ?? "1.7.1", store.engine.isRunning ? "running" : "stopped", store.engine.isRunning ? 1.0 : 0.0),
+                ("reclaimable", store.formattedReclaimableBytes(), "system df", store.diskUsage?.reclaimableFraction ?? 0)
+            ]
+        }
+    }
+}
+
+// MARK: - Sub-Tab 4: Files
+
+private struct DeckFilesPane: View {
+    @Environment(Store.self) private var store
+    let target: SwitchboardResourceID
+
+    var body: some View {
+        if case .container(let id) = target, let c = store.containers.first(where: { $0.id == id }) {
+            ContainerFilesView(container: c)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("$ container copy <id>:<path> ./ · browsed via ls -1Ap on running containers")
+                        .font(SBFont.monoSmall)
+                        .foregroundStyle(Color.sbInk2)
+                        .padding(.bottom, 4)
+                        .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+
+                    switch target {
+                    case .engine, .dns:
+                        let cfg = ContainerDNSDefaults.configFile()
+                        fileRow(path: cfg.path, detail: "DNS defaults (container.dns)", actionLabel: "Reveal") {
+                            store.reveal(cfg.path)
+                        }
+                        if let root = store.systemStatus?.appRoot, !root.isEmpty {
+                            fileRow(path: root, detail: "Apple Container application root", actionLabel: "Reveal") {
+                                store.reveal(root)
+                            }
+                        }
+                    case .volume(let name):
+                        if let summary = store.volumeSummaries.first(where: { $0.volume.name == name }) {
+                            if !summary.volume.source.isEmpty {
+                                fileRow(path: summary.volume.source, detail: summary.mountSummary, actionLabel: "Reveal") {
+                                    store.reveal(summary.volume.source)
+                                }
+                            }
+                            ForEach(summary.mounts, id: \.containerID) { m in
+                                fileRow(path: "\(m.containerName):\(m.destination)", detail: m.readOnly ? "read-only mount" : "read-write mount", actionLabel: "Browse") {
+                                    store.focus(.container(m.containerID), subTab: .files, forceTrace: true)
+                                }
+                            }
+                        }
+                    default:
+                        Text("Select a running container to browse, download, or upload files with container copy.")
+                            .font(SBFont.secondary)
+                            .foregroundStyle(Color.sbInk2)
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+            }
+        }
+    }
+
+    private func fileRow(path: String, detail: String, actionLabel: String, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            Text(path).font(SBFont.monoMedium).foregroundStyle(Color.sbInk).lineLimit(1).truncationMode(.middle)
+            Text(detail).font(SBFont.monoSmall).foregroundStyle(Color.sbInk2).lineLimit(1)
+            Spacer()
+            Button(actionLabel, action: action).buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+        }
+        .padding(.vertical, 4)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+    }
+}
+
+// MARK: - Sub-Tab 5: Inspect JSON
+
+private func inspectCommandArgs(for target: SwitchboardResourceID) -> [String] {
+    switch target {
+    case .container(let id): return ["inspect", id]
+    case .clusterNode(_, let node): return ["inspect", node]
+    case .image(let ref): return ["image", "inspect", ref]
+    case .volume(let name): return ["volume", "inspect", name]
+    case .network(let name): return ["network", "inspect", name]
+    case .machine(let name): return ["machine", "inspect", name]
+    case .cluster: return ["cluster", "list", "--format", "json"]
+    case .builder: return ["builder", "status", "--format", "json"]
+    case .dns: return ["system", "property", "list", "--format", "json"]
+    case .registry: return ["registry", "list", "--format", "json"]
+    case .engine: return ["system", "status", "--format", "json"]
+    case .unusedImages: return ["image", "list", "--format", "json"]
+    }
+}
+
+private func inspectCommandString(for target: SwitchboardResourceID) -> String {
+    "container " + inspectCommandArgs(for: target).map(Command.quote).joined(separator: " ")
+}
+
+private struct DeckInspectPane: View {
+    @Environment(Store.self) private var store
+    let target: SwitchboardResourceID
+    @ViewState<String> private var rawJSON = ""
+    @ViewState<Bool> private var agentBundle = false
+
+    private var isContainer: Bool {
+        if case .container = target { return true }
+        return false
+    }
+
+    private var displayedJSON: String {
+        if agentBundle, case .container(let id) = target {
+            return store.topology.agentContextJSON(for: id)
+        }
+        return rawJSON
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("$ " + inspectCommandString(for: target))
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                if isContainer {
+                    HStack(spacing: 2) {
+                        SBSegmentButton(label: "Raw JSON", active: !agentBundle) { agentBundle = false }
+                        SBSegmentButton(label: "Agent context", active: agentBundle) { agentBundle = true }
+                    }
+                    .sbSegmentedTrack()
+                }
+                Button("Copy JSON") {
+                    store.copy(displayedJSON)
+                    store.showToast("Copied JSON for \(store.displayName(for: target))")
+                }
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .background(Color.sbWell)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+
+            LogTextView(
+                text: displayedJSON,
+                source: "\(target.id):\(agentBundle)",
+                followsEnd: false,
+                showLineChrome: false
+            )
+            .overlay {
+                if displayedJSON.isEmpty {
+                    Text("Reading JSON…")
+                        .font(SBFont.mono)
+                        .foregroundStyle(Color.sbInk2)
+                }
+            }
+        }
+        .background(Color.sbWell)
+        .onChange(of: target) { _, _ in agentBundle = false }
+        .task(id: "\(target.id):\(store.changeCount)") {
+            rawJSON = ""
+            if SnapshotMode.isSampleMode {
+                rawJSON = SnapshotSampleData.inspectJSON(for: target)
+                return
+            }
+            guard store.engine.isRunning else { rawJSON = "Engine is not running."; return }
+            do {
+                let text = try await store.read(inspectCommandArgs(for: target), timeout: 15)
+                rawJSON = JSONText.pretty(text)
+            } catch {
+                rawJSON = error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - Utility Mode 1: Changes ("Since Last Visit")
+
+private struct ChangesDeckContent: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        let unseen = store.unseenChangeCount
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text("Since your last visit (\(store.lastVisitTimeLabel))")
+                    .font(SBFont.bodySemibold)
+                    .foregroundStyle(Color.sbInk)
+                Text("\(unseen) new · \(store.changes.count) total")
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                Spacer()
+                if store.jobs.contains(where: { !$0.isRunning }) {
+                    Button("Clear finished jobs") { store.clearFinishedJobs() }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                }
+                Button("Mark all seen") { store.markAllChangesSeen() }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .disabled(unseen == 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+            .background(Color.sbSurface)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+
+            if store.changes.isEmpty && store.jobs.isEmpty {
+                VStack(spacing: 6) {
+                    Text("No changes recorded since \(store.lastVisitTimeLabel)")
+                        .font(SBFont.bodyMedium)
+                        .foregroundStyle(Color.sbInk)
+                    Text("Container starts, stops, builds, pulls, prunes, and runtime state transitions appear here with their exact CLI commands.")
+                        .font(SBFont.secondary)
+                        .foregroundStyle(Color.sbInk2)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        // Active in-flight jobs first
+                        ForEach(store.runningJobs) { job in
+                            HStack(spacing: 9) {
+                                ProgressView().controlSize(.mini).frame(width: 14)
+                                Text(job.title).font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                                Text("$ " + (job.cliPreview.isEmpty ? job.title : job.cliPreview))
+                                    .font(SBFont.monoSmall).foregroundStyle(Color.sbInk2).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                Button("Output") { store.present(.output(job)) }
+                                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                Button("Cancel") { job.cancel() }
+                                    .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 5)
+                            .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+                        }
+
+                        let firstEarlierIdx = store.changes.firstIndex { !$0.isNew }
+                        ForEach(Array(store.changes.enumerated()), id: \.element.id) { idx, ev in
+                            if let firstEarlierIdx, idx == firstEarlierIdx {
+                                HStack(spacing: 10) {
+                                    Rectangle().fill(Color.sbAccentLine).frame(height: 1)
+                                    SBSectionHeader("Earlier · before last visit (\(store.lastVisitTimeLabel))", color: .sbAccent)
+                                        .fixedSize()
+                                    Rectangle().fill(Color.sbAccentLine).frame(height: 1)
+                                }
+                                .padding(.vertical, 6)
+                            }
+                            changeRow(ev)
+                        }
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                }
+            }
+        }
+    }
+
+    private func changeRow(_ ev: ChangeEvent) -> some View {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        return HStack(spacing: 9) {
+            Text(fmt.string(from: ev.time))
+                .font(SBFont.monoSmall)
+                .foregroundStyle(Color.sbInk2)
+                .frame(width: 40, alignment: .leading)
+            let toneLabel: String = switch ev.tone {
+            case .ok: "Succeeded"
+            case .bad: "Failed"
+            case .warn: "Warning"
+            case .idle, .none: "Info"
+            }
+            SBStatusGlyph(status: ev.tone, size: 8.5, label: toneLabel)
+            if ev.isNew {
+                Text("NEW")
+                    .font(SBFont.monoSmallMedium)
+                    .foregroundStyle(Color.sbAccent)
+                    .padding(.horizontal, 5).frame(height: 16)
+                    .background(Color.sbAccentSoft, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+            }
+            Text(ev.text)
+                .font(SBFont.body)
+                .foregroundStyle(Color.sbInk)
+                .lineLimit(1)
+                .frame(maxWidth: 280, alignment: .leading)
+            Text("$ " + ev.cliCommand)
+                .font(SBFont.monoSmall)
+                .foregroundStyle(Color.sbInk2)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 4)
+            if let jobID = ev.jobID, let job = store.jobs.first(where: { $0.id == jobID }) {
+                Button("Output") { store.present(.output(job)) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            }
+            if ev.canRerun, let parsed = SwitchboardCommandParser.parse(ev.cliCommand, context: store.commandContext) {
+                Button("Run again") { store.executeCommand(parsed) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            }
+            if let target = ev.target {
+                Button("Focus") { store.focus(target, forceTrace: true) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                if target.hasLiveLogs {
+                    Button("Logs") { store.focus(target, subTab: .logsExec, forceTrace: true) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                }
+            }
+        }
+        .frame(minHeight: 28)
+        .padding(.horizontal, 6).padding(.vertical, 3)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+    }
+}
+
+// MARK: - Utility Mode 2: Disk Space & Safe Cleanup (`container system df`)
+
+private struct DiskDeckContent: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        let df = store.diskUsage ?? SystemDiskUsage()
+        let activeStr = SystemDiskUsage.formatCompact(df.activeBytes)
+        let reclaimBytes = store.totalReclaimableBytes
+        let reclaimStr = store.formattedReclaimableBytes()
+        let bld = store.engine.isRunning ? store.builderStatus : nil
+        let bldExists = bld != nil
+        let bldStateText = store.engine.isRunning ? (bld?.state ?? "none") : "engine stopped"
+        let bldStatusKind: SBStatusKind = bld?.running == true ? .ok : (bldExists ? .idle : .none)
+
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text("Disk space & safe cleanup")
+                    .font(SBFont.bodySemibold)
+                    .foregroundStyle(Color.sbInk)
+                Text("$ container system df · \(activeStr) active · \(reclaimStr) reclaimable")
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+
+                GeometryReader { geo in
+                    let w = max(geo.size.width, 0)
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.sbControlFill)
+                        HStack(spacing: 0) {
+                            Rectangle().fill(Color.sbInk2).frame(width: w * df.activeFraction)
+                            Rectangle().fill(Color.sbAccent).frame(width: w * df.reclaimableFraction)
+                            Spacer(minLength: 0)
+                        }
+                        .clipShape(Capsule())
+                    }
+                }
+                .frame(width: 140, height: 6)
+                .accessibilityHidden(true)
+
+                Text("In-use data stays protected")
+                    .font(SBFont.secondary)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                let canPruneAny = reclaimBytes > 0
+                    || !store.imageCatalog.unused.isEmpty
+                    || store.volumeSummaries.contains(where: { !$0.isMounted })
+                    || store.containers.contains(where: { !$0.running })
+                let pruneAllBusy = store.isBusy("prune-all")
+
+                Button("Prune all safe (\(reclaimStr))") {
+                    store.confirm(
+                        title: "Prune unused images, volumes, and stopped containers?",
+                        message: "Runs prune, volume prune, and image prune --all. Active containers, mounted volumes, and in-use images stay protected.",
+                        confirmTitle: "Prune all",
+                        destructive: true
+                    ) { store.pruneAllSafe() }
+                }
+                .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+                .disabled(!canPruneAny || pruneAllBusy || !store.engine.isRunning)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(Color.sbSurface)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+                    diskCard(
+                        title: "Unused images",
+                        size: SystemDiskUsage.formatCompact(df.images.reclaimable),
+                        hasReclaimable: df.images.reclaimable > 0 || !store.imageCatalog.unused.isEmpty,
+                        busy: store.isBusy("prune-images") || store.isBusy("prune-all"),
+                        detail: df.images.reclaimable > 0
+                            ? "\(max(store.imageCatalog.unused.count, df.images.total - df.images.active)) unreferenced images. Active images stay protected."
+                            : "No unused images on disk.",
+                        cmd: "container image prune --all",
+                        buttonLabel: "Prune images"
+                    ) {
+                        store.confirm(title: "Prune unused images?", message: "Removes all unreferenced images (container image prune --all).", confirmTitle: "Prune images", destructive: true) {
+                            store.pruneImages(all: true)
+                        }
+                    }
+
+                    diskCard(
+                        title: "Unattached volumes",
+                        size: SystemDiskUsage.formatCompact(df.volumes.reclaimable),
+                        hasReclaimable: df.volumes.reclaimable > 0 || store.volumeSummaries.contains(where: { !$0.isMounted }),
+                        busy: store.isBusy("prune-volumes") || store.isBusy("prune-all"),
+                        detail: store.volumeSummaries.contains(where: { !$0.isMounted })
+                            ? "Unattached local volumes. Mounted volumes stay protected."
+                            : "All volumes are mounted.",
+                        cmd: "container volume prune",
+                        buttonLabel: "Prune volumes"
+                    ) {
+                        store.confirm(title: "Prune unattached volumes?", message: "Removes volumes with no container references.", confirmTitle: "Prune volumes", destructive: true) {
+                            store.pruneVolumes()
+                        }
+                    }
+
+                    diskCard(
+                        title: "BuildKit builder",
+                        size: nil,
+                        stateBadge: (bldStatusKind, bldStateText),
+                        hasReclaimable: bldExists,
+                        busy: store.isBusy("builder"),
+                        detail: bldExists
+                            ? "Deletes the BuildKit builder container and its layer cache; recreated on next build."
+                            : (store.engine.isRunning ? "No builder instance configured." : "Start the engine to inspect or delete the builder."),
+                        cmd: "container builder delete --force",
+                        buttonLabel: "Delete builder"
+                    ) {
+                        store.confirm(title: "Delete BuildKit builder?", message: "Deletes the builder container and its cached layers. It recreates automatically on the next build.", confirmTitle: "Delete builder", destructive: true) {
+                            store.deleteBuilder(force: true)
+                        }
+                    }
+
+                    diskCard(
+                        title: "Stopped containers",
+                        size: SystemDiskUsage.formatCompact(df.containers.reclaimable),
+                        hasReclaimable: df.containers.reclaimable > 0 || store.containers.contains(where: { !$0.running }),
+                        busy: store.isBusy("prune-containers") || store.isBusy("prune-all"),
+                        detail: df.containers.reclaimable > 0
+                            ? "Writable filesystems left by stopped containers. Running containers stay untouched."
+                            : "No stopped container layers.",
+                        cmd: "container prune",
+                        buttonLabel: "Prune stopped"
+                    ) {
+                        store.confirm(title: "Prune stopped containers?", message: "Removes all stopped containers and frees their writable rootfs layers.", confirmTitle: "Prune stopped", destructive: true) {
+                            store.pruneStoppedContainers()
+                        }
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+            }
+        }
+    }
+
+    private func diskCard(
+        title: String,
+        size: String?,
+        stateBadge: (SBStatusKind, String)? = nil,
+        hasReclaimable: Bool,
+        busy: Bool,
+        detail: String,
+        cmd: String,
+        buttonLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(title).font(SBFont.bodySemibold).foregroundStyle(Color.sbInk).lineLimit(1)
+                Spacer()
+                if let size {
+                    Text(size).font(SBFont.nameBold).foregroundStyle(hasReclaimable ? Color.sbAccent : Color.sbOk)
+                } else if let (kind, label) = stateBadge {
+                    HStack(spacing: 4) {
+                        if kind != .none { SBStatusGlyph(status: kind, size: 8, decorative: true) }
+                        Text(label)
+                            .font(SBFont.monoSmallMedium)
+                            .foregroundStyle(kind == .ok ? Color.sbOk : Color.sbInk2)
+                    }
+                    .fixedSize()
+                }
+            }
+            Text(detail)
+                .font(SBFont.secondary)
+                .foregroundStyle(Color.sbInk2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Text("$ " + cmd)
+                .font(SBFont.monoSmall)
+                .foregroundStyle(Color.sbInk2)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 7).padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            HStack {
+                Spacer()
+                Button(buttonLabel, action: action)
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .disabled(!hasReclaimable || busy || !store.engine.isRunning)
+            }
+        }
+        .padding(10)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color.sbSurface, in: shape)
+        .overlay {
+            shape.strokeBorder(
+                hasReclaimable ? Color.sbBorder : Color.sbHairline,
+                style: hasReclaimable ? StrokeStyle(lineWidth: 1, dash: [4, 3]) : StrokeStyle(lineWidth: 1)
+            )
+        }
+    }
+}
+
+// MARK: - Utility Mode 3: New (Run / Pull / Build With Live Exact CLI Preview)
+
+private struct CreateDeckContent: View {
+    @Environment(Store.self) private var store
+    @FocusState private var containerPortFocused: Bool
+
+    private var runDraft: SwitchboardRunDraft {
+        SwitchboardRunDraft(
+            image: store.runDraftImage,
+            name: store.runDraftName,
+            hostPort: store.runDraftHostPort,
+            containerPort: store.runDraftContainerPort,
+            network: store.runDraftNetwork,
+            volume: store.runDraftVolume,
+            cpus: store.runDraftCPUs,
+            memory: store.runDraftMemory,
+            env: store.runDraftEnv
+        )
+    }
+
+    private var buildDraft: SwitchboardBuildDraft {
+        SwitchboardBuildDraft(
+            tag: store.buildDraftTag,
+            context: store.buildDraftContext
+        )
+    }
+
+    private var validationProblem: String? {
+        guard store.engine.isRunning else { return "Start the Apple Container engine first." }
+        switch store.createSubMode {
+        case .run:
+            return runDraft.problem
+        case .pull:
+            let ref = store.pullDraftRef.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ImageReference.isValid(ref) ? nil : "Enter an OCI image reference, e.g. alpine:3.21."
+        case .build:
+            return buildDraft.buildOptions().problem
+        }
+    }
+
+    private var cliPreviewTokens: [String] {
+        switch store.createSubMode {
+        case .run:
+            return runDraft.previewTokens()
+        case .pull:
+            let ref = store.pullDraftRef.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ["container", "image", "pull", ref.isEmpty ? "<image>" : Command.quote(ref)]
+        case .build:
+            return buildDraft.previewTokens()
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                HStack(spacing: 2) {
+                    ForEach(CreateSubMode.allCases) { mode in
+                        SBSegmentButton(label: mode.rawValue, active: store.createSubMode == mode) {
+                            store.createSubMode = mode
+                        }
+                    }
+                }
+                .sbSegmentedTrack()
+
+                Text("Switchboard stays live above while you configure ports, mounts, env & limits")
+                    .font(SBFont.secondary)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Button("Advanced form") {
+                    switch store.createSubMode {
+                    case .run: store.present(.run(runDraft.runOptions()))
+                    case .pull: store.present(.pull)
+                    case .build: store.present(.build(buildDraft.buildOptions()))
+                    }
+                }
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+
+                Button("Back to resource") { store.deckMode = .resource }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+            .background(Color.sbSurface)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+
+            GeometryReader { geo in
+                let previewW = min(440, max(310, floor(geo.size.width * 0.35)))
+                ScrollView {
+                    HStack(alignment: .top, spacing: 14) {
+                        // Left: Form inputs (~65%)
+                        VStack(alignment: .leading, spacing: 8) {
+                            switch store.createSubMode {
+                            case .run:
+                                runFormFields()
+                            case .pull:
+                                pullFormFields()
+                            case .build:
+                                buildFormFields()
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        // Right: Exact Apple Container CLI command preview (~35%)
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                SBSectionHeader("Exact Apple Container command")
+                                SBCommandTokensView(tokens: cliPreviewTokens, color: .sbInk)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            HStack(spacing: 8) {
+                                if let problem = validationProblem {
+                                    Text(problem)
+                                        .font(SBFont.secondary)
+                                        .foregroundStyle(Color.sbWarn)
+                                        .lineLimit(2)
+                                } else {
+                                    Text(readyHint)
+                                        .font(SBFont.secondary)
+                                        .foregroundStyle(Color.sbInk2)
+                                        .lineLimit(2)
+                                }
+                                Spacer(minLength: 4)
+                                Button(store.createSubMode.rawValue) { submit() }
+                                    .buttonStyle(SBButtonStyle(tone: .primary))
+                                    .disabled(validationProblem != nil)
+                            }
+                        }
+                        .padding(11)
+                        .frame(width: previewW, alignment: .leading)
+                        .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.sbHairline, lineWidth: 1)
+                        }
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                }
+            }
+        }
+    }
+
+    private func runFormFields() -> some View {
+        @Bindable var bindable = store
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                deckField(label: "Image") {
+                    HStack(spacing: 4) {
+                        TextField("Image", text: $bindable.runDraftImage, prompt: Text("nginx:alpine").foregroundStyle(Color.sbPlaceholder))
+                            .textFieldStyle(.plain)
+                            .font(SBFont.mono)
+                            .foregroundStyle(Color.sbInk)
+                        if !store.images.isEmpty {
+                            Menu {
+                                ForEach(store.images) { img in
+                                    Button(img.reference) { store.runDraftImage = img.reference }
+                                }
+                            } label: {
+                                Text("▾").font(SBFont.monoSmall).foregroundStyle(Color.sbInk2)
+                            }
+                            .menuStyle(.button)
+                            .buttonStyle(.plain)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .accessibilityLabel("Choose local image")
+                        }
+                    }
+                }
+                deckField(label: "Container name") {
+                    TextField("Container name", text: $bindable.runDraftName, prompt: Text("edge-proxy").foregroundStyle(Color.sbPlaceholder))
+                        .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                }
+                deckField(label: "Host : container port") {
+                    HStack(spacing: 4) {
+                        TextField("Host port", text: $bindable.runDraftHostPort, prompt: Text("8080").foregroundStyle(Color.sbPlaceholder))
+                            .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                            .multilineTextAlignment(.trailing)
+                        Text(":").font(SBFont.monoMedium).foregroundStyle(Color.sbInk2)
+                        TextField("Container port", text: $bindable.runDraftContainerPort, prompt: Text("80").foregroundStyle(Color.sbPlaceholder))
+                            .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                            .focused($containerPortFocused)
+                            .onSubmit { if validationProblem == nil { submit() } }
+                    }
+                }
+                .frame(maxWidth: 180)
+                .onAppear {
+                    if store.pendingContainerPortFocus {
+                        store.pendingContainerPortFocus = false
+                        Task { @MainActor in containerPortFocused = true }
+                    }
+                }
+                .onChange(of: store.runContainerPortFocusRequest) { _, _ in
+                    store.pendingContainerPortFocus = false
+                    Task { @MainActor in containerPortFocused = true }
+                }
+            }
+
+            HStack(spacing: 8) {
+                deckField(label: "Volume mount (name:/path:mode)") {
+                    HStack(spacing: 4) {
+                        TextField("Volume mount", text: $bindable.runDraftVolume, prompt: Text("app-config:/etc/app:ro").foregroundStyle(Color.sbPlaceholder))
+                            .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                        if !store.volumes.isEmpty {
+                            Menu {
+                                ForEach(store.volumes) { vol in
+                                    Button(vol.name) { store.runDraftVolume = "\(vol.name):/data:rw" }
+                                }
+                            } label: {
+                                Text("▾").font(SBFont.monoSmall).foregroundStyle(Color.sbInk2)
+                            }
+                            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                            .accessibilityLabel("Choose named volume")
+                        }
+                    }
+                }
+                deckField(label: "CPUs") {
+                    TextField("CPUs", text: $bindable.runDraftCPUs, prompt: Text("2").foregroundStyle(Color.sbPlaceholder))
+                        .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                }
+                .frame(width: 84)
+                deckField(label: "Memory") {
+                    TextField("Memory", text: $bindable.runDraftMemory, prompt: Text("512m").foregroundStyle(Color.sbPlaceholder))
+                        .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                }
+                .frame(width: 100)
+            }
+
+            HStack(alignment: .bottom, spacing: 10) {
+                deckField(label: "Environment variables (KEY=VAL, comma-separated)") {
+                    TextField("Environment", text: $bindable.runDraftEnv, prompt: Text("NODE_ENV=development, LOG_LEVEL=debug").foregroundStyle(Color.sbPlaceholder))
+                        .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Network").font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                    HStack(spacing: 4) {
+                        ForEach(store.effectiveNetworks.prefix(4)) { net in
+                            SBPillButton(active: store.runDraftNetwork == net.name) {
+                                store.runDraftNetwork = net.name
+                            } label: {
+                                Text(net.name)
+                            }
+                        }
+                    }
+                }
+                .fixedSize()
+            }
+        }
+    }
+
+    private func pullFormFields() -> some View {
+        @Bindable var bindable = store
+        return HStack(alignment: .bottom, spacing: 12) {
+            deckField(label: "OCI image reference") {
+                TextField("Image reference", text: $bindable.pullDraftRef, prompt: Text("alpine:3.21").foregroundStyle(Color.sbPlaceholder))
+                    .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                    .onSubmit { if validationProblem == nil { submit() } }
+            }
+            Text("Pulls linux/arm64 into Apple Container using macOS Keychain credentials.")
+                .font(SBFont.secondary)
+                .foregroundStyle(Color.sbInk2)
+                .padding(.bottom, 5)
+        }
+    }
+
+    private func buildFormFields() -> some View {
+        @Bindable var bindable = store
+        return HStack(spacing: 10) {
+            deckField(label: "Image tag") {
+                TextField("Image tag", text: $bindable.buildDraftTag, prompt: Text("local/app:dev").foregroundStyle(Color.sbPlaceholder))
+                    .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+            }
+            deckField(label: "Build context directory") {
+                HStack(spacing: 6) {
+                    TextField("Context directory", text: $bindable.buildDraftContext, prompt: Text("/path/to/context").foregroundStyle(Color.sbPlaceholder))
+                        .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                    Button("Choose…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseDirectories = true; panel.canChooseFiles = false
+                        if panel.runModal() == .OK, let url = panel.url {
+                            store.buildDraftContext = url.path
+                        }
+                    }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                }
+            }
+        }
+    }
+
+    private func deckField<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1)
+            content()
+                .padding(.horizontal, 8)
+                .frame(height: 27)
+                .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.sbBorder, lineWidth: 1)
+                }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var readyHint: String {
+        switch store.createSubMode {
+        case .run:
+            let cpus = store.runDraftCPUs.trimmingCharacters(in: .whitespaces)
+            let mem = store.runDraftMemory.trimmingCharacters(in: .whitespaces)
+            return "Attaches to \(store.runDraftNetwork) · \(cpus.isEmpty ? "2" : cpus) CPU / \(mem.isEmpty ? "512m" : mem)"
+        case .pull: return "Adds OCI image to Column 03"
+        case .build: return "Builds via BuildKit (arm64)"
+        }
+    }
+
+    private func submit() {
+        switch store.createSubMode {
+        case .run:
+            do {
+                guard runDraft.problem == nil else { return }
+                try store.runContainer(runDraft.runOptions())
+                store.deckMode = .resource
+            } catch {
+                store.report("Run container", error)
+                store.showToast(error.localizedDescription)
+            }
+        case .pull:
+            let ref = store.pullDraftRef.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard ImageReference.isValid(ref) else { return }
+            store.pull(ref)
+            store.deckMode = .resource
+        case .build:
+            do {
+                try store.build(buildDraft.buildOptions())
+                store.deckMode = .resource
+            } catch {
+                store.report("Build image", error)
+                store.showToast(error.localizedDescription)
+            }
+        }
+    }
+}

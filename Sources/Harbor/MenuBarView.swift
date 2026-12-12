@@ -9,9 +9,9 @@ struct MenuBarContent: View {
     var body: some View {
         Text(engineTitle)
         if store.engine.isRunning {
-            Button("Stop Engine…") { confirmStop() }.disabled(store.isBusy("engine"))
+            Button("Stop engine…") { confirmStop() }.disabled(store.isBusy("engine"))
         } else if store.engine.isInstalled {
-            Button("Start Engine") { store.startEngine() }.disabled(store.isBusy("engine"))
+            Button("Start engine") { store.startEngine() }.disabled(store.isBusy("engine"))
         }
         if store.engine.isRunning {
             Divider()
@@ -23,7 +23,7 @@ struct MenuBarContent: View {
                     ForEach(c.portMappings.compactMap(\.url), id: \.self) { url in
                         Button("Open \(url.host() ?? "localhost"):\(url.port ?? 0)") { NSWorkspace.shared.open(url) }
                     }
-                    Button("Open Shell in Terminal") { store.openShell(c) }
+                    Button("Open shell in Terminal") { store.openShell(c) }
                     Divider()
                     Button("Restart") { store.restart(c) }.disabled(store.isBusy(c.id))
                     Button("Stop") { store.stop(c) }.disabled(store.isBusy(c.id))
@@ -35,7 +35,7 @@ struct MenuBarContent: View {
                 }
             }
             Divider()
-            Button("Run Container…") { show(); store.present(.run(RunOptions())) }
+            Button("Run container…") { show(); store.present(.run(RunOptions())) }
         }
         Divider()
         Button("Open Harbor") { show() }
@@ -49,7 +49,7 @@ struct MenuBarContent: View {
         let alert = NSAlert()
         alert.messageText = "Stop Apple Container?"
         alert.informativeText = "All running containers stop with it."
-        alert.addButton(withTitle: "Stop Engine").hasDestructiveAction = true
+        alert.addButton(withTitle: "Stop engine").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn { store.stopEngine() }
     }

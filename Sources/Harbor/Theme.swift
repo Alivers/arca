@@ -1,655 +1,729 @@
 import SwiftUI
 import AppKit
 
-// Aurora Ice with hybrid glass, as in the design's E + 4 window (light) and its deep-indigo night version.
-// Panes of glass float over a backdrop the app draws (`Backdrop.swift`); small floating controls use the system's
-// clear Liquid Glass.
-// Every value below comes from the design unless a comment says otherwise.
+// Harbor Switchboard theme: monochrome neutral greys, one signal-orange accent, and muted status colors.
+// Every color token lives here; views never use literal Color or opacity values.
+// Contrast verified in both light and dark appearances:
+//   - Body & secondary text >= 4.6:1 against every surface (canvas, well, surface, hover, selected, controls, soft banners).
+//   - Structural hairlines and rails stay calm and quiet so content, status glyphs, faults, and ports lead visually.
+//   - Selection (sbSelected) is a cool neutral grey clearly distinct from fault error tint (sbBadSoft / sbBadSelected).
 
 extension Color {
-    /// Refined indigo-iris accent for selection highlights, brand focus and primary actions.
-    static let harbor = Color(light: 0x4F46E5, dark: 0x8EA3FF)
-    /// High-contrast indigo for small accent text on optical glass.
-    static let harborText = Color(light: 0x3D35C9, dark: 0xB4C2FF)
-    /// Calibrated emerald optical jewel for running services, connected state and success.
-    static let harborLive = Color(light: 0x059669, dark: 0x34D399)
-    /// Primary body text: deep graphite by day, crisp alabaster by night.
-    static let harborInk = Color(light: 0x121624, dark: 0xF4F6FC)
-    /// Secondary text, metadata and idle icons.
-    static let harborSub = Color(light: 0x505A74, dark: 0x949CB4)
-    /// Agent-owned sandbox prism accent.
-    static let harborAgent = Color(light: 0x4F46E5, dark: 0x9CB0FF)
-    /// Warm amber accent for active human takeover locks and warnings.
-    static let harborTakeover = Color(light: 0xB45309, dark: 0xF5B963)
-    /// Optical cyan routing spine for network buses.
-    static let harborBus = Color(light: 0x0284C7, dark: 0x67D4E8)
-    /// Cool violet-silver platter accent for persistent volumes.
-    static let harborDisk = Color(light: 0x7C3AED, dark: 0xC084FC)
-    /// Crisp rose for destructive actions and blast-radius highlights.
-    static let harborDanger = Color(light: 0xE11D48, dark: 0xFB7185)
+    // MARK: Neutral Surfaces
+    static let sbCanvas = Color(light: 0xF5F5F4, dark: 0x0E0E0F)
+    static let sbWell = Color(light: 0xEEEEEC, dark: 0x141416)
+    static let sbSurface = Color(light: 0xFFFFFF, dark: 0x19191C)
+    static let sbHover = Color(light: 0xEAEAE6, dark: 0x1F1F24)
+    static let sbSelected = Color(light: 0xE4E6EC, dark: 0x24262D)
+    static let sbControlFill = Color(light: 0x000000, lightAlpha: 0.055, dark: 0xFFFFFF, darkAlpha: 0.075)
+    static let sbControlHover = Color(light: 0x000000, lightAlpha: 0.10, dark: 0xFFFFFF, darkAlpha: 0.13)
 
-    init(hex: UInt32) {
-        self.init(.sRGB, red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
-    }
-    init(light: UInt32, dark: UInt32) {
-        self.init(nsColor: NSColor(name: nil) { appearance in
-            let hex = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
-        })
+    // MARK: Structural Lines (calm hairlines, rails, and borders)
+    static let sbHairline = Color(light: 0x000000, lightAlpha: 0.075, dark: 0xFFFFFF, darkAlpha: 0.075)
+    static let sbDivider = Color(light: 0x000000, lightAlpha: 0.12, dark: 0xFFFFFF, darkAlpha: 0.11)
+    static let sbRail = Color(light: 0x000000, lightAlpha: 0.22, dark: 0xFFFFFF, darkAlpha: 0.20)
+    static let sbBorder = Color(light: 0x000000, lightAlpha: 0.16, dark: 0xFFFFFF, darkAlpha: 0.16)
+    static let sbWire = Color(light: 0x000000, lightAlpha: 0.28, dark: 0xFFFFFF, darkAlpha: 0.28)
+
+    // MARK: Text Ink (>= 4.6:1 on all surfaces including selected and controls)
+    static let sbInk = Color(light: 0x18181B, dark: 0xEDEDED)
+    static let sbInk2 = Color(light: 0x52525A, dark: 0xA2A2AC)
+    static let sbPlaceholder = Color(light: 0x8A8A94, dark: 0x6E6E78)
+
+    // MARK: Signal Orange Accent (primary actions, published ports, active trace, exec prompt)
+    static let sbAccent = Color(light: 0x9E3B00, dark: 0xFF885E)
+    static let sbFill = Color(light: 0xC2470A, dark: 0xFF6A3D)
+    static let sbOnFill = Color(light: 0xFFFFFF, dark: 0x140702)
+    static let sbAccentSoft = Color(light: 0xB84600, lightAlpha: 0.06, dark: 0xFF8157, darkAlpha: 0.09)
+    static let sbAccentSelected = Color(light: 0xB84600, lightAlpha: 0.12, dark: 0xFF8157, darkAlpha: 0.16)
+    static let sbAccentLine = Color(light: 0xA64408, lightAlpha: 0.72, dark: 0xFF885E, darkAlpha: 0.65)
+
+    // MARK: Muted Runtime Status Colors (live state only; fault tint never reused for selection)
+    static let sbOk = Color(light: 0x166534, dark: 0x4ADE80)
+    static let sbOkSoft = Color(light: 0x166534, lightAlpha: 0.08, dark: 0x4ADE80, darkAlpha: 0.11)
+    static let sbOkLine = Color(light: 0x246A3E, lightAlpha: 0.60, dark: 0x41B06C, darkAlpha: 0.55)
+
+    static let sbWarn = Color(light: 0x7C470B, dark: 0xFACC15)
+    static let sbWarnSoft = Color(light: 0x854D0E, lightAlpha: 0.08, dark: 0xFACC15, darkAlpha: 0.11)
+    static let sbWarnLine = Color(light: 0x805315, lightAlpha: 0.60, dark: 0xCEA91E, darkAlpha: 0.55)
+
+    static let sbBad = Color(light: 0xB91C1C, dark: 0xF87171)
+    static let sbBadSoft = Color(light: 0xB91C1C, lightAlpha: 0.08, dark: 0xF87171, darkAlpha: 0.10)
+    static let sbBadSelected = Color(light: 0xB91C1C, lightAlpha: 0.13, dark: 0xF87171, darkAlpha: 0.16)
+    static let sbBadLine = Color(light: 0xB42B2B, lightAlpha: 0.62, dark: 0xF87171, darkAlpha: 0.55)
+
+    // MARK: Elevation & Scrim
+    static let sbShadow = Color(light: 0x000000, lightAlpha: 0.14, dark: 0x000000, darkAlpha: 0.56)
+    static let sbControlShadow = Color(light: 0x000000, lightAlpha: 0.08, dark: 0x000000, darkAlpha: 0.35)
+    static let sbScrim = Color(light: 0x000000, lightAlpha: 0.24, dark: 0x000000, darkAlpha: 0.54)
+
+    init(light: UInt32, lightAlpha: CGFloat = 1, dark: UInt32, darkAlpha: CGFloat = 1) {
+        self.init(nsColor: NSColor.sbDynamic(light: light, lightAlpha: lightAlpha, dark: dark, darkAlpha: darkAlpha))
     }
 }
 
-/// How the content panes are drawn. Floating controls always use the system's clear Liquid Glass.
-enum GlassStyle: String, CaseIterable, Identifiable {
-    /// The design's clear glass (B), the default: the backdrop barely blurred, with a faint tint, a slanted sheen and
-    /// bright edges.
-    case clear = "Clear"
-    /// The design's crystal (C): the backdrop well blurred under a stronger lilac-white tint, with an inner glow, a sheen
-    /// from the top-left and edge light.
-    case crystal = "Crystal"
-    var id: String { rawValue }
-}
-
-/// A plain key rather than the `@Entry` macro, whose plugin may ship only with full Xcode, not the Command Line Tools.
-private struct InsidePaneKey: EnvironmentKey { static let defaultValue = false }
-
-extension EnvironmentValues {
-    /// Set inside a glass pane, so a panel within it draws as a lighter well instead of a second sheet of glass.
-    var insidePane: Bool {
-        get { self[InsidePaneKey.self] }
-        set { self[InsidePaneKey.self] = newValue }
-    }
-}
-
-/// The design's crystal (C) over the mirrored backdrop: a lilac-white gradient, an inner glow that is strongest at the
-/// top, a sheen from the top-left, a bright line along the top edge, a faint shade along the bottom, a hairline border.
-private struct CrystalSurface: View {
-    var radius: CGFloat
-    var dark: Bool
-    var body: some View {
-        Canvas { context, size in
-            let rect = CGRect(origin: .zero, size: size)
-            let outline: Path = RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect)
-            context.clip(to: outline)
-            drawFill(in: &context, size: size)
-            drawGlow(in: &context, size: size)
-            drawSheen(in: &context, size: size)
-            drawEdges(in: &context, rect: rect)
-        }
-    }
-    /// linear-gradient(160deg, tint .55, tint .24), with the gradient line spanning the corners as CSS does.
-    private func drawFill(in context: inout GraphicsContext, size: CGSize) {
-        let tint: Color = Color(hex: dark ? 0x1A1B3A : 0xFAF8FF)
-        let dx: CGFloat = 0.342, dy: CGFloat = 0.940
-        let half: CGFloat = (size.width * dx + size.height * dy) / 2
-        let start = CGPoint(x: size.width / 2 - half * dx, y: size.height / 2 - half * dy)
-        let end = CGPoint(x: size.width / 2 + half * dx, y: size.height / 2 + half * dy)
-        let gradient = Gradient(colors: [tint.opacity(dark ? 0.62 : 0.55), tint.opacity(dark ? 0.38 : 0.24)])
-        context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(gradient, startPoint: start, endPoint: end))
-    }
-    /// inset 0 22px 36px -28px white .7: the pane shrunk by 28, moved down 22 and blurred (σ 18) leaves a glow
-    /// about 50 deep at the top, 28 at the sides and 6 at the bottom. Drawn as bands with the blur's falloff,
-    /// combined in one layer so overlapping corners do not get brighter than the glow itself.
-    private func drawGlow(in context: inout GraphicsContext, size: CGSize) {
-        let w: CGFloat = size.width, h: CGFloat = size.height
-        var glow = context
-        glow.opacity = dark ? 0.35 : 0.7
-        glow.drawLayer { layer in
-            glowBand(&layer, CGRect(x: 0, y: 0, width: w, height: 95), from: CGPoint(x: 0, y: 0), to: CGPoint(x: 0, y: 95), Self.top)
-            glowBand(&layer, CGRect(x: 0, y: h - 54, width: w, height: 54), from: CGPoint(x: 0, y: h), to: CGPoint(x: 0, y: h - 54), Self.bottom)
-            glowBand(&layer, CGRect(x: 0, y: 0, width: 70, height: h), from: CGPoint(x: 0, y: 0), to: CGPoint(x: 70, y: 0), Self.side)
-            glowBand(&layer, CGRect(x: w - 70, y: 0, width: 70, height: h), from: CGPoint(x: w, y: 0), to: CGPoint(x: w - 70, y: 0), Self.side)
-        }
-    }
-    // How much of each band the blurred glow covers, at even steps from the edge inwards.
-    private static let top: [Double] = [1, 0.97, 0.85, 0.56, 0.23, 0.05, 0]
-    private static let side: [Double] = [0.94, 0.78, 0.5, 0.22, 0.06, 0]
-    private static let bottom: [Double] = [0.63, 0.39, 0.19, 0.07, 0.02, 0]
-    /// radial-gradient(130% 80% at 10% -10%, white .38, transparent 55%).
-    private func drawSheen(in context: inout GraphicsContext, size: CGSize) {
-        var sheen = context
-        sheen.translateBy(x: size.width * 0.1, y: -size.height * 0.1)
-        sheen.scaleBy(x: max(size.width * 1.3, 1), y: max(size.height * 0.8, 1))
-        let gradient = Gradient(stops: [.init(color: .white.opacity(dark ? 0.16 : 0.38), location: 0), .init(color: .white.opacity(0), location: 0.55)])
-        sheen.fill(Path(ellipseIn: CGRect(x: -1, y: -1, width: 2, height: 2)), with: .radialGradient(gradient, center: .zero, startRadius: 0, endRadius: 1))
-    }
-    /// border 1px white .38; inset 0 0 0 1px white .18; inset 0 1px 0 white .85; inset 0 -1px 0 black .10.
-    private func drawEdges(in context: inout GraphicsContext, rect: CGRect) {
-        let border: Path = RoundedRectangle(cornerRadius: radius - 0.5, style: .continuous).path(in: rect.insetBy(dx: 0.5, dy: 0.5))
-        context.stroke(border, with: .color(.white.opacity(dark ? 0.16 : 0.38)), lineWidth: 1)
-        let inner: Path = RoundedRectangle(cornerRadius: max(radius - 1, 0), style: .continuous).path(in: rect.insetBy(dx: 1, dy: 1))
-        var within = context
-        within.clip(to: inner)
-        let ring: Path = RoundedRectangle(cornerRadius: max(radius - 1.5, 0), style: .continuous).path(in: rect.insetBy(dx: 1.5, dy: 1.5))
-        within.stroke(ring, with: .color(.white.opacity(dark ? 0.06 : 0.18)), lineWidth: 1)
-        within.fill(crescent(inner, dx: 0, dy: 1), with: .color(.white.opacity(dark ? 0.42 : 0.85)), style: FillStyle(eoFill: true))
-        within.fill(crescent(inner, dx: 0, dy: -1), with: .color(.black.opacity(dark ? 0.35 : 0.10)), style: FillStyle(eoFill: true))
-    }
-}
-
-/// The design's clear glass (B) over the mirrored backdrop: a lilac-white tint (stronger than the design's 12 %), a slanted sheen, light
-/// along the top and left edges and less along the bottom and right, a faint inner glow and a white hairline border.
-private struct ClearSurface: View {
-    var radius: CGFloat
-    var dark: Bool
-    var body: some View {
-        Canvas { context, size in
-            let rect = CGRect(origin: .zero, size: size)
-            let outline: Path = RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect)
-            context.clip(to: outline)
-            let tint: Color = Color(hex: dark ? 0x1A1B3A : 0xFAF8FF)
-            // The design's 12 % let busy color sit right under small gray text; 30 % keeps it readable on any
-            // backdrop while the shapes behind still show.
-            context.fill(Path(rect), with: .color(tint.opacity(dark ? 0.34 : 0.3)))
-            drawSheen(in: &context, size: size)
-            drawGlow(in: &context, size: size)
-            drawEdges(in: &context, rect: rect)
-        }
-    }
-    /// linear-gradient(122deg, white .42 0%, white .05 30%, transparent 52%, white .12 100%).
-    private func drawSheen(in context: inout GraphicsContext, size: CGSize) {
-        let dx: CGFloat = 0.848, dy: CGFloat = 0.530
-        let half: CGFloat = (size.width * dx + size.height * dy) / 2
-        let start = CGPoint(x: size.width / 2 - half * dx, y: size.height / 2 - half * dy)
-        let end = CGPoint(x: size.width / 2 + half * dx, y: size.height / 2 + half * dy)
-        let stops: [Gradient.Stop] = [
-            .init(color: .white.opacity(dark ? 0.18 : 0.42), location: 0),
-            .init(color: .white.opacity(0.05), location: 0.3),
-            .init(color: .white.opacity(0), location: 0.52),
-            .init(color: .white.opacity(dark ? 0.05 : 0.12), location: 1)]
-        context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(Gradient(stops: stops), startPoint: start, endPoint: end))
-    }
-    /// inset 0 0 24px white .14: a faint glow along every edge (σ 12), fading out over about 30 pt.
-    private func drawGlow(in context: inout GraphicsContext, size: CGSize) {
-        let w: CGFloat = size.width, h: CGFloat = size.height
-        let coverage: [Double] = [0.5, 0.31, 0.16, 0.07, 0.02, 0]
-        var glow = context
-        glow.opacity = dark ? 0.05 : 0.14
-        glow.drawLayer { layer in
-            glowBand(&layer, CGRect(x: 0, y: 0, width: w, height: 30), from: CGPoint(x: 0, y: 0), to: CGPoint(x: 0, y: 30), coverage)
-            glowBand(&layer, CGRect(x: 0, y: h - 30, width: w, height: 30), from: CGPoint(x: 0, y: h), to: CGPoint(x: 0, y: h - 30), coverage)
-            glowBand(&layer, CGRect(x: 0, y: 0, width: 30, height: h), from: CGPoint(x: 0, y: 0), to: CGPoint(x: 30, y: 0), coverage)
-            glowBand(&layer, CGRect(x: w - 30, y: 0, width: 30, height: h), from: CGPoint(x: w, y: 0), to: CGPoint(x: w - 30, y: 0), coverage)
-        }
-    }
-    /// border 1px white .6; inset 1px 1px 0 white .85; inset -1px -1px 0 white .21.
-    private func drawEdges(in context: inout GraphicsContext, rect: CGRect) {
-        let border: Path = RoundedRectangle(cornerRadius: radius - 0.5, style: .continuous).path(in: rect.insetBy(dx: 0.5, dy: 0.5))
-        context.stroke(border, with: .color(.white.opacity(dark ? 0.22 : 0.6)), lineWidth: 1)
-        let inner: Path = RoundedRectangle(cornerRadius: max(radius - 1, 0), style: .continuous).path(in: rect.insetBy(dx: 1, dy: 1))
-        let bright: Double = dark ? 0.42 : 0.85
-        var within = context
-        within.clip(to: inner)
-        within.fill(crescent(inner, dx: 1, dy: 1), with: .color(.white.opacity(bright)), style: FillStyle(eoFill: true))
-        within.fill(crescent(inner, dx: -1, dy: -1), with: .color(.white.opacity(bright * 0.25)), style: FillStyle(eoFill: true))
-    }
-}
-
-/// One edge of an inset glow: white at the given coverages, at even steps from `from` to `to`.
-private func glowBand(_ context: inout GraphicsContext, _ rect: CGRect, from: CGPoint, to: CGPoint, _ coverage: [Double]) {
-    let last = Double(coverage.count - 1)
-    let stops: [Gradient.Stop] = coverage.enumerated().map { step in
-        Gradient.Stop(color: Color.white.opacity(step.element), location: Double(step.offset) / last)
-    }
-    context.fill(Path(rect), with: .linearGradient(Gradient(stops: stops), startPoint: from, endPoint: to))
-}
-
-/// The sliver between a shape and itself moved by (dx, dy): an inset edge line on the sides the move uncovers.
-private func crescent(_ shape: Path, dx: CGFloat, dy: CGFloat) -> Path {
-    var path = shape
-    path.addPath(shape.offsetBy(dx: dx, dy: dy))
-    return path
-}
-
-/// The pane's drop shadow as a Core Animation shadow with a fixed path, cut out under the pane so it never darkens the
-/// glass. A blurred SwiftUI shadow would be redrawn on every frame of a resize or slide. `blur` is half the CSS blur.
-private struct PaneShadow: NSViewRepresentable {
-    var radius: CGFloat
-    var blur: CGFloat
-    var offset: CGFloat
-    var opacity: Float
-    func makeNSView(context: Context) -> ShadowView { ShadowView() }
-    func updateNSView(_ view: ShadowView, context: Context) {
-        guard view.radius != radius || view.blur != blur || view.offset != offset || view.opacity != opacity else { return }
-        view.radius = radius; view.blur = blur; view.offset = offset; view.opacity = opacity
-        view.needsLayout = true
-    }
-    final class ShadowView: NSView {
-        var radius: CGFloat = 18
-        var blur: CGFloat = 24
-        var offset: CGFloat = 20
-        var opacity: Float = 0.26
-        private let caster = CALayer()
-        private let cutout = CAShapeLayer()
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            let root = CALayer()
-            root.masksToBounds = false
-            layer = root
-            wantsLayer = true
-            caster.shadowColor = NSColor.black.cgColor
-            root.addSublayer(caster)
-            cutout.fillRule = .evenOdd
-            root.mask = cutout
-        }
-        required init?(coder: NSCoder) { nil }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func layout() {
-            super.layout()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: bounds).cgPath
-            caster.frame = bounds
-            caster.shadowPath = shape
-            caster.shadowOpacity = opacity
-            caster.shadowRadius = blur
-            caster.shadowOffset = CGSize(width: 0, height: -offset)
-            let mask = CGMutablePath()
-            mask.addRect(bounds.insetBy(dx: -120, dy: -120))
-            mask.addPath(shape)
-            cutout.frame = bounds
-            cutout.path = mask
-            CATransaction.commit()
-        }
-    }
-}
-
-/// The blurred backdrop behind a pane with the glass drawn over it.
-/// `BackdropMirror` rounds its Core Animation layer natively on the GPU (`cornerCurve = .continuous`) so SwiftUI never
-/// wraps the AppKit mirror view inside an offscreen `CAShapeLayer` mask.
-private struct PaneGlass<Surface: View>: View {
-    var radius: CGFloat
-    @ViewBuilder var surface: Surface
-    var body: some View {
-        ZStack {
-            BackdropMirror(radius: radius)
-            surface
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-/// A pane of glass in the chosen `GlassStyle`. Inside another pane it draws as a lighter well; with Reduce
-/// Transparency it is solid.
-struct GlassPanel: ViewModifier {
-    var radius: CGFloat
-    @AppStorage(Preference.glassStyle) private var style = GlassStyle.clear.rawValue
-    @Environment(Backdrop.self) private var backdrop: Backdrop?
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.insidePane) private var nested
-    @ViewBuilder func body(content: Content) -> some View {
-        let dark = scheme == .dark
-        if nested {
-            // A second sheet of glass would blur the desktop again and read as a hole in the pane.
-            let shape = RoundedRectangle(cornerRadius: min(radius, 12), style: .continuous)
-            content
-                .background(Color.white.opacity(dark ? 0.06 : 0.4), in: shape)
-                .overlay { shape.strokeBorder(Color.white.opacity(dark ? 0.1 : 0.65)).allowsHitTesting(false) }
-        } else {
-            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-            if reduceTransparency {
-                content
-                    .environment(\.insidePane, true)
-                    .background(Color(nsColor: .windowBackgroundColor), in: shape)
-                    .overlay { shape.strokeBorder(Color.primary.opacity(0.12)).allowsHitTesting(false) }
-            } else if backdrop?.style == .spatial || backdrop?.hasMirror != true {
-                content.opticalSlab(radius: radius, elevation: .resting)
-            } else if style == GlassStyle.crystal.rawValue {
-                content
-                    .environment(\.insidePane, true)
-                    .clipShape(shape)
-                    .background { PaneGlass(radius: radius) { CrystalSurface(radius: radius, dark: dark) } }
-                    .background { PaneShadow(radius: radius, blur: 24, offset: 20, opacity: dark ? 0.4 : 0.26) }
-            } else {
-                content
-                    .environment(\.insidePane, true)
-                    .clipShape(shape)
-                    .background { PaneGlass(radius: radius) { ClearSurface(radius: radius, dark: dark) } }
-                    .background { PaneShadow(radius: radius, blur: 17, offset: 14, opacity: dark ? 0.4 : 0.22) }
-            }
-        }
-    }
-}
-
-extension View {
-    func glassPanel(radius: CGFloat = 18) -> some View { modifier(GlassPanel(radius: radius)) }
-    /// Groups content in a pane; inside another pane, in a lighter well.
-    func card(padding: CGFloat = 16) -> some View {
-        self.padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassPanel()
-    }
-    /// A pane only as tall as its content (up to the space there is), floating with the backdrop showing below.
-    func huggingGlassPanel(height: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            frame(maxWidth: .infinity).frame(maxHeight: height).glassPanel().layoutPriority(1)
-            Spacer(minLength: 0)
-        }
-    }
-    /// Sculptural 3D extruded optical glass slab with physical thickness lip and subtle chromatic edge dispersion.
-    func opticalSlab(radius: CGFloat = 12, elevation: OpticalElevation = .resting, accent: Color? = nil) -> some View {
-        modifier(OpticalSlabModifier(radius: radius, elevation: elevation, accent: accent))
-    }
-    /// Brushed metallic-glass hardware enclosure for heavy environments (Linux Machines & Kubernetes).
-    func opticalChassis(radius: CGFloat = 14) -> some View {
-        modifier(OpticalChassisModifier(radius: radius))
-    }
-    /// Recessed translucent well used inside floating panes and modal forms.
-    func spatialWell(radius: CGFloat = 10, padding: CGFloat = 12) -> some View {
-        modifier(SpatialWellModifier(radius: radius, padding: padding))
-    }
-}
-
-private struct SpatialWellModifier: ViewModifier {
-    var radius: CGFloat
-    var padding: CGFloat
-    @Environment(\.colorScheme) private var scheme
-    func body(content: Content) -> some View {
-        let dark = scheme == .dark
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        content
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(dark ? Color.white.opacity(0.05) : Color.white.opacity(0.62), in: shape)
-            .overlay {
-                shape.strokeBorder(Color.white.opacity(dark ? 0.10 : 0.82), lineWidth: 0.85)
-                    .allowsHitTesting(false)
-            }
-    }
-}
-
-/// Z-axis depth state for spatial optical components. Never scales text so typography stays razor-sharp.
-enum OpticalElevation: Equatable {
-    case recessed, resting, lifted
-    var yOffset: CGFloat {
-        switch self { case .recessed: 1; case .resting: 0; case .lifted: -2 }
-    }
-    var lipThickness: CGFloat {
-        switch self { case .recessed: 0.5; case .resting: 1.5; case .lifted: 2.5 }
-    }
-    var opacity: Double {
-        switch self { case .recessed: 0.52; case .resting: 1; case .lifted: 1 }
-    }
-}
-
-/// Unified optical glass surface: supports BackdropMirror refraction on custom/aurora backdrops and fast GPU
-/// translucent glass on the Spatial backdrop, with a clean specular top edge and restrained elevation shadow.
-private struct OpticalSlabModifier: ViewModifier {
-    var radius: CGFloat
-    var elevation: OpticalElevation
-    var accent: Color?
-    @AppStorage(Preference.glassStyle) private var glassStyle = GlassStyle.clear.rawValue
-    @Environment(Backdrop.self) private var backdrop: Backdrop?
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.insidePane) private var nested
-
-    func body(content: Content) -> some View {
-        let dark = scheme == .dark
-        let crystal = glassStyle == GlassStyle.crystal.rawValue
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let lifted = elevation == .lifted
-        content
-            .environment(\.insidePane, true)
-            .clipShape(shape)
-            .background {
-                if reduceTransparency {
-                    shape.fill(Color(nsColor: .windowBackgroundColor))
-                } else if !nested, let backdrop, backdrop.style != .spatial, backdrop.hasMirror {
-                    PaneGlass(radius: radius) {
-                        if crystal { CrystalSurface(radius: radius, dark: dark) }
-                        else { ClearSurface(radius: radius, dark: dark) }
-                    }
-                } else {
-                    ZStack {
-                        shape.fill(crystal ? .regularMaterial : (dark ? .ultraThinMaterial : .regularMaterial))
-                        shape.fill(
-                            LinearGradient(
-                                colors: dark
-                                    ? [Color(hex: lifted ? 0x222A42 : 0x161D31).opacity(lifted ? (crystal ? 0.88 : 0.82) : (crystal ? 0.82 : 0.76)),
-                                       Color(hex: lifted ? 0x151B2E : 0x101525).opacity(lifted ? (crystal ? 0.92 : 0.88) : (crystal ? 0.86 : 0.80))]
-                                    : [Color.white.opacity(lifted ? (crystal ? 0.92 : 0.86) : (crystal ? 0.82 : 0.74)),
-                                       Color(hex: 0xEEF3FC).opacity(lifted ? (crystal ? 0.84 : 0.78) : (crystal ? 0.74 : 0.66))],
-                                startPoint: .topLeading, endPoint: .bottomTrailing
-                            )
-                        )
-                    }
-                    .allowsHitTesting(false)
-                }
-            }
-            .overlay {
-                if reduceTransparency {
-                    shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
-                        .allowsHitTesting(false)
-                } else if let accent {
-                    shape.strokeBorder(accent.opacity(lifted ? 0.82 : 0.55), lineWidth: lifted ? 1.35 : 1.05)
-                        .allowsHitTesting(false)
-                } else {
-                    ZStack {
-                        shape.strokeBorder(Color.white.opacity(dark ? (lifted ? 0.22 : 0.14) : 0.82), lineWidth: 1)
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [.white.opacity(dark ? (lifted ? 0.36 : 0.24) : 0.96), .clear],
-                                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.22)
-                            ),
-                            lineWidth: 1
-                        )
-                    }
-                    .allowsHitTesting(false)
-                }
-            }
-            .background {
-                if !reduceTransparency {
-                    shape
-                        .fill((accent ?? .black).opacity(accent != nil ? (dark ? 0.22 : 0.14) : (dark ? (lifted ? 0.38 : 0.24) : (lifted ? 0.11 : 0.06))))
-                        .offset(y: lifted ? 5 : 3)
-                        .allowsHitTesting(false)
-                }
-            }
-            .opacity(elevation.opacity)
-            .offset(y: elevation.yOffset)
-    }
-}
-
-/// Brushed metallic-glass hardware chassis used for heavy environments (Linux Machines and Kubernetes clusters).
-private struct OpticalChassisModifier: ViewModifier {
-    var radius: CGFloat
-    @Environment(\.colorScheme) private var scheme
-    func body(content: Content) -> some View {
-        let dark = scheme == .dark
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        content
-            .environment(\.insidePane, true)
-            .background(
-                LinearGradient(
-                    colors: dark ? [Color(hex: 0x242834).opacity(0.88), Color(hex: 0x10131B).opacity(0.94)]
-                                 : [Color(hex: 0xE2E8F4).opacity(0.92), Color(hex: 0xCED7E8).opacity(0.90)],
-                    startPoint: .top, endPoint: .bottom
-                ),
-                in: shape
+extension NSColor {
+    static func sbDynamic(light: UInt32, lightAlpha: CGFloat = 1, dark: UInt32, darkAlpha: CGFloat = 1) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let hex = isDark ? dark : light
+            let alpha = isDark ? darkAlpha : lightAlpha
+            return NSColor(
+                srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255,
+                alpha: alpha
             )
-            .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(dark ? 0.28 : 0.95), Color.white.opacity(dark ? 0.08 : 0.2)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                )
-                .allowsHitTesting(false)
-            }
-            .background {
-                shape.fill(Color.black.opacity(dark ? 0.32 : 0.09)).offset(y: 4).allowsHitTesting(false)
-            }
+        }
     }
+
+    static let sbInkNS = sbDynamic(light: 0x18181B, dark: 0xEDEDED)
+    static let sbLogBandNS = sbDynamic(light: 0x18181B, lightAlpha: 0.03, dark: 0xFFFFFF, darkAlpha: 0.025)
+    static let sbLogRuleNS = sbDynamic(light: 0x80807D, lightAlpha: 0.22, dark: 0x6E6E76, darkAlpha: 0.28)
 }
 
-/// Restrained monochrome keycap badge rendered on nodes and actions when Key Hints mode is active.
-struct KeyHintBadge: View {
-    let key: String
-    var inline: Bool = false
-    @Environment(\.colorScheme) private var scheme
+// MARK: - Typography Scale (SF Pro 13 pt medium resource names, mono 11 pt metadata, one small-caps sans header)
+
+enum SBFont {
+    static let wordmark = Font.system(size: 13, weight: .semibold)
+    static let deckTitle = Font.system(size: 13, weight: .semibold)
+    static let name = Font.system(size: 13, weight: .medium)
+    static let nameBold = Font.system(size: 13, weight: .semibold)
+    static let rowName = Font.system(size: 13, weight: .medium)
+    static let body = Font.system(size: 12, weight: .regular)
+    static let bodyMedium = Font.system(size: 12, weight: .medium)
+    static let bodySemibold = Font.system(size: 12, weight: .semibold)
+    static let button = Font.system(size: 11.5, weight: .medium)
+    static let buttonCompact = Font.system(size: 11, weight: .medium)
+    static let mono = Font.system(size: 11.5, weight: .regular, design: .monospaced).monospacedDigit()
+    static let monoMedium = Font.system(size: 11.5, weight: .medium, design: .monospaced).monospacedDigit()
+    static let monoSmall = Font.system(size: 11, weight: .regular, design: .monospaced).monospacedDigit()
+    static let monoSmallMedium = Font.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit()
+    static let secondary = Font.system(size: 11, weight: .regular)
+    static let secondaryMedium = Font.system(size: 11, weight: .medium)
+    static let sectionTitle = Font.system(size: 11.5, weight: .semibold).lowercaseSmallCaps()
+    static let tag = Font.system(size: 11, weight: .medium, design: .monospaced)
+}
+
+/// Unified small-caps sans style for every column and section header across Switchboard.
+struct SBSectionHeader: View {
+    let title: String
+    var color: Color = .sbInk2
+
+    init(_ title: String, color: Color = .sbInk2) {
+        self.title = title
+        self.color = color
+    }
+
     var body: some View {
-        let dark = scheme == .dark
-        Text(key)
-            .font(.system(size: inline ? 8.5 : 9, weight: .bold, design: .monospaced))
-            .foregroundStyle(inline ? Color.harborInk : (dark ? Color(hex: 0x10131E) : Color(hex: 0xF6F8FF)))
-            .padding(.horizontal, inline ? 4 : 4.5)
-            .frame(minWidth: inline ? 14 : 16, minHeight: inline ? 14 : 16)
-            .background(
-                inline
-                    ? (dark ? Color.white.opacity(0.14) : Color(hex: 0x141E3C).opacity(0.08))
-                    : (dark ? Color(hex: 0xF5F7FF).opacity(0.94) : Color(hex: 0x141826)),
-                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .strokeBorder(Color.white.opacity(inline ? 0.22 : 0.6), lineWidth: 0.75)
-            }
-            .shadow(color: inline ? .clear : .black.opacity(0.35), radius: 3, y: 2)
+        Text(title.lowercased())
+            .font(SBFont.sectionTitle)
+            .tracking(0.6)
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .accessibilityLabel(title)
     }
 }
 
-/// Tactile raised optical button style: unmistakable bevel, hover illumination and press depression
-/// so interactive controls read immediately as buttons without needing to guess.
-struct OpticalButtonStyle: ButtonStyle {
-    enum Tone { case neutral, primary, accent(Color), destructive }
-    var tone: Tone = .neutral
+// MARK: - Status Glyph (Shape-Coded, Never Color Alone)
+
+enum SBStatusKind: Equatable {
+    case ok, idle, bad, warn, none
+}
+
+struct SBStatusGlyph: View {
+    let status: SBStatusKind
+    var size: CGFloat = 8.5
+    var label: String? = nil
+    var decorative: Bool = false
+
+    private var accessibilityText: String {
+        if let label { return label }
+        switch status {
+        case .ok: return "Running"
+        case .idle: return "Stopped"
+        case .bad: return "Fault"
+        case .warn: return "Degraded"
+        case .none: return ""
+        }
+    }
+
+    var body: some View {
+        Group {
+            switch status {
+            case .ok:
+                Circle()
+                    .fill(Color.sbOk)
+                    .frame(width: size * 0.78, height: size * 0.78)
+                    .frame(width: size, height: size)
+            case .idle:
+                Circle()
+                    .stroke(Color.sbInk2, lineWidth: 1.5)
+                    .frame(width: size * 0.72, height: size * 0.72)
+                    .frame(width: size, height: size)
+            case .bad:
+                TriangleShape()
+                    .fill(Color.sbBad)
+                    .frame(width: size, height: size)
+            case .warn:
+                DiamondShape()
+                    .fill(Color.sbWarn)
+                    .frame(width: size, height: size)
+            case .none:
+                EmptyView()
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+        .accessibilityHidden(decorative || status == .none)
+    }
+}
+
+private struct TriangleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.1))
+        p.addLine(to: CGPoint(x: rect.maxX - rect.width * 0.08, y: rect.maxY - rect.height * 0.12))
+        p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.08, y: rect.maxY - rect.height * 0.12))
+        p.closeSubpath()
+        return p
+    }
+}
+
+private struct DiamondShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.08))
+        p.addLine(to: CGPoint(x: rect.maxX - rect.width * 0.08, y: rect.midY))
+        p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - rect.height * 0.08))
+        p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.08, y: rect.midY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+// MARK: - Kind Stroke Icons (Exact 12 pt Monochrome Silhouettes)
+
+enum SBIconKind {
+    case container, network, volume, image, cluster, node, machine, builder, engine, dns, registry
+}
+
+struct SBIcon: View {
+    let kind: SBIconKind
+    var size: CGFloat = 12
+    var color: Color = .sbInk2
+
+    var body: some View {
+        SBIconShape(kind: kind)
+            .stroke(color, style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct SBIconShape: Shape {
+    let kind: SBIconKind
+
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 16.0
+        let sy = rect.height / 16.0
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy) }
+        var p = Path()
+        switch kind {
+        case .container:
+            // Isometric 3D cube
+            p.move(to: pt(8, 1.8)); p.addLine(to: pt(13.4, 4.8)); p.addLine(to: pt(13.4, 11.2))
+            p.addLine(to: pt(8, 14.2)); p.addLine(to: pt(2.6, 11.2)); p.addLine(to: pt(2.6, 4.8)); p.closeSubpath()
+            p.move(to: pt(8, 8)); p.addLine(to: pt(8, 14.2))
+            p.move(to: pt(13.4, 4.8)); p.addLine(to: pt(8, 8)); p.addLine(to: pt(2.6, 4.8))
+        case .network:
+            // Bus line with 3 vertical taps
+            p.move(to: pt(1.5, 9.5)); p.addLine(to: pt(14.5, 9.5))
+            p.move(to: pt(4, 9.5)); p.addLine(to: pt(4, 13))
+            p.move(to: pt(8, 9.5)); p.addLine(to: pt(8, 13))
+            p.move(to: pt(12, 9.5)); p.addLine(to: pt(12, 13))
+            p.move(to: pt(8, 5.1)); p.addLine(to: pt(8, 9.5))
+            p.addEllipse(in: CGRect(x: rect.minX + 6.6 * sx, y: rect.minY + 2.4 * sy, width: 2.8 * sx, height: 2.8 * sy))
+        case .volume:
+            // Database cylinder
+            p.addEllipse(in: CGRect(x: rect.minX + 3 * sx, y: rect.minY + 2.5 * sy, width: 10 * sx, height: 4 * sy))
+            p.move(to: pt(3, 4.5)); p.addLine(to: pt(3, 11.5))
+            p.addCurve(to: pt(13, 11.5), control1: pt(3, 13.5), control2: pt(13, 13.5))
+            p.addLine(to: pt(13, 4.5))
+            p.move(to: pt(3, 8))
+            p.addCurve(to: pt(13, 8), control1: pt(3, 10), control2: pt(13, 10))
+        case .image:
+            // Three stacked planes
+            p.move(to: pt(8, 2.3)); p.addLine(to: pt(13.5, 5.2)); p.addLine(to: pt(8, 8.1)); p.addLine(to: pt(2.5, 5.2)); p.closeSubpath()
+            p.move(to: pt(2.5, 8.1)); p.addLine(to: pt(8, 11)); p.addLine(to: pt(13.5, 8.1))
+            p.move(to: pt(2.5, 11)); p.addLine(to: pt(8, 13.9)); p.addLine(to: pt(13.5, 11))
+        case .cluster:
+            // 3-node triangle mesh
+            p.move(to: pt(8, 2.6)); p.addLine(to: pt(3, 12)); p.addLine(to: pt(13, 12)); p.closeSubpath()
+            p.move(to: pt(8, 2.6)); p.addLine(to: pt(8, 8.6))
+            p.move(to: pt(3, 12)); p.addLine(to: pt(8, 8.6)); p.addLine(to: pt(13, 12))
+        case .node:
+            // Hexagon with inner cross
+            p.move(to: pt(8, 2)); p.addLine(to: pt(13.2, 5)); p.addLine(to: pt(13.2, 11))
+            p.addLine(to: pt(8, 14)); p.addLine(to: pt(2.8, 11)); p.addLine(to: pt(2.8, 5)); p.closeSubpath()
+            p.move(to: pt(8, 6.2)); p.addLine(to: pt(8, 9.8))
+            p.move(to: pt(6.2, 8)); p.addLine(to: pt(9.8, 8))
+        case .machine:
+            // Terminal monitor
+            p.addRect(CGRect(x: rect.minX + 2.2 * sx, y: rect.minY + 3.2 * sy, width: 11.6 * sx, height: 8.4 * sy))
+            p.move(to: pt(5, 6.3)); p.addLine(to: pt(6.8, 7.6)); p.addLine(to: pt(5, 8.9))
+            p.move(to: pt(8.4, 8.9)); p.addLine(to: pt(11, 8.9))
+            p.move(to: pt(5.5, 13.6)); p.addLine(to: pt(10.5, 13.6))
+        case .builder:
+            // Build block with inner cross
+            p.addRect(CGRect(x: rect.minX + 3 * sx, y: rect.minY + 4.5 * sy, width: 10 * sx, height: 8 * sy))
+            p.move(to: pt(5.5, 4.5)); p.addLine(to: pt(5.5, 2.5)); p.addLine(to: pt(10.5, 2.5)); p.addLine(to: pt(10.5, 4.5))
+            p.move(to: pt(6, 8.5)); p.addLine(to: pt(10, 8.5))
+            p.move(to: pt(8, 6.5)); p.addLine(to: pt(8, 10.5))
+        case .engine:
+            // Silicon microchip
+            p.addRect(CGRect(x: rect.minX + 5 * sx, y: rect.minY + 5 * sy, width: 6 * sx, height: 6 * sy))
+            for x in [6.5, 9.5] as [CGFloat] {
+                p.move(to: pt(x, 2)); p.addLine(to: pt(x, 5))
+                p.move(to: pt(x, 11)); p.addLine(to: pt(x, 14))
+            }
+            for y in [6.5, 9.5] as [CGFloat] {
+                p.move(to: pt(2, y)); p.addLine(to: pt(5, y))
+                p.move(to: pt(11, y)); p.addLine(to: pt(14, y))
+            }
+        case .dns:
+            // Globe
+            p.addEllipse(in: CGRect(x: rect.minX + 2.2 * sx, y: rect.minY + 2.2 * sy, width: 11.6 * sx, height: 11.6 * sy))
+            p.move(to: pt(2.4, 8)); p.addLine(to: pt(13.6, 8))
+            p.addEllipse(in: CGRect(x: rect.minX + 5.4 * sx, y: rect.minY + 2.2 * sy, width: 5.2 * sx, height: 11.6 * sy))
+        case .registry:
+            // Key
+            p.addEllipse(in: CGRect(x: rect.minX + 2.8 * sx, y: rect.minY + 6.3 * sy, width: 5 * sx, height: 5 * sy))
+            p.move(to: pt(7.8, 8.8)); p.addLine(to: pt(13.8, 8.8))
+            p.move(to: pt(11.4, 8.8)); p.addLine(to: pt(11.4, 11.2))
+            p.move(to: pt(13.4, 8.8)); p.addLine(to: pt(13.4, 10.8))
+        }
+        return p
+    }
+}
+
+// MARK: - D-Shaped Port Plug & Mini Sparkline
+
+/// Flat left wall edge (`2 pt`) with rounded right cap (`999 pt`) for published ports.
+struct DPlugShape: InsettableShape {
+    var insetAmount: CGFloat = 0
+
+    func inset(by amount: CGFloat) -> DPlugShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        let leftR: CGFloat = min(2, r.height / 2)
+        let rightR: CGFloat = r.height / 2
+        return UnevenRoundedRectangle(
+            topLeadingRadius: leftR,
+            bottomLeadingRadius: leftR,
+            bottomTrailingRadius: rightR,
+            topTrailingRadius: rightR,
+            style: .continuous
+        ).path(in: r)
+    }
+}
+
+/// Compact 32x11 CPU activity sparkline for running workloads.
+struct SBSparkline: View {
+    let points: [Double]
+    var color: Color = .sbOk
+
+    var body: some View {
+        Canvas { ctx, size in
+            guard points.count >= 2 else { return }
+            let hi = max(points.max() ?? 1, 1)
+            let lo = min(points.min() ?? 0, 0)
+            let span = max(hi - lo, 1)
+            var path = Path()
+            for (idx, val) in points.enumerated() {
+                let x = size.width * CGFloat(idx) / CGFloat(points.count - 1)
+                let norm = (val - lo) / span
+                let y = size.height - 1.5 - CGFloat(norm) * (size.height - 3)
+                if idx == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                else { path.addLine(to: CGPoint(x: x, y: y)) }
+            }
+            ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: 30, height: 11)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Buttons, Segments, Pills, Tags, and Inline Metadata Links
+
+struct SBButtonStyle: ButtonStyle {
+    enum Tone { case normal, primary, danger, plug, ghost }
+    var tone: Tone = .normal
     var compact: Bool = false
-    var capsule: Bool = false
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
-        OpticalButtonBody(configuration: configuration, tone: tone, compact: compact, capsule: capsule, dark: scheme == .dark, enabled: enabled)
+        BodyView(configuration: configuration, tone: tone, compact: compact, enabled: enabled)
     }
 
-    private struct OpticalButtonBody: View {
+    private struct BodyView: View {
         let configuration: Configuration
         let tone: Tone
         let compact: Bool
-        let capsule: Bool
-        let dark: Bool
         let enabled: Bool
         @ViewState<Bool> private var hovering = false
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: capsule ? 999 : (compact ? 7.5 : 8.5), style: .continuous)
-            let pressed = configuration.isPressed
+            let isPlug = tone == .plug
+            let isGhost = tone == .ghost
             configuration.label
-                .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
+                .font(isPlug ? SBFont.monoSmallMedium : (compact ? SBFont.buttonCompact : SBFont.button))
                 .foregroundStyle(foreground)
-                .padding(.horizontal, compact ? 9 : 12)
-                .padding(.vertical, compact ? 5.5 : 6.5)
-                .background(fill(hovering: hovering, pressed: pressed), in: shape)
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [topRim(hovering: hovering), bottomRim],
-                            startPoint: .top, endPoint: .bottom
-                        ),
-                        lineWidth: 1
-                    )
-                }
+                .padding(.leading, isPlug ? 7 : (isGhost ? 5 : (compact ? 7 : 10)))
+                .padding(.trailing, isPlug ? 8 : (isGhost ? 5 : (compact ? 7 : 10)))
+                .frame(height: compact || isPlug ? 22 : 26)
                 .background {
-                    shape.fill(Color.black.opacity(dark ? 0.34 : 0.10))
-                        .offset(y: pressed ? 0.5 : 1.5)
-                        .allowsHitTesting(false)
+                    if isPlug {
+                        DPlugShape().fill(background(pressed: configuration.isPressed))
+                    } else {
+                        RoundedRectangle(cornerRadius: compact ? 4 : 5, style: .continuous)
+                            .fill(background(pressed: configuration.isPressed))
+                    }
                 }
-                .offset(y: pressed ? 0.8 : 0)
-                .scaleEffect(pressed ? 0.98 : 1)
-                .opacity(enabled ? 1 : 0.42)
-                .contentShape(shape)
+                .overlay {
+                    if isPlug {
+                        DPlugShape().strokeBorder(hovering ? Color.sbAccent : Color.sbAccentLine, lineWidth: 1)
+                    } else if let border = borderColor {
+                        RoundedRectangle(cornerRadius: compact ? 4 : 5, style: .continuous)
+                            .strokeBorder(border, lineWidth: 1)
+                    }
+                }
+                .opacity(enabled ? (configuration.isPressed ? 0.86 : 1) : 0.42)
+                .contentShape(.rect)
                 .onHover { hovering = $0 }
-                .animation(.easeOut(duration: 0.10), value: hovering)
-                .animation(.easeOut(duration: 0.07), value: pressed)
         }
 
         private var foreground: Color {
             switch tone {
-            case .primary: return .white
-            case .accent(let color): return color
-            case .destructive: return .harborDanger
-            case .neutral: return .harborInk
+            case .primary: .sbOnFill
+            case .danger: .sbBad
+            case .plug: .sbAccent
+            case .ghost: hovering ? .sbInk : .sbInk2
+            case .normal: .sbInk
             }
         }
 
-        private func fill(hovering: Bool, pressed: Bool) -> AnyShapeStyle {
+        private func background(pressed: Bool) -> Color {
             switch tone {
-            case .primary:
-                let top = Color(hex: dark ? 0x6C63FF : 0x5B52F0).opacity(pressed ? 0.88 : (hovering ? 1.0 : 0.95))
-                let bot = Color(hex: dark ? 0x5147E5 : 0x453CD8).opacity(pressed ? 0.88 : (hovering ? 1.0 : 0.96))
-                return AnyShapeStyle(LinearGradient(colors: [top, bot], startPoint: .top, endPoint: .bottom))
-            case .accent(let color):
-                let boost = pressed ? 0.28 : (hovering ? 0.24 : 0.16)
-                return AnyShapeStyle(LinearGradient(
-                    colors: [color.opacity(boost + 0.06), color.opacity(boost)],
-                    startPoint: .top, endPoint: .bottom
-                ))
-            case .destructive:
-                let boost = pressed ? 0.26 : (hovering ? 0.22 : 0.14)
-                return AnyShapeStyle(Color.harborDanger.opacity(boost))
-            case .neutral:
-                if dark {
-                    let top = Color.white.opacity(pressed ? 0.10 : (hovering ? 0.20 : 0.13))
-                    let bot = Color.white.opacity(pressed ? 0.06 : (hovering ? 0.11 : 0.07))
-                    return AnyShapeStyle(LinearGradient(colors: [top, bot], startPoint: .top, endPoint: .bottom))
-                } else {
-                    let top = Color.white.opacity(pressed ? 0.72 : (hovering ? 0.96 : 0.84))
-                    let bot = Color(hex: 0xE8EEF8).opacity(pressed ? 0.65 : (hovering ? 0.88 : 0.72))
-                    return AnyShapeStyle(LinearGradient(colors: [top, bot], startPoint: .top, endPoint: .bottom))
+            case .primary: return .sbFill
+            case .danger: return hovering || pressed ? .sbBadSelected : .sbBadSoft
+            case .plug: return hovering || pressed ? .sbHover : .sbAccentSoft
+            case .ghost: return pressed ? .sbControlHover : (hovering ? .sbControlFill : .clear)
+            case .normal:
+                if compact {
+                    return hovering || pressed ? .sbControlHover : .sbControlFill
                 }
+                return hovering || pressed ? .sbHover : .sbSurface
             }
         }
 
-        private func topRim(hovering: Bool) -> Color {
+        private var borderColor: Color? {
             switch tone {
-            case .accent(let color): return color.opacity(hovering ? 0.72 : 0.45)
-            case .destructive: return Color.harborDanger.opacity(hovering ? 0.72 : 0.45)
-            case .primary: return Color.white.opacity(hovering ? 0.55 : 0.42)
-            case .neutral: return Color.white.opacity(dark ? (hovering ? 0.42 : 0.26) : 0.98)
-            }
-        }
-
-        private var bottomRim: Color {
-            switch tone {
-            case .accent(let color): return color.opacity(0.22)
-            case .destructive: return Color.harborDanger.opacity(0.22)
-            case .primary: return Color.black.opacity(0.22)
-            case .neutral: return dark ? Color.white.opacity(0.08) : Color(hex: 0x1E2A4E).opacity(0.14)
+            case .primary, .plug, .ghost: return nil
+            case .danger: return compact ? nil : .sbBadLine
+            case .normal: return compact ? nil : (hovering ? .sbWire : .sbBorder)
             }
         }
     }
 }
 
-/// Interactive hover pill for HUD / rail links so clickable areas give immediate visual feedback.
-struct OpticalHoverPill: ViewModifier {
-    var cornerRadius: CGFloat = 8
-    var active: Bool = false
-    @Environment(\.colorScheme) private var scheme
+struct SBSegmentButton: View {
+    let label: String
+    let active: Bool
+    let action: () -> Void
     @ViewState<Bool> private var hovering = false
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let show = hovering && !active
-        content
-            .background(
-                show ? Color.white.opacity(scheme == .dark ? 0.12 : 0.72) : Color.clear,
-                in: shape
-            )
-            .overlay {
-                if show {
-                    shape.strokeBorder(Color.white.opacity(scheme == .dark ? 0.22 : 0.88), lineWidth: 0.8)
-                }
-            }
-            .contentShape(shape)
-            .onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovering)
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(SBFont.buttonCompact)
+                .foregroundStyle(active || hovering ? Color.sbInk : Color.sbInk2)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(
+                    active ? Color.sbSurface : (hovering ? Color.sbControlFill : Color.clear),
+                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                )
+                .shadow(color: active ? Color.sbControlShadow : .clear, radius: 1, y: 0.5)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
+}
+
+struct SBPillButton<Label: View>: View {
+    var active: Bool = false
+    let action: () -> Void
+    @ViewBuilder var label: () -> Label
+    @ViewState<Bool> private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .font(SBFont.buttonCompact)
+                .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(
+                    active ? Color.sbAccentSoft : (hovering ? Color.sbControlHover : Color.sbControlFill),
+                    in: Capsule()
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+/// Borderless compact monospace kind code used in Deck header, pinned Deck tabs, Trace bar, Fault strip, and ⌘K results.
+struct SBTag: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(SBFont.tag)
+            .foregroundStyle(Color.sbInk2)
+            .padding(.horizontal, 5)
+            .frame(height: 16)
+            .background(Color.sbControlFill, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+            .fixedSize()
+    }
+}
+
+/// Borderless Signal Trace relationship badge placed quietly on traced rows.
+struct SBRelationTag: View {
+    let text: String
+    var body: some View {
+        // Relation tags are short and are the point of a trace, so they never truncate; neighbours give way.
+        Text("↳ " + text)
+            .font(SBFont.monoSmallMedium)
+            .foregroundStyle(Color.sbAccent)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 5)
+            .frame(height: 17)
+            .background(Color.sbAccentSoft, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+    }
+}
+
+/// Borderless quiet secondary-grey inline link for volume mounts, images, and DNS aliases on a container's second line.
+struct SBInlineMetaLink: View {
+    let text: String
+    var truncation: Text.TruncationMode = .tail
+    let action: () -> Void
+    @ViewState<Bool> private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(text)
+                .font(SBFont.monoSmall)
+                .foregroundStyle(hovering ? Color.sbInk : Color.sbInk2)
+                .underline(hovering)
+                .lineLimit(1)
+                .truncationMode(truncation)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+enum SBMicroChipKind { case plain, volume, image, dns }
+
+/// Borderless soft-filled interactive chip for Trace links and Exec quick probes.
+struct SBMicroChip<Label: View>: View {
+    var kind: SBMicroChipKind = .plain
+    let action: () -> Void
+    @ViewBuilder var label: () -> Label
+    @ViewState<Bool> private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .font(SBFont.monoSmall)
+                .foregroundStyle(hovering ? Color.sbInk : Color.sbInk2)
+                .padding(.horizontal, 6)
+                .frame(height: 20)
+                .background(
+                    hovering ? Color.sbControlHover : Color.sbControlFill,
+                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                )
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+// MARK: - Row & Surface Modifiers
+
+enum SBHighlightState: Equatable {
+    case normal, selected, tracedOrigin, traced, faulted
+
+    var isSelectedStyle: Bool { self == .selected || self == .tracedOrigin }
 }
 
 extension View {
-    func opticalHoverPill(cornerRadius: CGFloat = 8, active: Bool = false) -> some View {
-        modifier(OpticalHoverPill(cornerRadius: cornerRadius, active: active))
+    /// Borderless segmented control track matching the Switchboard calm grammar.
+    func sbSegmentedTrack() -> some View {
+        self
+            .padding(2)
+            .background(Color.sbControlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    /// Calm box-free row surface for Columns 01, 02, and 03.
+    /// - Resting: transparent (separated from siblings by spacing and faint hairlines).
+    /// - Hover and selection: background fill only (no heavy outline).
+    /// - Faults: soft fault fill + 3 pt fault-colored left status bar.
+    /// - Active trace: soft accent fill + thin accent left bar.
+    /// - Unused volumes and unused images (`dashedUnused: true`): single calm dashed outline.
+    func sbListRow(
+        faulted: Bool = false,
+        dashedUnused: Bool = false,
+        highlight: SBHighlightState,
+        hovering: Bool,
+        verticalPadding: CGFloat = 5
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+        let isFault = faulted || highlight == .faulted
+        let bg: Color = if isFault {
+            (highlight.isSelectedStyle || hovering) ? .sbBadSelected : .sbBadSoft
+        } else if highlight == .tracedOrigin {
+            .sbAccentSelected
+        } else if highlight == .traced {
+            .sbAccentSoft
+        } else if highlight == .selected {
+            .sbSelected
+        } else if hovering {
+            .sbHover
+        } else {
+            .clear
+        }
+        let barColor: Color? = if isFault {
+            .sbBad
+        } else if highlight == .tracedOrigin {
+            .sbAccent
+        } else if highlight == .traced {
+            .sbAccentLine
+        } else {
+            nil
+        }
+        let barWidth: CGFloat = isFault ? 3 : (highlight == .tracedOrigin ? 3 : 2)
+        let dashedColor: Color = if highlight == .tracedOrigin {
+            .sbAccent
+        } else if highlight == .traced {
+            .sbAccentLine
+        } else if hovering || highlight == .selected {
+            .sbWire
+        } else {
+            .sbRail
+        }
+        return self
+            .padding(.leading, 9)
+            .padding(.trailing, 7)
+            .padding(.vertical, verticalPadding)
+            .background(bg, in: shape)
+            .overlay(alignment: .leading) {
+                if let barColor {
+                    Rectangle().fill(barColor).frame(width: barWidth)
+                }
+            }
+            .clipShape(shape)
+            .overlay {
+                if dashedUnused {
+                    shape.strokeBorder(dashedColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                }
+            }
+    }
+
+    /// Calm host tile in the Host Fabric popover (soft well fill; thin accent bar when highlighted).
+    func sbHostTile(kind: SBIconKind, highlighted: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        return self
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(highlighted ? Color.sbAccentSoft : Color.sbWell, in: shape)
+            .overlay(alignment: .leading) {
+                if highlighted {
+                    Rectangle().fill(Color.sbAccent).frame(width: 3)
+                }
+            }
+            .clipShape(shape)
+    }
+}
+
+/// Renders CLI preview tokens so flags (`--publish`) and placeholders (`<context-dir>`) wrap strictly at token boundaries.
+struct SBCommandTokensView: View {
+    let tokens: [String]
+    var color: Color = .sbInk2
+    var prefix: String = "$"
+
+    var body: some View {
+        let allTokens = prefix.isEmpty ? tokens : [prefix] + tokens
+        FlowWrap(spacing: 5, rowSpacing: 2) {
+            ForEach(Array(allTokens.enumerated()), id: \.offset) { idx, token in
+                Text(token)
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(idx == 0 && !prefix.isEmpty ? Color.sbAccent : color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(allTokens.joined(separator: " "))
+    }
+}
+
+/// Wrapping horizontal layout for connected neighbor pills and atomic CLI tokens.
+struct FlowWrap: Layout {
+    var spacing: CGFloat = 5
+    var rowSpacing: CGFloat? = nil
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? 400
+        let vGap = rowSpacing ?? spacing
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0
+        for view in subviews {
+            let raw = view.sizeThatFits(.unspecified)
+            let s = CGSize(width: min(raw.width, maxW), height: raw.height)
+            if x > 0 && x + s.width > maxW {
+                x = 0; y += rowH + vGap; rowH = 0
+            }
+            rowH = max(rowH, s.height)
+            x += s.width + spacing
+        }
+        return CGSize(width: maxW, height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxW = bounds.width
+        let vGap = rowSpacing ?? spacing
+        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        for view in subviews {
+            let raw = view.sizeThatFits(.unspecified)
+            let s = CGSize(width: min(raw.width, maxW), height: raw.height)
+            if x > bounds.minX && x + s.width > bounds.maxX {
+                x = bounds.minX; y += rowH + vGap; rowH = 0
+            }
+            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
+            rowH = max(rowH, s.height)
+            x += s.width + spacing
+        }
     }
 }
