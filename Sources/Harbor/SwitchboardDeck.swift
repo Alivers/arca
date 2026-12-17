@@ -348,7 +348,7 @@ private struct ResourceDeckContent: View {
                     }
                 }
             case .clusterNode(let cluName, _):
-                // Strictly Apple Container 1.7.1: NO node start/stop/restart/delete.
+                // Strictly Apple Container 1.8.0: NO node start/stop/restart/delete.
                 let busy = store.isBusy("cluster " + cluName)
                 Button("Write kubeconfig") { store.writeKubeconfig(cluster: cluName) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
@@ -424,11 +424,19 @@ private struct ResourceDeckContent: View {
             case .builder:
                 let running = store.builderStatus?.running == true
                 let busy = store.isBusy("builder")
+                let debug = running && store.builderStatus?.debug == true
                 Button(running ? "Stop builder" : "Start builder") {
                     running ? store.stopBuilder() : store.startBuilder()
                 }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 .disabled(busy || !store.engine.isRunning)
+                // `[build] debug` turns debug on for every start, so only config.toml can turn it off then.
+                Button(debug ? "Turn off debug" : "Debug endpoints") { store.setBuilderDebug(!debug) }
+                    .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                    .disabled(busy || !store.engine.isRunning || (debug && store.builderDebugDefault))
+                    .help(debug && store.builderDebugDefault
+                          ? "Debug is on because config.toml sets [build] debug. Turn it off in Engine."
+                          : "builder start --debug: pprof on port 10000 and BuildKit debug on port 10001, without authentication.")
             case .dns:
                 Button("Edit defaults") { store.present(.engine) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
@@ -542,7 +550,7 @@ private struct ResourceDeckContent: View {
     private func resourceNotice(for target: SwitchboardResourceID) -> (tag: String, message: String, color: Color, bg: Color, line: Color)? {
         switch target {
         case .clusterNode:
-            return ("K8S NODE", "Cluster nodes in Apple Container 1.7.1 support logs, stats, inspect, and shell only (no node start/stop/restart).", .sbInk2, .sbWell, .sbHairline)
+            return ("K8S NODE", "Cluster nodes in Apple Container support logs, stats, inspect, and shell only (no node start/stop/restart).", .sbInk2, .sbWell, .sbHairline)
         default:
             return nil
         }
@@ -1103,7 +1111,10 @@ private struct DeckOverviewPane: View {
                 ("kind", "BLD (BuildKit)", .sbInk),
                 ("state", bState, b?.running == true ? .sbOk : .sbInk2),
                 ("resources", b.map { "\($0.cpus) CPU · \(SystemDiskUsage.formatCompact($0.memoryBytes))" } ?? "—", .sbInk),
-                ("image", b?.image ?? "—", .sbInk2)
+                ("image", b?.image ?? "—", .sbInk2),
+                b?.running == true && b?.debug == true
+                    ? ("debug", "on · pprof \(b?.ip ?? ""):10000 · BuildKit :10001 · no auth", Color.sbWarn)
+                    : ("debug", store.builderDebugDefault ? "on at next start ([build] debug)" : "off", Color.sbInk2)
             ]
         default:
             return [
@@ -1157,7 +1168,7 @@ private struct DeckOverviewPane: View {
             return store.registries.map { ($0.hostname, $0.username.isEmpty ? "authenticated" : $0.username, .sbInk) }
         default:
             return [
-                ("platform", "linux/arm64 (Apple Container \(store.installedVersion ?? "1.7.1"))", .sbInk2),
+                ("platform", "linux/arm64 (Apple Container \(store.installedVersion ?? ReleaseVersion.minimumSupported))", .sbInk2),
                 ("inspect", inspectCommandString(for: target), .sbAccent)
             ]
         }
@@ -1246,7 +1257,7 @@ private struct DeckStatsPane: View {
         case .engine:
             let df = store.diskUsage
             return [
-                ("engine", store.installedVersion ?? "1.7.1", store.engine.isRunning ? "running" : "stopped", store.engine.isRunning ? 1.0 : 0.0),
+                ("engine", store.installedVersion ?? ReleaseVersion.minimumSupported, store.engine.isRunning ? "running" : "stopped", store.engine.isRunning ? 1.0 : 0.0),
                 ("containers", "\(store.runningContainersCount) / \(store.containers.count)", "running", Double(store.runningContainersCount) / Double(max(1, store.containers.count))),
                 ("images", "\(df?.images.total ?? store.images.count)", SystemDiskUsage.formatCompact(df?.images.sizeInBytes ?? 0), df?.activeFraction ?? 0.5),
                 ("host cpus", "\(store.systemStatus?.hostCPUs ?? ProcessInfo.processInfo.activeProcessorCount)", store.systemStatus?.hostArch ?? "arm64", 1.0)
@@ -1272,7 +1283,7 @@ private struct DeckStatsPane: View {
             return [
                 ("resource", store.displayName(for: target), target.code, 1.0),
                 ("platform", "linux/arm64", "Apple Container", 1.0),
-                ("engine", store.installedVersion ?? "1.7.1", store.engine.isRunning ? "running" : "stopped", store.engine.isRunning ? 1.0 : 0.0),
+                ("engine", store.installedVersion ?? ReleaseVersion.minimumSupported, store.engine.isRunning ? "running" : "stopped", store.engine.isRunning ? 1.0 : 0.0),
                 ("reclaimable", store.formattedReclaimableBytes(), "system df", store.diskUsage?.reclaimableFraction ?? 0)
             ]
         }

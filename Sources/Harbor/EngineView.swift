@@ -253,7 +253,7 @@ struct EngineModalView: View {
                 if let old = store.unsupportedVersion {
                     HStack(alignment: .top, spacing: 10) {
                         SBStatusGlyph(status: .warn, size: 10, decorative: true).padding(.top, 3)
-                        Text("Harbor needs Apple Container \(ReleaseVersion.minimumSupported) or later, and this Mac has \(old). Update Apple Container to use every 1.7.1 feature.")
+                        Text("Harbor needs Apple Container \(ReleaseVersion.minimumSupported) or later, and this Mac has \(old). Update Apple Container to use every \(ReleaseVersion.minimumSupported) feature.")
                             .font(SBFont.body)
                             .foregroundStyle(Color.sbWarn)
                             .fixedSize(horizontal: false, vertical: true)
@@ -287,6 +287,7 @@ struct EngineModalView: View {
 
                 if store.engine.isInstalled {
                     ContainerDNSDefaultsCard()
+                    BuilderDebugCard()
                 }
 
                 SBFormSection(title: "System operations", footer: "Quitting Harbor leaves the Apple Container engine and running containers untouched.") {
@@ -407,6 +408,62 @@ private struct ContainerDNSDefaultsCard: View {
             try updated.write(to: target, atomically: true, encoding: .utf8)
             saved = value; failure = nil
             store.showToast("Saved DNS defaults to config.toml")
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+}
+
+/// `debug` under `[build]` in `config.toml` (1.8.0): every builder starts with debug endpoints.
+private struct BuilderDebugCard: View {
+    @Environment(Store.self) private var store
+    @ViewState<Bool?> private var saved: Bool?
+    @ViewState<String?> private var failure: String?
+    private let file = ContainerDNSDefaults.configFile()
+
+    private var pendingRestart: Bool { store.engine.isRunning && failure == nil && (saved ?? false) != store.builderDebugDefault }
+
+    var body: some View {
+        SBFormSection(title: "Builder debug", footer: BuilderDebugDefault.warning) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Always start the builder with debug endpoints").font(SBFont.bodyMedium)
+                    Text("build.debug · pprof :10000 · BuildKit :10001").font(SBFont.monoSmall).foregroundStyle(Color.sbInk2)
+                }
+                Spacer()
+                Toggle("", isOn: Binding(get: { saved ?? false }, set: { save($0) }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .disabled(failure != nil)
+            }
+            if let failure {
+                Text(failure).font(SBFont.secondary).foregroundStyle(Color.sbWarn).lineLimit(2)
+            } else if pendingRestart {
+                Text("Saved. Restart the engine to apply it; the next build recreates the builder.")
+                    .font(SBFont.secondary).foregroundStyle(Color.sbAccent)
+            }
+        }
+        .task(id: "\(store.engine.isRunning) \(store.changeCount)") { load() }
+    }
+
+    private func load() {
+        do {
+            let text = FileManager.default.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : ""
+            saved = try BuilderDebugDefault.read(toml: text) ?? false
+            failure = nil
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+
+    private func save(_ on: Bool) {
+        do {
+            let text = FileManager.default.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : ""
+            let updated = try BuilderDebugDefault.applied(on, to: text)
+            let target = file.resolvingSymlinksInPath()
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try updated.write(to: target, atomically: true, encoding: .utf8)
+            saved = on; failure = nil
+            store.showToast(on ? "Builder debug on in config.toml" : "Builder debug off in config.toml")
         } catch {
             failure = error.localizedDescription
         }

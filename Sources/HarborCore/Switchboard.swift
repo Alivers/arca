@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Apple Container 1.7.1 JSON & Table Resource Parsers
+// MARK: - Apple Container 1.8.0 JSON & Table Resource Parsers
 
 /// `container system df --format json` disk breakdown.
 public struct SystemDiskUsage: Equatable, Sendable {
@@ -190,7 +190,7 @@ public struct VolumeRecord: Identifiable, Hashable, Sendable {
             throw HarborError.message("Unrecognized volume list JSON.")
         }
         return rows.compactMap { outer -> VolumeRecord? in
-            // Apple Container 1.7.1 prints `{"id": …, "configuration": {name, driver, format, source, sizeInBytes, …}}`.
+            // Apple Container 1.8.0 prints `{"id": …, "configuration": {name, driver, format, source, sizeInBytes, …}}`.
             let row = outer["configuration"] as? [String: Any] ?? outer
             guard let name = (row["name"] as? String) ?? (outer["id"] as? String) else { return nil }
             let driver = (row["driver"] as? String) ?? (row["format"] as? String) ?? "local"
@@ -263,7 +263,7 @@ public struct MachineRecord: Identifiable, Hashable, Sendable {
             throw HarborError.message("Unrecognized machine list JSON.")
         }
         return rows.compactMap { row -> MachineRecord? in
-            // Apple Container 1.7.1 prints a flat object: `{"id", "status": "running", "default", "ipAddress",
+            // Apple Container 1.8.0 prints a flat object: `{"id", "status": "running", "default", "ipAddress",
             // "cpus", "memory" (bytes), "diskSize" (bytes), "createdDate"}`. Nested shapes are read as a fallback.
             let config = row["configuration"] as? [String: Any] ?? row
             let status = row["status"] as? [String: Any] ?? [:]
@@ -324,6 +324,9 @@ public struct BuilderStatus: Equatable, Sendable {
     public var cpus: Int
     public var memoryBytes: Int64
     public var ip: String
+    /// Started with `--debug` (1.8.0 `builder start --debug`, `build --debug` or `[build] debug`): debug logging plus
+    /// pprof (port 10000) and BuildKit debug (port 10001) endpoints reachable at `ip` without authentication.
+    public var debug: Bool
 
     public var running: Bool { state.lowercased() == "running" }
 
@@ -331,12 +334,13 @@ public struct BuilderStatus: Equatable, Sendable {
         let mem = memoryBytes > 0 ? SystemDiskUsage.formatCompact(memoryBytes) : ""
         let cpuPart = cpus > 0 ? "\(cpus) CPU" : ""
         let spec = [cpuPart, mem].filter { !$0.isEmpty }.joined(separator: " · ")
-        if running { return spec.isEmpty ? "BuildKit · running" : "BuildKit · \(spec)" }
+        if running { return (spec.isEmpty ? "BuildKit · running" : "BuildKit · \(spec)") + (debug ? " · debug" : "") }
         return spec.isEmpty ? "BuildKit · \(state)" : "BuildKit · \(state) · \(spec)"
     }
 
-    public init(id: String = "buildkit", state: String = "stopped", image: String = "", cpus: Int = 2, memoryBytes: Int64 = 0, ip: String = "") {
-        self.id = id; self.state = state; self.image = image; self.cpus = cpus; self.memoryBytes = memoryBytes; self.ip = ip
+    public init(id: String = "buildkit", state: String = "stopped", image: String = "", cpus: Int = 2, memoryBytes: Int64 = 0, ip: String = "",
+                debug: Bool = false) {
+        self.id = id; self.state = state; self.image = image; self.cpus = cpus; self.memoryBytes = memoryBytes; self.ip = ip; self.debug = debug
     }
 
     public static func parseJSON(_ json: String) throws -> BuilderStatus? {
@@ -363,7 +367,9 @@ public struct BuilderStatus: Equatable, Sendable {
             image: (imageObj["reference"] as? String) ?? "",
             cpus: (resources["cpus"] as? NSNumber)?.intValue ?? 0,
             memoryBytes: (resources["memoryInBytes"] as? NSNumber)?.int64Value ?? 0,
-            ip: ip
+            ip: ip,
+            // Upstream tells a debug builder by its shim arguments (`Builder.debugEnabled(inShimArguments:)`).
+            debug: ((config["initProcess"] as? [String: Any])?["arguments"] as? [String] ?? []).contains("--debug")
         )
     }
 
@@ -396,7 +402,7 @@ public struct RegistryRecord: Identifiable, Hashable, Sendable {
             throw HarborError.message("Unrecognized registry list JSON.")
         }
         return rows.compactMap { row -> RegistryRecord? in
-            // Apple Container 1.7.1 prints `{"id", "name", "username", "creationDate", "modificationDate", "labels"}`.
+            // Apple Container 1.8.0 prints `{"id", "name", "username", "creationDate", "modificationDate", "labels"}`.
             guard let host = (row["name"] as? String) ?? (row["hostname"] as? String) ?? (row["server"] as? String)
                 ?? (row["host"] as? String) ?? (row["id"] as? String) else { return nil }
             return RegistryRecord(
@@ -543,13 +549,13 @@ public enum SwitchboardResourceID: Hashable, Sendable, Identifiable {
         }
     }
 
-    /// Deck sub-tabs supported by this resource kind in Apple Container 1.7.1.
+    /// Deck sub-tabs supported by this resource kind in Apple Container 1.8.0.
     public var supportedDeckTabs: [SwitchboardDeckTab] {
         switch self {
         case .container:
             return [.logsExec, .overview, .stats, .files, .inspect]
         case .clusterNode:
-            // Apple Container 1.7.1 cluster nodes support logs, stats, inspect, and shell only (no files).
+            // Apple Container 1.8.0 cluster nodes support logs, stats, inspect, and shell only (no files).
             return [.logsExec, .overview, .stats, .inspect]
         case .cluster, .machine, .engine, .builder:
             return [.logsExec, .overview, .inspect]
@@ -936,7 +942,7 @@ public struct SwitchboardFault: Identifiable, Equatable, Sendable {
         self.secondaryLabel = secondaryLabel; self.secondaryAction = secondaryAction
     }
 
-    /// Apple Container 1.7.1 reports `RuntimeStatus` as `unknown`, `stopped`, `running`, or `stopping` (with no exit code).
+    /// Apple Container 1.8.0 reports `RuntimeStatus` as `unknown`, `stopped`, `running`, or `stopping` (with no exit code).
     /// Only `unknown` represents a container runtime fault.
     public static func isFaultedState(_ state: String) -> Bool {
         state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "unknown"
@@ -1056,7 +1062,7 @@ public struct SwitchboardFault: Identifiable, Equatable, Sendable {
 // MARK: - ⌘K Switchboard Command Parser (Zero Shell Evaluation)
 
 /// Parses Switchboard ⌘K phrases (`run`, `logs`, `shell`, `pull`, `build`, `start`, `stop`, `restart`, `df`,
-/// `kubeconfig`, or raw `container …`) into safe argv-based actions with exact CLI previews and 1.7.1 cluster-node guards.
+/// `kubeconfig`, or raw `container …`) into safe argv-based actions with exact CLI previews and cluster-node guards.
 public enum SwitchboardCommandParser {
     public enum Action: Equatable, Sendable {
         case runContainer(arguments: [String], image: String, name: String?)
@@ -1202,7 +1208,7 @@ public enum SwitchboardCommandParser {
         }
 
         if first == "exec" || first == "run" {
-            // Options taking a separate value argument on `container run` / `container exec` (1.7.1 `--help`).
+            // Options taking a separate value argument on `container run` / `container exec` (1.8.0 `--help`).
             // Note: `--ssh` and `--virtualization` are boolean flags on `container run` and take no value.
             let valueOptions: Set<String> = [
                 "-e", "--env", "--env-file", "--gid", "-u", "--user", "--uid", "-w", "--workdir", "--cwd", "--ulimit",
@@ -1305,7 +1311,7 @@ public enum SwitchboardCommandParser {
            startsWithContainer || ["kill", "delete", "rm"].contains(verb),
            let nodeHit = rest.filter({ !$0.hasPrefix("-") }).lazy.compactMap({ findClusterNode($0, allowPartial: false) }).first {
             return Parsed(
-                title: "Cluster nodes cannot \(verb) in 1.7.1 — inspect logs instead",
+                title: "Cluster nodes cannot \(verb) — inspect logs instead",
                 cliPreview: "container logs -f \(Command.quote(nodeHit.node))",
                 buttonLabel: "Logs ↵",
                 isWarning: true,
@@ -1504,12 +1510,12 @@ public enum SwitchboardCommandParser {
         // `start` / `stop` / `restart`
         if ["start", "stop", "restart"].contains(verb), let targetTok = rest.first(where: { !$0.hasPrefix("-") }) {
             let low = targetTok.lowercased()
-            // Cluster nodes MUST refuse lifecycle commands in 1.7.1. An exact node name wins; a partial node match only
+            // Cluster nodes MUST refuse lifecycle commands. An exact node name wins; a partial node match only
             // applies when no container has exactly that name, so `stop web` still stops a container named `web`.
             let exactContainer = context.containers.contains { $0.name.lowercased() == low || $0.id.lowercased() == low }
             if let node = findClusterNode(targetTok, allowPartial: !exactContainer) {
                 return Parsed(
-                    title: "Cluster nodes cannot \(verb) in 1.7.1 — inspect logs instead",
+                    title: "Cluster nodes cannot \(verb) — inspect logs instead",
                     cliPreview: "container logs -f \(Command.quote(node.node))",
                     buttonLabel: "Logs ↵",
                     isWarning: true,
@@ -1582,6 +1588,15 @@ public enum SwitchboardCommandParser {
                 buttonLabel: "Write ↵",
                 action: .writeKubeconfig(cluster: clusterName)
             )
+        }
+
+        // `label:env=prod` / `-l env` (1.8.0 `container list --label`): the columns highlight matching containers,
+        // and Enter runs the same filter through the CLI.
+        if !startsWithContainer, let filters = ContainerLabelFilter.query(trimmed) {
+            let args = ContainerLabelFilter.listArguments(filters)
+            let shown = filters.map(\.argument).joined(separator: ", ")
+            return Parsed(title: "Containers with label \(shown)", cliPreview: "container " + args.map(Command.quote).joined(separator: " "),
+                          buttonLabel: "List ↵", action: .rawCLI(arguments: args))
         }
 
         // Raw `container <args...>`

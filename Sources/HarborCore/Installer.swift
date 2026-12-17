@@ -34,12 +34,13 @@ public struct InstallerPackage: Equatable, Codable, Sendable {
 
 /// Apple Container versions as the CLI and the GitHub releases spell them.
 public enum ReleaseVersion {
-    /// The oldest Apple Container Harbor works with. Older CLIs lack what Harbor reads and writes: cluster records
-    /// (`cluster list --format json`), `--shared-image-store` and worker groups, `cpuUtilization` and `[container.dns]`.
-    public static let minimumSupported = "1.7.1"
+    /// The oldest Apple Container Harbor works with. Older CLIs lack what Harbor reads and writes: `list --label`
+    /// filters, `builder start --debug` and `[build] debug`, `journal=none` and default-journaled volumes, cluster
+    /// records (`cluster list --format json`), worker groups, `cpuUtilization` and `[container.dns]`.
+    public static let minimumSupported = "1.8.0"
     /// Whether `installed` is `minimumSupported` or later.
     public static func isSupported(_ installed: String) -> Bool { !isNewer(minimumSupported, than: installed) }
-    /// The version in `container --version`: `container CLI version 1.7.1 (build: release, commit: 1a2b3c4)`.
+    /// The version in `container --version`: `container CLI version 1.8.0 (build: release, commit: 1a2b3c4)`.
     public static func cli(_ text: String) -> String? {
         guard let range = text.range(of: #"version v?[0-9]+(\.[0-9]+)*"#, options: .regularExpression) else { return nil }
         let version = text[range].dropFirst("version ".count)
