@@ -165,3 +165,78 @@ public struct ContainerDNSDefaults: Equatable, Sendable {
         return text.contains(":") && text.range(of: #"^[0-9A-Fa-f:.]+$"#, options: .regularExpression) != nil
     }
 }
+
+/// `debug` in the `[build]` table of the user's `config.toml` (1.8.0): every builder starts with debug logging and
+/// with pprof (port 10000) and BuildKit debug (port 10001) endpoints reachable at its address without authentication,
+/// as `builder start --debug` and `build --debug` do. The engine reads the file when it starts.
+public enum BuilderDebugDefault {
+    public static let warning = "The builder's pprof (port 10000) and BuildKit debug (port 10001) endpoints are reachable at its address without authentication. A builder running with the other setting is recreated, which stops any build in progress."
+
+    /// What the running engine uses, from `container system property list --format json` (`build.debug`).
+    public static func inUse(properties json: String) -> Bool {
+        guard let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return false }
+        return ((root["build"] as? [String: Any])?["debug"] as? Bool) ?? false
+    }
+
+    /// The `debug` key of `[build]`, or nil when the file does not set it. Throws when it is set some other way
+    /// (`build.debug = …` at the top, `build = { … }`) or to something other than `true`/`false`.
+    public static func read(toml: String) throws -> Bool? {
+        let lines = toml.components(separatedBy: "\n")
+        try checkNoOtherSpelling(lines)
+        guard let index = debugLine(lines) else { return nil }
+        switch value(lines[index]) {
+        case "true": return true
+        case "false": return false
+        default: throw unreadable
+        }
+    }
+
+    /// `toml` with `debug = true` under `[build]` (the table is appended when missing), or without the key when off.
+    /// Every other line stays as written.
+    public static func applied(_ debug: Bool, to toml: String) throws -> String {
+        var lines = toml.isEmpty ? [] : toml.components(separatedBy: "\n")
+        _ = try read(toml: toml)
+        if let index = debugLine(lines) {
+            if debug { lines[index] = "debug = true" } else { lines.remove(at: index) }
+        } else if debug {
+            if let header = lines.firstIndex(where: { isBuildHeader($0) }) {
+                lines.insert("debug = true", at: header + 1)
+            } else {
+                while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
+                if !lines.isEmpty { lines.append("") }
+                lines += ["[build]", "debug = true", ""]
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static var unreadable: HarborError {
+        HarborError.message("config.toml sets build.debug in a way Harbor cannot read back. Edit it in a text editor.")
+    }
+    private static func stripped(_ line: String) -> String {
+        // Values here are bare booleans, so a `#` always starts a comment.
+        String(line.prefix { $0 != "#" }).trimmingCharacters(in: .whitespaces)
+    }
+    private static func key(_ line: String) -> String { stripped(line).prefix { $0 != "=" }.filter { !$0.isWhitespace } }
+    private static func value(_ line: String) -> String {
+        let text = stripped(line)
+        guard let equals = text.firstIndex(of: "=") else { return "" }
+        return text[text.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+    }
+    private static func isBuildHeader(_ line: String) -> Bool { stripped(line).filter { !$0.isWhitespace } == "[build]" }
+    /// The `debug = …` line inside `[build]`.
+    private static func debugLine(_ lines: [String]) -> Int? {
+        guard let header = lines.firstIndex(where: { isBuildHeader($0) }) else { return nil }
+        let end = lines[(header + 1)...].firstIndex { stripped($0).hasPrefix("[") } ?? lines.count
+        return lines[(header + 1)..<end].firstIndex { key($0) == "debug" }
+    }
+    private static func checkNoOtherSpelling(_ lines: [String]) throws {
+        var table = ""
+        for line in lines {
+            let text = stripped(line)
+            if text.hasPrefix("[") { table = text.filter { !$0.isWhitespace }; continue }
+            let name = key(line)
+            if table == "" && (name == "build" || name.hasPrefix("build.")) { throw unreadable }
+        }
+    }
+}

@@ -2,7 +2,7 @@
 
 A pure native Swift + SwiftUI manager for Apple Container. No Electron, WebView, Docker CLI or compatibility shims.
 
-This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **Apple Container 1.7.1 or later**. The app calls the official `container` CLI directly and supports exclusively Apple Container's native capabilities.
+This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **Apple Container 1.8.0 or later**. The app calls the official `container` CLI directly and supports exclusively Apple Container's native capabilities.
 
 ## Using Harbor
 
@@ -18,13 +18,15 @@ This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **App
   - **Stats**: live CPU (`cpuUtilization`), memory, and network Swift Charts.
   - **Files**: browse the container's folders, download files, and upload by picking or dropping files.
   - **Inspect**: raw `container inspect` JSON or structured `Agent Context` diagnostic JSON.
-  - **Utility modes (`Changes`, `Disk`, `New`)**: a "Since last visit" activity ledger (`⌘4`), disk usage & safe 1.7.1 reclaim cards (`⌘5`), and an inline **New** builder (`Run` / `Pull` / `Build`) with live `$ container …` CLI preview.
-- **Inline `⌘K` filter & command bar.** Filter visible resources as you type or enter natural commands (`run`, `logs`, `shell`, `pull`, `build`, `start`, `stop`, `restart`, `df`, `kubeconfig`) with an exact `$ container …` preview before running and automatic refusal of lifecycle commands on cluster nodes.
+  - **Utility modes (`Changes`, `Disk`, `New`)**: a "Since last visit" activity ledger (`⌘4`), disk usage & safe reclaim cards (`⌘5`), and an inline **New** builder (`Run` / `Pull` / `Build`) with live `$ container …` CLI preview.
+- **Inline `⌘K` filter & command bar.** Filter visible resources as you type or enter natural commands (`run`, `logs`, `shell`, `pull`, `build`, `start`, `stop`, `restart`, `df`, `kubeconfig`) with an exact `$ container …` preview before running and automatic refusal of lifecycle commands on cluster nodes. Label filters (`label:env=prod`, `label:sandbox`, or `-l`/`--label` as `container list` takes them) highlight the matching containers, and Enter runs `container list --all --label …`.
 - **Nothing blocks.** Starting, stopping, building, or pulling runs in the background, and several jobs can run at once; only the resource a job changes is locked.
 - **Run Container form.** Use the inline **New** tab for fast creation or **Run container (advanced)… (`⇧⌘N`)** to pick networks and named volumes, mount folders, and configure Delete-when-stopped, architecture, init process, read-only root, entrypoint, working directory, user, labels, and DNS aliases (extra names such as `api.test`, or `.gateway.test` for every name below it).
+- **Builder debug.** The builder card starts BuildKit with `--debug` (pprof on port 10000 and BuildKit debug on port 10001, without authentication, after a warning), shows when a running builder has them, and the Build form has a matching `--debug` switch.
+- **Volumes and networks.** Create Volume picks the ext4 journal (`--opt journal=ordered|writeback|journal|none[:size]`; volumes are journaled in `ordered` mode by default since 1.8.0), and Create Network checks the subnet as vmnet does (a private range, /30 or larger) before running the command.
 - **Images.** Pull, build from a Dockerfile, tag, push, inspect, save to and load from archives, and prune unused images. Active images display container badges while unused images stay grouped until expanded or pruned.
 - **Kubernetes.** Create Cluster supports groups of differently sized workers, the shared local image store (`--shared-image-store`, with its security warning), pod network choice, control-plane resources, and node image. Column 02 reads `cluster list --format json` and `--nodes`, surfacing running, degraded, and stopped clusters alongside each node's state, logs, inspect, stats, and shell.
-- **Container DNS defaults.** The Engine panel (from the Host bar popover or Switchboard menu) edits `[container.dns]` in `~/.config/container/config.toml` (domain, nameservers, search domains, options for `run`, `build`, and `builder start`) and offers to restart the engine to apply changes.
+- **Container DNS defaults.** The Engine panel (from the Host bar popover or Switchboard menu) edits `[container.dns]` in `~/.config/container/config.toml` (domain, nameservers, search domains, options for `run`, `build`, and `builder start`) and offers to restart the engine to apply changes. It also switches `[build] debug`, which starts every builder with debug endpoints.
 - **Updates.** Harbor checks GitHub once a day for a new Apple Container release (turn it off in Settings). When an update is available, the Engine panel offers one-click updating via Homebrew or Apple's signed installer (whichever installed it), stopping and restarting the engine automatically.
 - **Drag and drop.** Drop `.tar`/`.tgz` image archives to load them, or a folder or Dockerfile to open the Build image form.
 - **Menu bar.** The Harbor menu shows the engine and running containers, with quick actions, while the window is closed. Turn it off in Settings.
@@ -34,7 +36,7 @@ This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **App
 
 ## Feature coverage
 
-All 67 leaf subcommands of Apple Container **1.7.1** have an entry point (see `FEATURES.md`).
+All 67 leaf subcommands of Apple Container **1.8.0** have an entry point (see `FEATURES.md`).
 
 | Category | Current implementation |
 | --- | --- |
@@ -77,9 +79,9 @@ Apple Container ships an official experimental `container cluster` plugin that c
 
 Sharing the local image store has a cost: anything with root on a node, including privileged pods and `hostPath` mounts, can read every local image, and a local image wins over a registry image of the same name for every pull policy. Harbor shows this warning in the form; sharing cannot be changed after creation.
 
-Apple Container 1.7 also keeps image snapshots and container root filesystems out of Time Machine backups (new folders only); volumes are still backed up.
+Apple Container 1.7 and later keep image snapshots and container root filesystems out of Time Machine backups (new folders only); volumes are still backed up.
 
-Creating a cluster and writing config update kubeconfig as the official CLI does. The local help and the [official documentation](https://github.com/apple/container/blob/1.7.1/docs/cluster.md) define what is supported. Harbor never creates clusters automatically.
+Creating a cluster and writing config update kubeconfig as the official CLI does. The local help and the [official documentation](https://github.com/apple/container/blob/1.8.0/docs/cluster.md) define what is supported. Harbor never creates clusters automatically.
 
 ### Updating Apple Container
 
@@ -134,11 +136,11 @@ The public features and architecture notes of these projects were studied for id
 - [capsule-native/capsule](https://github.com/capsule-native/capsule): Swift module boundaries and native backend design.
 - [PenningLabs/container-desktop](https://github.com/PenningLabs/container-desktop): container details and system feature organization.
 
-Runtime references: [Apple Container 1.7.1](https://github.com/apple/container/releases/tag/1.7.1). These tools are installed separately; no third-party implementation is merged into this project.
+Runtime references: [Apple Container 1.8.0](https://github.com/apple/container/releases/tag/1.8.0). These tools are installed separately; no third-party implementation is merged into this project.
 
 ## Validation scope
 
-See `VALIDATION.md`. Compilation, the native command catalog, local help, process invocation and parsing have been checked, along with live 1.7.1 smoke tests documented there. Command entry coverage should not be read as full production readiness.
+See `VALIDATION.md`. Compilation, the native command catalog, local help, process invocation and parsing have been checked, along with live 1.7.1 smoke tests documented there (1.8.0 support is checked against the upstream source and unit checks, not yet on a live engine). Command entry coverage should not be read as full production readiness.
 
 ## License
 

@@ -256,11 +256,11 @@ enum SnapshotSampleData {
         ]
 
         return SnapshotSamplePayload(
-            installedVersion: "1.7.1",
+            installedVersion: "1.8.0",
             systemStatus: SystemStatusInfo(
                 status: "running",
-                clientVersion: "1.7.1",
-                serverVersion: "1.7.1",
+                clientVersion: "1.8.0",
+                serverVersion: "1.8.0",
                 hostOS: "macOS 27.0",
                 hostArch: "arm64",
                 hostCPUs: 12,

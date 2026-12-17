@@ -103,15 +103,18 @@ public enum NativeParser {
                             size: size > 0 ? ByteCountFormatter.string(fromByteCount: size, countStyle: .file) : "—", created: created)
         }
     }
-    /// `image list --format json`. The CLI prints the images it can read, then exits nonzero when it
-    /// skipped any, so a failed run with a JSON listing still has rows; `skipped` is what the CLI said about the rest.
+    /// `image list --format json`. Since 1.8.0 the CLI leaves out images it cannot read, logs a
+    /// `skipping unreadable image: [...]` warning on stderr for each, and still exits 0; `skipped` says how many.
+    /// A nonzero exit is a real failure.
     public static func imageListing(output: String, errorOutput: String, status: Int32) throws -> (rows: [ImageRow], skipped: String?) {
-        if status == 0 { return (try images(output), nil) }
-        let message = errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard output.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("["), let rows = try? images(output) else {
+        guard status == 0 else {
+            let message = errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
             throw HarborError.message(message.isEmpty ? "Command failed with exit code \(status)" : message)
         }
-        return (rows, message.isEmpty ? "Some images could not be read." : message)
+        let rows = try images(output)
+        let skipped = errorOutput.components(separatedBy: "\n").filter { $0.contains("skipping unreadable image") }.count
+        guard skipped > 0 else { return (rows, nil) }
+        return (rows, skipped == 1 ? "1 image could not be read and is not listed." : "\(skipped) images could not be read and are not listed.")
     }
     /// `container stats --format json` rows, including `cpuUtilization` as a fraction of one core.
     public static func stats(_ text: String) throws -> [ContainerStats] {
@@ -185,7 +188,7 @@ public struct NativeOperation: Identifiable, Hashable, Sendable {
         .init("Containers", "Start", "start", "web"), .init("Containers", "Stop", "stop", "web"),
         .init("Containers", "Send signal", "kill", "web", destructive: true),
         .init("Containers", "Delete", "delete", "web", destructive: true),
-        .init("Containers", "List", "list", "--all --format json"),
+        .init("Containers", "List", "list", "--all --label env=prod --format json"),
         .init("Containers", "Exec", "exec", "--interactive --tty web /bin/sh", terminal: true),
         .init("Containers", "Export filesystem", "export", "-o /tmp/web.tar web"),
         .init("Containers", "Commit to image", "commit", "web local/web:snapshot"),

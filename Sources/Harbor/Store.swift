@@ -182,7 +182,7 @@ struct SlowRefreshScope: OptionSet {
     private(set) var engine = EngineState.checking
     private(set) var initialRefreshCompleted = false
 
-    // MARK: Live Apple Container 1.7.1 Runtime State
+    // MARK: Live Apple Container 1.8.0 Runtime State
     private(set) var containers: [ContainerRow] = []
     private(set) var images: [ImageRow] = []
     private(set) var networks: [NetworkRecord] = []
@@ -194,6 +194,8 @@ struct SlowRefreshScope: OptionSet {
     private(set) var registries: [RegistryRecord] = []
     private(set) var dnsDomains: [DNSDomainRecord] = []
     private(set) var dnsDefaults = ContainerDNSDefaults()
+    /// `[build] debug` as the running engine read it: every builder starts with debug endpoints.
+    private(set) var builderDebugDefault = false
     private(set) var systemStatus: SystemStatusInfo?
     private(set) var diskUsage: SystemDiskUsage?
     private(set) var liveMetrics: [String: ContainerMetricSample] = [:]
@@ -1007,6 +1009,8 @@ struct SlowRefreshScope: OptionSet {
         if let propJSON {
             let parsed = ContainerDNSDefaults.inUse(properties: propJSON)
             if dnsDefaults != parsed { dnsDefaults = parsed }
+            let debug = BuilderDebugDefault.inUse(properties: propJSON)
+            if builderDebugDefault != debug { builderDebugDefault = debug }
         }
         if let vmJSON, let parsed = try? MachineRecord.parseJSON(vmJSON), machines != parsed {
             machines = parsed
@@ -1310,8 +1314,20 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
-    func startBuilder() {
-        perform("Start builder", command: config.nativeCommand(["builder", "start"]), subject: "builder", timeout: 300, target: .builder)
+    /// `builder start [--debug]`. A running builder whose debug setting differs is recreated (1.8.0).
+    func startBuilder(debug: Bool = false) {
+        perform(debug ? "Start builder with debug" : "Start builder", command: config.nativeCommand(["builder", "start"] + (debug ? ["--debug"] : [])),
+                subject: "builder", timeout: 300, target: .builder)
+    }
+    /// Restarts the builder with debug endpoints on or off, after a confirmation that says what changes.
+    func setBuilderDebug(_ on: Bool) {
+        let message = on
+            ? BuilderDebugDefault.warning
+            : "The builder is recreated without debug endpoints, which stops any build in progress."
+        confirm(title: on ? "Start the builder with debug?" : "Turn off builder debug?", message: message,
+                confirmTitle: on ? "Start with debug" : "Restart without debug", destructive: on) { [self] in
+            startBuilder(debug: on)
+        }
     }
     func stopBuilder() {
         perform("Stop builder", command: config.nativeCommand(["builder", "stop"]), subject: "builder", timeout: 120, target: .builder)
@@ -1596,7 +1612,7 @@ struct SlowRefreshScope: OptionSet {
             }
         case .blockedClusterNodeLifecycle(let cluster, let node, let verb):
             focus(.clusterNode(cluster: cluster, node: node), subTab: .logsExec, forceTrace: true)
-            showToast("Apple Container 1.7.1 does not allow '\(verb)' on cluster node \(node) — opened logs instead")
+            showToast("Apple Container does not allow '\(verb)' on cluster node \(node) — opened logs instead")
         }
     }
 

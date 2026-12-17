@@ -33,6 +33,60 @@ public struct ContainerRow: Identifiable, Hashable, Sendable {
     }
     public var running: Bool { state.lowercased() == "running" }
 }
+/// One `container list --label` filter (1.8.0): `key` keeps containers that carry the label, `key=value` those whose
+/// value is exactly `value` (split at the first `=`, as `ContainerList.parseLabelFilter` does). Several filters must all match.
+public enum ContainerLabelFilter: Equatable, Sendable {
+    case presence(key: String)
+    case exact(key: String, value: String)
+    public init(_ spec: String) throws {
+        guard let equals = spec.firstIndex(of: "=") else {
+            guard !spec.isEmpty else { throw HarborError.message("A label filter needs a key.") }
+            self = .presence(key: spec); return
+        }
+        let key = String(spec[..<equals])
+        guard !key.isEmpty else { throw HarborError.message("“\(spec)” has no label key.") }
+        self = .exact(key: key, value: String(spec[spec.index(after: equals)...]))
+    }
+    /// The value passed to `--label`.
+    public var argument: String {
+        switch self {
+        case .presence(let key): return key
+        case .exact(let key, let value): return key + "=" + value
+        }
+    }
+    public func matches(_ labels: [String: String]) -> Bool {
+        switch self {
+        case .presence(let key): return labels[key] != nil
+        case .exact(let key, let value): return labels[key] == value
+        }
+    }
+    public static func matches(_ labels: [String: String], all filters: [ContainerLabelFilter]) -> Bool {
+        filters.allSatisfy { $0.matches(labels) }
+    }
+    /// Label filters typed in the `⌘K` bar as `label:<filter>`, `-l <filter>`, `--label <filter>` or `--label=<filter>`,
+    /// with an optional leading `container list`/`ls`. Nil unless the whole query is label filters.
+    public static func query(_ text: String) -> [ContainerLabelFilter]? {
+        guard var tokens = try? ArgumentTokenizer.split(text), !tokens.isEmpty else { return nil }
+        if tokens.first?.lowercased() == "container" { tokens.removeFirst() }
+        if let verb = tokens.first?.lowercased(), verb == "list" || verb == "ls" { tokens.removeFirst() }
+        var specs: [String] = [], index = 0
+        while index < tokens.count {
+            let token = tokens[index]
+            if token.lowercased().hasPrefix("label:") { specs.append(String(token.dropFirst("label:".count))) }
+            else if token.hasPrefix("--label=") { specs.append(String(token.dropFirst("--label=".count))) }
+            else if token == "-l" || token == "--label", index + 1 < tokens.count { specs.append(tokens[index + 1]); index += 1 }
+            else if token == "-a" || token == "--all" { }
+            else { return nil }
+            index += 1
+        }
+        guard !specs.isEmpty, let filters = try? specs.map(ContainerLabelFilter.init) else { return nil }
+        return filters
+    }
+    /// `container list --all --label …`, the CLI command the filters stand for.
+    public static func listArguments(_ filters: [ContainerLabelFilter]) -> [String] {
+        ["list", "--all"] + filters.flatMap { ["--label", $0.argument] }
+    }
+}
 public struct ImageRow: Identifiable, Hashable, Sendable {
     /// The full reference as the CLI printed it; commands use this, never the split parts.
     public var reference: String

@@ -200,6 +200,67 @@ final class HarborCoreTests {
         XCTAssertEqual(try volume.arguments(), ["volume", "create", "-s", "10g", "--label", "tier=db", "app-data"])
         volume.size = "ten"; XCTAssertNotNil(volume.problem)
     }
+    func testApple180Features() throws {
+        // container list --label: presence or exact value, split at the first `=`, all filters must match.
+        XCTAssertEqual(try ContainerLabelFilter("env"), .presence(key: "env"))
+        XCTAssertEqual(try ContainerLabelFilter("env=a=b"), .exact(key: "env", value: "a=b"))
+        XCTAssertEqual(try ContainerLabelFilter("env="), .exact(key: "env", value: ""))
+        XCTAssertThrowsError(try ContainerLabelFilter("")); XCTAssertThrowsError(try ContainerLabelFilter("=prod"))
+        let labels = ["env": "prod", "sandbox": ""]
+        XCTAssertTrue(ContainerLabelFilter.matches(labels, all: [.presence(key: "sandbox"), .exact(key: "env", value: "prod")]))
+        XCTAssertFalse(ContainerLabelFilter.matches(labels, all: [.exact(key: "env", value: "pro")]))
+        XCTAssertFalse(ContainerLabelFilter.matches(labels, all: [.exact(key: "env", value: "prod.*")]))
+        XCTAssertFalse(ContainerLabelFilter.matches(labels, all: [.presence(key: "tier")]))
+        XCTAssertEqual(ContainerLabelFilter.query("label:env=prod label:sandbox"), [.exact(key: "env", value: "prod"), .presence(key: "sandbox")])
+        XCTAssertEqual(ContainerLabelFilter.query("container ls -a -l sandbox --label=env=prod"), [.presence(key: "sandbox"), .exact(key: "env", value: "prod")])
+        XCTAssertNil(ContainerLabelFilter.query("nginx")); XCTAssertNil(ContainerLabelFilter.query("label:")); XCTAssertNil(ContainerLabelFilter.query("label:env web"))
+        XCTAssertEqual(ContainerLabelFilter.listArguments([.exact(key: "env", value: "prod")]), ["list", "--all", "--label", "env=prod"])
+        let labelQuery = try XCTUnwrap(SwitchboardCommandParser.parse("label:env=prod", context: .init()))
+        XCTAssertEqual(labelQuery.action, .rawCLI(arguments: ["list", "--all", "--label", "env=prod"]))
+        XCTAssertEqual(labelQuery.cliPreview, "container list --all --label env=prod")
+
+        // volume create --opt journal=<mode>[:<size>]; none takes no size.
+        var volume = VolumeOptions(); volume.name = "db"
+        XCTAssertEqual(try volume.arguments(), ["volume", "create", "db"])
+        volume.journalSize = "64m"; XCTAssertEqual(try volume.arguments(), ["volume", "create", "--opt", "journal=ordered:64m", "db"])
+        volume.journal = .writeback; XCTAssertEqual(try volume.arguments(), ["volume", "create", "--opt", "journal=writeback:64m", "db"])
+        volume.journal = .off; XCTAssertEqual(try volume.arguments(), ["volume", "create", "--opt", "journal=none", "db"])
+        volume.journal = .journal; volume.journalSize = ""; XCTAssertEqual(volume.journalOption, "journal=journal")
+        volume.journalSize = "lots"; XCTAssertNotNil(volume.problem)
+
+        // network create --subnet: what vmnet accepts (VmnetSubnetRules).
+        for good in ["192.168.100.0/24", "10.0.0.0/8", "172.16.4.0/30", "172.31.255.0/24", "192.168.100.5/24"] { XCTAssertNil(NetworkOptions.subnetProblem(good)) }
+        for bad in ["192.168.100.0/31", "192.168.100.0/32", "8.8.8.0/24", "172.32.0.0/16", "0.0.0.0/0", "192.168.300.0/24", "192.168.1.0", "192.168.1.0/x"] {
+            XCTAssertNotNil(NetworkOptions.subnetProblem(bad))
+        }
+
+        // build --debug and a builder started with debug (shim arguments carry --debug).
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("harbor-debug-\(UUID().uuidString)").path
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        var build = BuildOptions(context: folder); build.tags = ["local/app:dev"]; build.debug = true
+        XCTAssertEqual(try build.arguments(), ["build", "--progress", "plain", "--tag", "local/app:dev", "--debug", folder])
+        let debugJSON = #"[{"configuration":{"id":"buildkit","image":{"reference":"b"},"initProcess":{"arguments":["--debug","--enable-qemu"]},"resources":{"cpus":2,"memoryInBytes":2147483648}},"id":"buildkit","status":{"networks":[{"ipv4Address":"192.168.64.9/24"}],"state":"running"}}]"#
+        let debugBuilder = try XCTUnwrap(try BuilderStatus.parseJSON(debugJSON))
+        XCTAssertTrue(debugBuilder.debug); XCTAssertEqual(debugBuilder.ip, "192.168.64.9"); XCTAssertTrue(debugBuilder.summary.hasSuffix("· debug"))
+
+        // [build] debug in config.toml.
+        XCTAssertTrue(BuilderDebugDefault.inUse(properties: #"{"build":{"cpus":2,"debug":true,"rosetta":true}}"#))
+        XCTAssertFalse(BuilderDebugDefault.inUse(properties: #"{"build":{"cpus":2}}"#))
+        XCTAssertNil(try BuilderDebugDefault.read(toml: ""))
+        XCTAssertEqual(try BuilderDebugDefault.applied(true, to: ""), "[build]\ndebug = true\n")
+        let toml = "[build]\ncpus = 4 # more\n\n[container.dns]\ndomain = \"test\"\n"
+        let on = try BuilderDebugDefault.applied(true, to: toml)
+        XCTAssertEqual(on, "[build]\ndebug = true\ncpus = 4 # more\n\n[container.dns]\ndomain = \"test\"\n")
+        XCTAssertEqual(try BuilderDebugDefault.read(toml: on), true)
+        XCTAssertEqual(try BuilderDebugDefault.applied(false, to: on), toml)
+        XCTAssertEqual(try BuilderDebugDefault.read(toml: "[build]\ndebug = false\n"), false)
+        XCTAssertEqual(try BuilderDebugDefault.applied(true, to: "[build]\ndebug = false # off\n"), "[build]\ndebug = true\n")
+        XCTAssertNil(try BuilderDebugDefault.read(toml: "[container.dns]\ndebug = true\n"))
+        XCTAssertThrowsError(try BuilderDebugDefault.read(toml: "build.debug = true\n"))
+        XCTAssertThrowsError(try BuilderDebugDefault.read(toml: "build = { debug = true }\n"))
+        XCTAssertThrowsError(try BuilderDebugDefault.applied(true, to: "[build]\ndebug = \"yes\"\n"))
+    }
     func testContainerFiles() throws {
         XCTAssertEqual(ContainerFiles.parse("./\n../\nbin/\n.env\nApp.log\napp/\nmy file.txt\n").map(\.name), ["app", "bin", ".env", "App.log", "my file.txt"])
         XCTAssertEqual(ContainerFiles.parse("etc/\n").first?.isDirectory, true)
@@ -245,11 +306,14 @@ final class HarborCoreTests {
         }
         options.aliases = Array(repeating: "api.test", count: RunOptions.maxAliases + 1); XCTAssertNotNil(options.problem)
         options.aliases = ["api", "web.test.", "svc_a.test", String(repeating: "a", count: 63) + ".test"]; XCTAssertNil(options.problem)
-        // image list: the CLI prints what it can read, then exits nonzero.
+        // image list (1.8.0): unreadable images are left out with a stderr warning each, and the exit status stays 0.
         let listing = #"[{"configuration":{"name":"nginx:alpine","descriptor":{"digest":"sha256:a"}},"variants":[]}]"#
-        let partial = try NativeParser.imageListing(output: listing, errorOutput: "Error: failed to read 1 image(s)\n", status: 1)
-        XCTAssertEqual(partial.rows.map(\.reference), ["nginx:alpine"]); XCTAssertEqual(partial.skipped, "Error: failed to read 1 image(s)")
+        let warnings = #"skipping unreadable image: ["image": "docker.io/library/a:1", "error": "notFound"]"# + "\n"
+            + #"skipping unreadable image: ["image": "docker.io/library/b:1", "error": "notFound"]"# + "\n"
+        let partial = try NativeParser.imageListing(output: listing, errorOutput: warnings, status: 0)
+        XCTAssertEqual(partial.rows.map(\.reference), ["nginx:alpine"]); XCTAssertEqual(partial.skipped, "2 images could not be read and are not listed.")
         XCTAssertNil(try NativeParser.imageListing(output: listing, errorOutput: "", status: 0).skipped)
+        XCTAssertThrowsError(try NativeParser.imageListing(output: listing, errorOutput: "Error: internalError", status: 1))
         XCTAssertThrowsError(try NativeParser.imageListing(output: "", errorOutput: "XPC connection error", status: 1))
         // commit
         XCTAssertEqual(try ContainerCommit.arguments(container: "web", reference: "local/web:v2"), ["commit", "web", "local/web:v2"])
@@ -386,8 +450,9 @@ final class HarborCoreTests {
         XCTAssertThrowsError(try ContainerDNSDefaults(domain: "a\"]").applied(to: ""))
     }
     func testReleaseVersions() throws {
-        XCTAssertTrue(ReleaseVersion.isSupported("1.7.1")); XCTAssertTrue(ReleaseVersion.isSupported("1.8.0")); XCTAssertTrue(ReleaseVersion.isSupported("2.0"))
-        XCTAssertFalse(ReleaseVersion.isSupported("1.7.0")); XCTAssertFalse(ReleaseVersion.isSupported("1.6.1"))
+        XCTAssertEqual(ReleaseVersion.minimumSupported, "1.8.0")
+        XCTAssertTrue(ReleaseVersion.isSupported("1.8.0")); XCTAssertTrue(ReleaseVersion.isSupported("1.8.1")); XCTAssertTrue(ReleaseVersion.isSupported("2.0"))
+        XCTAssertFalse(ReleaseVersion.isSupported("1.7.1")); XCTAssertFalse(ReleaseVersion.isSupported("1.7.0")); XCTAssertFalse(ReleaseVersion.isSupported("1.6.1"))
         XCTAssertEqual(ReleaseVersion.cli("container CLI version 1.6.0 (build: release, commit: ca4884f)"), "1.6.0")
         XCTAssertEqual(ReleaseVersion.cli("container CLI version v1.10.2 (build: debug)"), "1.10.2")
         XCTAssertNil(ReleaseVersion.cli("command not found"))
@@ -614,7 +679,7 @@ final class HarborCoreTests {
 
         let builderJSON = #"[{"configuration":{"id":"buildkit","image":{"reference":"ghcr.io/apple/container-builder-shim/builder:0.13.3"},"resources":{"cpus":2,"memoryInBytes":2147483648}},"id":"buildkit","status":{"networks":[],"state":"stopped"}}]"#
         let bld = try XCTUnwrap(try BuilderStatus.parseJSON(builderJSON))
-        XCTAssertEqual(bld.id, "buildkit"); XCTAssertFalse(bld.running); XCTAssertEqual(bld.cpus, 2)
+        XCTAssertEqual(bld.id, "buildkit"); XCTAssertFalse(bld.running); XCTAssertEqual(bld.cpus, 2); XCTAssertFalse(bld.debug)
 
         let vols = try VolumeRecord.parseJSON(#"[{"name":"pgdata","driver":"local","sizeInBytes":1300000000},{"name":"cache","driver":"local","sizeInBytes":64000000}]"#)
         XCTAssertEqual(vols.map(\.name), ["pgdata", "cache"])
@@ -1138,6 +1203,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testNativeDetailsAndStats()
         try suite.testRunFormFlags()
         try suite.testBuildNetworkAndVolumeForms()
+        try suite.testApple180Features()
         try suite.testContainerFiles()
         suite.testTextTablesAndResourceHelpers()
         try suite.testContainerFeatures()
@@ -1166,6 +1232,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testSwitchboardReviewEdgeCases()
         try suite.testSwitchboardOfflineResetPollTiersAndDropdownSelection()
         try suite.testSwitchboardFollowUpHelpers()
-        print("PASS: 39 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout)")
+        print("PASS: 40 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout)")
     }
 }

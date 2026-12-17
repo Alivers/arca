@@ -1,21 +1,26 @@
 # Native command coverage
 
-The catalog has 67 leaf commands, matching Apple Container 1.7.1+.
+The catalog has 67 leaf commands, matching Apple Container 1.8.0+ (1.8.0 added no commands).
 
 The table lists the actions the app provides an entry point for. Not every action has a dedicated form, and listing an action does not mean it has been run against a real runtime. Dedicated forms or views exist for running, starting, stopping, deleting, logs, stats, inspect, copying files, exporting and committing (containers); pulling, building, tagging, pushing, saving, loading, inspecting, pruning and deleting (images); creating networks, volumes and Kubernetes clusters; and updating Apple Container itself. Every action lets you edit the full native arguments, read the local help, choose a working directory and hand off to Terminal.
 
-Key Apple Container 1.7.1 behaviors supported directly by Harbor:
+Key Apple Container 1.8.0 behaviors supported directly by Harbor:
 
 - `build`, `builder`, and `cluster` are CLI plugins that print their own name in their help (`USAGE: builder start`, `USAGE: cluster create`) and load while the engine runs.
 - `container stats --format json` reports `cpuUtilization` as a fraction of one core, used directly for live CPU charts.
 - `container commit` creates an image from a container's filesystem via **Commit to Image…** in a container's menu.
 - `--network name,alias=…` configures container DNS aliases in the Run Container form and displays them in the container overview.
-- `image list` prints readable images and exits nonzero when any image could not be read; Harbor keeps the readable rows and shows the warning.
+- `container list --label <key>` or `--label <key>=<value>` (repeatable, all must match, values compared exactly) filters containers. In `⌘K`, `label:env=prod`, `-l env` or `--label env=prod` highlights the matching containers with the same rules, and Enter runs `container list --all --label …`.
+- `builder start --debug`, `build --debug` and `[build] debug` in `config.toml` start the builder with debug logging and with pprof (port 10000) and BuildKit debug (port 10001) endpoints that are reachable at the builder's address without authentication; a builder running with the other setting is recreated, which stops builds in progress. The builder card offers `Debug endpoints` / `Turn off debug` behind a warning and shows the state (Harbor reads `--debug` from the builder's shim arguments, as upstream does), the Build form has a `Debug the builder` switch, and the Engine panel's `Builder debug` card edits only the `debug` key of `[build]`.
+- `volume create --opt journal=<mode>[:<size>]` takes `ordered`, `writeback`, `journal` or `none` (no size). Volumes are journaled in `ordered` mode by default; the mode is fixed at creation, and volumes from earlier releases have no journal. The Create Volume form picks the mode and an optional journal size.
+- `network create --subnet` is refused unless vmnet accepts it: a /30 or larger subnet whose first host address is in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16. The Create Network form checks the same rules first.
+- `image load` refuses archives that would replace the container init image or the builder image; Harbor shows the CLI's message.
+- `image list` leaves out images it cannot read, logs `skipping unreadable image` for each and exits 0; Harbor shows how many were skipped.
 - `container cluster create` takes repeated `--workers` groups (`<n>` or `count=<n>,cpus=<n>,memory=<size>`, numbered `<name>-worker-<n>` across groups, while `--cpus`/`--memory` size only the control plane), `--shared-image-store` (local images without a registry; the Create Cluster form shows the upstream security warning), and `--cni NONE` or a custom CNI manifest.
 - `container cluster list --format json` reports each cluster's stored configuration and its state (`running`, `degraded` or `stopped`) with per-node state, addresses and ports. Harbor's Switchboard Column 02 reads it alongside `--nodes` (per-node CPUs and memory), shows degraded clusters with how many nodes are up, and marks clusters with a shared image store, their pod network and `--rm`. Clusters created before 1.7 are not listed by the CLI.
 - Cluster nodes are hidden from `container list` (even `--all`), prune and system status, and `start`/`stop`/`kill`/`delete` report them as not found, so Harbor never offers those on a node and refuses lifecycle commands on nodes in `⌘K`. A node blade offers only what the CLI allows on nodes: logs, inspect, stats and a shell in Terminal.
 - `[container.dns]` in `~/.config/container/config.toml` (or `$XDG_CONFIG_HOME/container/config.toml`) sets the DNS domain, nameservers, search domains and options for `run`, `build` and `builder start` without `--dns*` flags. The Engine panel (opened from the Host bar popover) edits that section only, leaves the rest of the file as written, refuses a file it could not write back exactly, and offers to restart the engine, which reads the file when it starts.
-- Harbor needs Apple Container 1.7.1 or later and says so in the Engine panel when the CLI is older.
+- Harbor needs Apple Container 1.8.0 or later and says so in the Engine panel when the CLI is older.
 
 | Category | Action | Native command |
 | --- | --- | --- |
