@@ -167,10 +167,12 @@ struct BuildImageSheet: View {
             }
 
             SheetFooter(problem: store.engine.isRunning ? resolved.problem : "Start the engine first.", action: "Build") {
-                guard (try? store.build(resolved)) != nil else { return }
+                guard (try? store.build(resolved, keepBuilderDebug: false)) != nil else { return }
                 store.dismissSheet()
             }
         }
+        // A build without --debug would recreate a debug builder without it, so start from what is running.
+        .onAppear { if store.builderDebugRunning { options.debug = true } }
     }
 
     private func choose(folder: Bool) {

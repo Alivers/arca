@@ -260,6 +260,8 @@ final class HarborCoreTests {
         XCTAssertThrowsError(try BuilderDebugDefault.read(toml: "build.debug = true\n"))
         XCTAssertThrowsError(try BuilderDebugDefault.read(toml: "build = { debug = true }\n"))
         XCTAssertThrowsError(try BuilderDebugDefault.applied(true, to: "[build]\ndebug = \"yes\"\n"))
+        XCTAssertThrowsError(try BuilderDebugDefault.applied(true, to: "[build]\n\"debug\" = false\n"))
+        XCTAssertThrowsError(try BuilderDebugDefault.read(toml: "[build]\n'debug' = true\n"))
     }
     func testContainerFiles() throws {
         XCTAssertEqual(ContainerFiles.parse("./\n../\nbin/\n.env\nApp.log\napp/\nmy file.txt\n").map(\.name), ["app", "bin", ".env", "App.log", "my file.txt"])

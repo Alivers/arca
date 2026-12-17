@@ -438,7 +438,7 @@ private struct BuilderDebugCard: View {
             if let failure {
                 Text(failure).font(SBFont.secondary).foregroundStyle(Color.sbWarn).lineLimit(2)
             } else if pendingRestart {
-                Text("Saved. Restart the engine, then the builder, to apply it.")
+                Text("Saved. Restart the engine to apply it; the next build recreates the builder.")
                     .font(SBFont.secondary).foregroundStyle(Color.sbAccent)
             }
         }

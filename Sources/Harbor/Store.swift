@@ -1322,7 +1322,7 @@ struct SlowRefreshScope: OptionSet {
     /// Restarts the builder with debug endpoints on or off, after a confirmation that says what changes.
     func setBuilderDebug(_ on: Bool) {
         let message = on
-            ? BuilderDebugDefault.warning
+            ? BuilderDebugDefault.warning + " Builds from Harbor keep debug on until you turn it off here."
             : "The builder is recreated without debug endpoints, which stops any build in progress."
         confirm(title: on ? "Start the builder with debug?" : "Turn off builder debug?", message: message,
                 confirmTitle: on ? "Start with debug" : "Restart without debug", destructive: on) { [self] in
@@ -1381,7 +1381,13 @@ struct SlowRefreshScope: OptionSet {
     func delete(_ image: ImageRow) {
         perform("Delete \(image.reference)", command: config.nativeCommand(["image", "delete", image.reference]), subject: "image " + image.reference)
     }
-    func build(_ options: BuildOptions) throws {
+    /// A running builder with debug endpoints. Every `build` compares its `--debug` with the builder's and recreates
+    /// a builder that differs, so builds started without their own debug choice keep it on.
+    var builderDebugRunning: Bool { builderStatus?.running == true && builderStatus?.debug == true }
+    /// `keepBuilderDebug` adds `--debug` while `builderDebugRunning`; the Build form passes false, since its switch decides.
+    func build(_ options: BuildOptions, keepBuilderDebug: Bool = true) throws {
+        var options = options
+        if keepBuilderDebug && builderDebugRunning { options.debug = true }
         let arguments = try options.arguments()
         perform("Build \(BuildOptions.entries(options.tags).first ?? "image")", command: config.nativeCommand(arguments), subject: "build " + options.context, timeout: 3600, target: .builder)
     }

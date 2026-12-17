@@ -237,6 +237,8 @@ public enum BuilderDebugDefault {
             if text.hasPrefix("[") { table = text.filter { !$0.isWhitespace }; continue }
             let name = key(line)
             if table == "" && (name == "build" || name.hasPrefix("build.")) { throw unreadable }
+            // A quoted `"debug"` key is the same key; adding `debug = true` beside it would duplicate it.
+            if table == "[build]" && (name == "\"debug\"" || name == "'debug'") { throw unreadable }
         }
     }
 }
