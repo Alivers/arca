@@ -1,61 +1,99 @@
 import SwiftUI
 import AppKit
 
-/// Native close, minimize, and zoom window buttons placed directly inside the Switchboard header bar.
+/// Room in the Switchboard header for the window's close, minimize and zoom buttons. The system's own title-bar
+/// buttons are moved onto this spot and centred on the header, so they keep their look, hover symbols, key and
+/// main states, and zoom menu. They stay in the title bar: copies made with `NSWindow.standardWindowButton(_:for:)`
+/// and hosted in the content view draw nothing on macOS 27, which left the header without window buttons.
 struct WindowControls: NSViewRepresentable {
     func makeNSView(context: Context) -> ControlsView { ControlsView() }
-    func updateNSView(_ view: ControlsView, context: Context) {}
+    func updateNSView(_ view: ControlsView, context: Context) { view.place() }
 
     final class ControlsView: NSView {
-        private var buttons: [NSButton] = []
+        private static let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
         private var observers: [NSObjectProtocol] = []
-        private var hovering = false
-        override var intrinsicContentSize: NSSize { NSSize(width: 54, height: 16) }
+        private var spacing: CGFloat = 20
+        private var buttonSize = NSSize(width: 14, height: 16)
+        private var placing = false
+
+        override var intrinsicContentSize: NSSize {
+            NSSize(width: buttonSize.width + spacing * CGFloat(Self.types.count - 1), height: buttonSize.height)
+        }
+
+        // Clicks between the buttons go to the header's drag area underneath.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            buttons.forEach { $0.removeFromSuperview() }
-            buttons = []
             observers.forEach { NotificationCenter.default.removeObserver($0) }
             observers = []
             guard let window else { return }
-            let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-            for (index, type) in types.enumerated() {
-                guard let button = NSWindow.standardWindowButton(type, for: window.styleMask) else { continue }
-                button.setFrameOrigin(NSPoint(x: CGFloat(index) * 20, y: 0))
-                addSubview(button)
-                buttons.append(button)
-            }
-            hideTitleBarButtons()
+            measure(in: window)
             let center = NotificationCenter.default
-            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
-                         NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
+            // AppKit lays the title bar out again after these, which puts the buttons back in its corner.
+            for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification,
+                         NSWindow.didExitFullScreenNotification, NSWindow.didChangeScreenNotification,
+                         NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
                 observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.redraw() }
+                    MainActor.assumeIsolated { self?.place() }
                 })
             }
-            observers.append(center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.hideTitleBarButtons() }
-            })
+            if let close = window.standardWindowButton(.closeButton) {
+                close.postsFrameChangedNotifications = true
+                observers.append(center.addObserver(forName: NSView.frameDidChangeNotification, object: close, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.place() }
+                })
+            }
+            place()
         }
 
-        private func hideTitleBarButtons() {
-            for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                window?.standardWindowButton(type)?.isHidden = true
+        override func setFrameOrigin(_ newOrigin: NSPoint) {
+            super.setFrameOrigin(newOrigin)
+            place()
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            place()
+        }
+
+        /// Takes the button size and spacing from the system's layout, before the buttons are moved.
+        private func measure(in window: NSWindow) {
+            guard let close = window.standardWindowButton(.closeButton),
+                  let minimize = window.standardWindowButton(.miniaturizeButton) else { return }
+            let gap = minimize.frame.minX - close.frame.minX
+            if gap > 0 { spacing = gap }
+            if close.frame.width > 0 { buttonSize = close.frame.size }
+            invalidateIntrinsicContentSize()
+        }
+
+        /// Grows the title bar to the header's height around this view's centre and lines the buttons up on it.
+        func place() {
+            guard !placing, let window, !window.styleMask.contains(.fullScreen),
+                  let close = window.standardWindowButton(.closeButton),
+                  let titlebar = close.superview, let container = titlebar.superview,
+                  bounds.width > 0 else { return }
+            placing = true
+            defer { placing = false }
+            let spot = convert(bounds, to: nil)
+            let windowHeight = window.frame.height
+            let height = ((windowHeight - spot.midY) * 2).rounded()
+            guard height > 0, height < windowHeight else { return }
+            var frame = container.frame
+            if frame.height != height || frame.minY != windowHeight - height {
+                frame.size.height = height
+                frame.origin.y = windowHeight - height
+                container.frame = frame
+                container.layoutSubtreeIfNeeded()
+            }
+            let local = titlebar.convert(spot, from: nil)
+            for (index, type) in Self.types.enumerated() {
+                guard let button = window.standardWindowButton(type) else { continue }
+                let origin = NSPoint(x: (local.minX + CGFloat(index) * spacing).rounded(),
+                                     y: (local.midY - button.frame.height / 2).rounded())
+                if button.frame.origin != origin { button.setFrameOrigin(origin) }
             }
         }
-
-        @objc func _mouseInGroup(_ button: NSButton) -> Bool { hovering }
-
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            trackingAreas.forEach(removeTrackingArea)
-            addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
-        }
-
-        override func mouseEntered(with event: NSEvent) { hovering = true; redraw() }
-        override func mouseExited(with event: NSEvent) { hovering = false; redraw() }
-        private func redraw() { buttons.forEach { $0.needsDisplay = true } }
     }
 }
 
