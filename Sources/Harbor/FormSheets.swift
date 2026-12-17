@@ -150,16 +150,29 @@ struct BuildImageSheet: View {
                             Spacer()
                             Toggle("", isOn: $options.noCache).labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
+                        HStack {
+                            Text("Debug the builder").font(SBFont.bodyMedium)
+                            Spacer()
+                            Toggle("", isOn: $options.debug).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        }
+                        if options.debug {
+                            Text(BuilderDebugDefault.warning)
+                                .font(SBFont.secondary).foregroundStyle(Color.sbWarn)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 .padding(16)
             }
 
             SheetFooter(problem: store.engine.isRunning ? resolved.problem : "Start the engine first.", action: "Build") {
-                guard (try? store.build(resolved)) != nil else { return }
+                guard (try? store.build(resolved, keepBuilderDebug: false)) != nil else { return }
                 store.dismissSheet()
             }
         }
+        // A build without --debug would recreate a debug builder without it, so start from what is running.
+        .onAppear { if store.builderDebugRunning { options.debug = true } }
     }
 
     private func choose(folder: Bool) {
@@ -429,6 +442,19 @@ struct CreateVolumeSheet: View {
                         SBFormRow("Name") { SBFormTextField("app-data", text: $options.name, monospaced: true) }
                         Rectangle().fill(Color.sbDivider).frame(height: 1)
                         SBFormRow("Size") { SBFormTextField("Default, or e.g. 10g", text: $options.size, monospaced: true) }
+                    }
+                    SBFormSection(title: "Journal", footer: options.journal.detail + " Fixed when the volume is created.") {
+                        SBFormRow("Mode") {
+                            Picker("Mode", selection: $options.journal) {
+                                ForEach(VolumeOptions.Journal.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }
+                            .labelsHidden()
+                            Spacer()
+                        }
+                        if options.journal != .off {
+                            Rectangle().fill(Color.sbDivider).frame(height: 1)
+                            SBFormRow("Journal size") { SBFormTextField("Kernel default, or e.g. 64m", text: $options.journalSize, monospaced: true) }
+                        }
                     }
                     SBFormSection(title: "Labels") {
                         EntryListEditor(entries: $labels, placeholder: "key=value", addTitle: "Add label")

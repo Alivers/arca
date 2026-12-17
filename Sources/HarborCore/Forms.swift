@@ -18,6 +18,9 @@ public struct BuildOptions: Equatable, Sendable {
     public var platform = ""
     public var noCache = false
     public var pull = false
+    /// `--debug` (1.8.0): debug output, and a builder with debug logging and unauthenticated pprof (port 10000) and
+    /// BuildKit debug (port 10001) endpoints. A builder running with the other setting is recreated, stopping its builds.
+    public var debug = false
     public init(context: String = "", dockerfile: String = "") { self.context = context; self.dockerfile = dockerfile }
     public static let platforms = ["", "linux/arm64", "linux/amd64"]
     /// A dropped Dockerfile builds with its folder as the context; a dropped folder is the context itself.
@@ -48,6 +51,7 @@ public struct BuildOptions: Equatable, Sendable {
         if !platform.isEmpty { args += ["--platform", platform] }
         if noCache { args.append("--no-cache") }
         if pull { args.append("--pull") }
+        if debug { args.append("--debug") }
         return args + [context]
     }
     static func isFolder(_ path: String) -> Bool {
@@ -68,8 +72,29 @@ public struct NetworkOptions: Equatable, Sendable {
     public init() {}
     public var problem: String? {
         if !ResourceName.isValid(name) { return "Names may only contain letters, digits, dots, hyphens and underscores." }
-        if !subnet.isEmpty && subnet.range(of: #"^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$"#, options: .regularExpression) == nil { return "The subnet is written in CIDR form, like 192.168.100.0/24." }
+        if !subnet.isEmpty, let problem = Self.subnetProblem(subnet) { return problem }
         if BuildOptions.entries(labels).contains(where: { $0.range(of: "^[^=\\s]+=", options: .regularExpression) == nil }) { return "Labels are written key=value." }
+        return nil
+    }
+    /// What vmnet accepts, as 1.8.0 checks before creating the network (`VmnetSubnetRules`): a /30 or larger subnet
+    /// whose first host address (the network address + 1, which becomes the gateway) is in 10.0.0.0/8, 172.16.0.0/12
+    /// or 192.168.0.0/16.
+    public static func subnetProblem(_ subnet: String) -> String? {
+        let parts = subnet.split(separator: "/", omittingEmptySubsequences: false)
+        let octets = parts.first?.split(separator: ".", omittingEmptySubsequences: false) ?? []
+        guard parts.count == 2, octets.count == 4,
+              let prefix = Int(parts[1]), parts[1].allSatisfy(\.isNumber), (0...32).contains(prefix),
+              octets.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isNumber) && Int($0)! <= 255 }) else {
+            return "The subnet is written in CIDR form, like 192.168.100.0/24."
+        }
+        guard prefix <= 30 else { return "The subnet must be /30 or larger: vmnet needs room for the gateway and containers." }
+        let address = octets.reduce(UInt32(0)) { $0 << 8 | UInt32($1)! }
+        let mask: UInt32 = prefix == 0 ? 0 : ~UInt32(0) << UInt32(32 - prefix)
+        let gateway = (address & mask) &+ 1
+        let ranges: [(UInt32, UInt32)] = [(0x0A00_0000, 8), (0xAC10_0000, 12), (0xC0A8_0000, 16)]
+        guard ranges.contains(where: { gateway & (~UInt32(0) << (32 - $0.1)) == $0.0 }) else {
+            return "Use a private subnet: 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16."
+        }
         return nil
     }
     public func arguments() throws -> [String] {
@@ -87,11 +112,43 @@ public struct VolumeOptions: Equatable, Sendable {
     public var name = ""
     /// Optional size such as 10g; the CLI picks a default when empty.
     public var size = ""
+    /// The ext4 journal (`--opt journal=<mode>[:<size>]`), fixed when the volume is created. Since 1.8.0 volumes
+    /// are journaled in `ordered` mode unless told otherwise; volumes from earlier releases have no journal.
+    public enum Journal: String, CaseIterable, Sendable {
+        /// No option: the CLI's default, `ordered`.
+        case standard
+        case ordered, writeback, journal
+        /// `journal=none`.
+        case off = "none"
+        public var title: String {
+            switch self {
+            case .standard: return "Default (ordered)"
+            case .ordered: return "Ordered"
+            case .writeback: return "Writeback"
+            case .journal: return "Journal (data and metadata)"
+            case .off: return "None"
+            }
+        }
+        public var detail: String {
+            switch self {
+            case .standard, .ordered: return "Journals metadata; data is written before its metadata is committed."
+            case .writeback: return "Journals metadata only, without data ordering: fastest, least safe."
+            case .journal: return "Journals data and metadata: safest, writes the most."
+            case .off: return "No journal: the contents are not protected against an unclean shutdown of the Mac."
+            }
+        }
+    }
+    public var journal = Journal.standard
+    /// Optional journal size such as 64m; the kernel picks one when empty. Ignored with `none`, which takes no size.
+    public var journalSize = ""
     public var labels: [String] = []
     public init() {}
     public var problem: String? {
         if !ResourceName.isValid(name) { return "Names may only contain letters, digits, dots, hyphens and underscores." }
         if !size.isEmpty && size.range(of: "^[1-9][0-9]*[kKmMgGtTpP]?$", options: .regularExpression) == nil { return "The size is written like 512m or 10g." }
+        if journal != .off && !journalSize.isEmpty && journalSize.range(of: "^[1-9][0-9]*[kKmMgGtTpP]?$", options: .regularExpression) == nil {
+            return "The journal size is written like 64m."
+        }
         if BuildOptions.entries(labels).contains(where: { $0.range(of: "^[^=\\s]+=", options: .regularExpression) == nil }) { return "Labels are written key=value." }
         return nil
     }
@@ -99,8 +156,21 @@ public struct VolumeOptions: Equatable, Sendable {
         if let problem { throw HarborError.message(problem) }
         var args = ["volume", "create"]
         if !size.isEmpty { args += ["-s", size] }
+        if let option = journalOption { args += ["--opt", option] }
         for label in BuildOptions.entries(labels) { args += ["--label", label] }
         return args + [name]
+    }
+}
+
+extension VolumeOptions {
+    /// The `journal=` driver option, or nil for the CLI default. A size alone keeps the default mode, `ordered`.
+    public var journalOption: String? {
+        let size = journalSize.isEmpty ? "" : ":" + journalSize
+        switch journal {
+        case .standard: return size.isEmpty ? nil : "journal=ordered" + size
+        case .off: return "journal=none"
+        default: return "journal=" + journal.rawValue + size
+        }
     }
 }
 

@@ -200,7 +200,8 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
 }
 
 extension Store {
-    func visualState(for id: SwitchboardResourceID, faulted: Bool = false, searchableFields: [String] = [])
+    /// `labels` is set for containers: a `label:` query (`ContainerLabelFilter.query`) matches only containers.
+    func visualState(for id: SwitchboardResourceID, faulted: Bool = false, searchableFields: [String] = [], labels: [String: String]? = nil)
         -> (highlight: SBHighlightState, opacity: Double, relation: String?, isSelected: Bool)
     {
         let isFocused = deckMode == .resource && activeTarget == id
@@ -208,9 +209,15 @@ extension Store {
         let rel = trace?.relations[id]
         let isTraced = trace != nil && (trace?.origin == id || rel != nil)
 
-        let q = commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filterByQuery = !q.isEmpty && parsedCommand == nil
-        let qHit = filterByQuery ? searchableFields.contains { $0.lowercased().contains(q) } : false
+        let raw = commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = raw.lowercased()
+        let labelFilters = ContainerLabelFilter.query(raw)
+        let filterByQuery = labelFilters != nil || (!q.isEmpty && parsedCommand == nil)
+        let qHit: Bool = if let labelFilters {
+            labels.map { ContainerLabelFilter.matches($0, all: labelFilters) } ?? false
+        } else {
+            filterByQuery ? searchableFields.contains { $0.lowercased().contains(q) } : false
+        }
 
         let dimmed: Bool = if filterByQuery { !qHit } else if trace != nil { !isTraced } else { false }
 
@@ -473,7 +480,8 @@ private struct ContainerRowCard: View {
         let vis = store.visualState(
             for: id,
             faulted: bad,
-            searchableFields: [container.name, container.image, container.state, container.ports, networkName, netInfo?.address ?? "", "ctr"]
+            searchableFields: [container.name, container.image, container.state, container.ports, networkName, netInfo?.address ?? "", "ctr"],
+            labels: container.details?.labels ?? [:]
         )
         let showSecondary = hovering || rowFocused || vis.isSelected
         let metaItems = buildMetaItems(mounts: mounts, imgShort: imgShort, matchingImg: matchingImg, dnsAlias: dnsAlias, containerID: id)

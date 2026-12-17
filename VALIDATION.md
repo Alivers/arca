@@ -155,6 +155,17 @@ Date: 2026-12-11, on macOS 27.2.1 with Apple Container 1.7.1 (Homebrew `1.7.1_3`
 - **Against the real CLI:** `HarborCore` compiled with a small probe parsed this Mac's `cluster list --format json` (no clusters) and `system property list --format json` (no DNS defaults), and built `cluster create --name probe --workers count=1,cpus=2,memory=2g --workers 1 --shared-image-store`, which was not run.
 - **Not exercised:** no cluster was created, so the JSON parser has only seen upstream-shaped test data with nodes; the new sheet, topology and DNS card were not clicked through; the DNS card's save and engine restart were not run on this Mac.
 
+## Update: Apple Container 1.8.0
+
+Date: 2026-12-17, in a Linux container without a Mac. Checked against the upstream `1.7.1...1.8.0` source diff (`Sources/`, `docs/`, `Makefile`), shallow clones of both tags:
+
+- **Catalog:** 1.8.0 adds and removes no commands (no new command files, and the command registrations are unchanged), so `NativeOperation.all` stays at **67**. Only the `list` example changed, to show `--label`. `check-native-catalog.py` was not run against a 1.8.0 binary.
+- **New upstream behavior and Harbor's support:** `container list -l/--label key[=value]` (Harbor: `ContainerLabelFilter`, `⌘K` `label:` filters); `builder start --debug`, `build --debug` and `[build] debug` (builder card, Build form switch, Engine `Builder debug` card, `BuilderStatus.debug` from the shim arguments, `build.debug` from `system property list --format json`); `volume create --opt journal=none` and default `ordered` journaling (Create Volume journal picker); vmnet subnet checks on `network create` (`NetworkOptions.subnetProblem`); `image list` skipping unreadable images with a warning and exit 0 (`NativeParser.imageListing`); `image load` refusing init/builder image names (the CLI's error is shown).
+- **No change needed:** `export` now refuses a directory as output (Harbor always passes a file from a save panel); publish ports may now be 1 (Harbor's form never refused it); negative or oversized memory sizes are rejected by the CLI; the kernel is still Kata 4.3.1; the cluster plugin's iptables setup, `RuntimeLinux` cleanup and the build system changes are internal.
+- **Minimum version:** `ReleaseVersion.minimumSupported` is 1.8.0.
+- **Checks:** `swift run HarborChecks` (Swift 6.1 on Linux, in Docker) passes all **40** checks (new: `testApple180Features`; `testReleaseVersions`, `testContainerFeatures` and `testSwitchboardParsers` updated).
+- **Not exercised:** no 1.8.0 engine was available, so none of this ran against the real CLI; the SwiftUI changes (builder card, Build/Volume forms, Engine card, `⌘K` label filter) compile only in CI's macOS job and were not clicked through.
+
 ## Not yet verified
 
 Some paths still need interactive end-to-end verification in a live environment:

@@ -280,7 +280,7 @@ private struct HostSegmentedBar: View {
             segment(id: .engine, help: "Inspect Apple Container engine") {
                 SBIcon(kind: .engine, size: 12, color: .sbInk2)
                 SBStatusGlyph(status: store.statusKind(for: .engine), size: 8)
-                Text(store.installedVersion ?? (store.engine.isRunning ? "1.7+" : "off"))
+                Text(store.installedVersion ?? (store.engine.isRunning ? "\(ReleaseVersion.minimumSupported)+" : "off"))
                     .font(SBFont.monoSmallMedium)
                 if store.availableUpdate != nil {
                     Circle().fill(Color.sbAccent).frame(width: 5.5, height: 5.5)
@@ -1015,6 +1015,7 @@ enum CommandDropdownSearch {
             ("logs \(firstCtr)", "container logs -f \(firstCtr)"),
             ("pull alpine:latest", "container image pull alpine:latest"),
             ("shell \(firstCtr)", "container exec -it \(firstCtr) /bin/sh"),
+            ("label:env=prod", "container list --all --label env=prod"),
             ("system df", "container system df"),
             ("kubeconfig", "container cluster write-config")
         ]
@@ -1073,6 +1074,8 @@ enum CommandDropdownSearch {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return [] }
         var hits: [ResourceHit] = []
+        // `label:env=prod` / `-l env`: only containers, matched as `container list --label` does.
+        let labelFilters = ContainerLabelFilter.query(query.trimmingCharacters(in: .whitespacesAndNewlines))
 
         func matches(_ fields: [String]) -> Bool {
             fields.contains { $0.lowercased().contains(q) }
@@ -1081,7 +1084,9 @@ enum CommandDropdownSearch {
         for c in store.containers {
             let nets = c.details?.networks.map(\.name).joined(separator: " ") ?? "default"
             let ips = c.details?.networks.map(\.address).joined(separator: " ") ?? ""
-            if matches([c.name, c.image, c.state, c.ports, nets, ips, "ctr"]) {
+            let hit = labelFilters.map { ContainerLabelFilter.matches(c.details?.labels ?? [:], all: $0) }
+                ?? matches([c.name, c.image, c.state, c.ports, nets, ips, "ctr"])
+            if hit {
                 let firstPort = c.portMappings.first(where: { $0.url != nil })
                 let bad = SwitchboardFault.isFaultedState(c.state)
                 hits.append(ResourceHit(
@@ -1097,6 +1102,8 @@ enum CommandDropdownSearch {
                 ))
             }
         }
+
+        if labelFilters != nil { return hits }
 
         for clu in store.clusters {
             if matches([clu.name, clu.kubernetesVersion, clu.stateText, "clu", "k8s"]) {
