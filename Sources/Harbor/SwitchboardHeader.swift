@@ -12,7 +12,7 @@ struct SwitchboardHeader: View {
         @Bindable var bindable = store
         HStack(spacing: 8) {
             WindowControls()
-                .frame(width: 54, height: 16)
+                .fixedSize()
 
             Text("Harbor")
                 .font(SBFont.wordmark)
