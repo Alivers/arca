@@ -33,7 +33,8 @@ struct WindowControls: NSViewRepresentable {
             // AppKit lays the title bar out again after these, which puts the buttons back in its corner.
             for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification,
                          NSWindow.didExitFullScreenNotification, NSWindow.didChangeScreenNotification,
-                         NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                         NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                         NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
                 observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.place() }
                 })
