@@ -72,20 +72,40 @@ struct SwitchboardHeader: View {
             .accessibilityIdentifier("header.healthyBadge")
         } else {
             let count = faults.count
-            Button {
-                store.col1Collapsed = false
-                store.containerFilter = .issues
+            let hasContainerFault = faults.contains { fault in
+                if case .container = fault.target { return true }
+                return false
+            }
+            // The strip is gone, so this menu is where every fault keeps its one-click fix, including the ones not
+            // tied to a row (read errors, engine version) and cluster nodes outside Column 01.
+            Menu {
+                ForEach(faults) { fault in
+                    Section("\(fault.name) · \(fault.reason)") {
+                        Button(fault.primaryLabel) { store.runFaultAction(fault.primaryAction) }
+                        if let label = fault.secondaryLabel, let action = fault.secondaryAction {
+                            Button(label) { store.runFaultAction(action) }
+                        }
+                    }
+                }
+                if hasContainerFault {
+                    Divider()
+                    Button("Show issues in Column 01") {
+                        store.col1Collapsed = false
+                        store.containerFilter = .issues
+                    }
+                }
             } label: {
                 HStack(spacing: 5) {
                     SBStatusGlyph(status: .bad, size: 8, decorative: true)
                     Text(count == 1 ? "1 issue" : "\(count) issues")
                 }
             }
+            .menuStyle(.button)
             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            .menuIndicator(.hidden)
             .fixedSize()
-            // The strip is gone, so the tooltip is where non-row faults (read errors, the engine) stay readable.
-            .help((faults.map { "\($0.name): \($0.reason)" } + ["Click to filter Column 01 to issues"]).joined(separator: "\n"))
-            .accessibilityLabel(count == 1 ? "1 issue, filter Column 01 to issues" : "\(count) issues, filter Column 01 to issues")
+            .help(faults.map { "\($0.name): \($0.reason)" }.joined(separator: "\n"))
+            .accessibilityLabel(count == 1 ? "1 issue" : "\(count) issues")
             .accessibilityIdentifier("header.issuesButton")
         }
     }

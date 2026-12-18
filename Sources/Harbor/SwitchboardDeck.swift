@@ -754,7 +754,8 @@ private struct DeckLogsAndExecSplit: View {
                                 .font(SBFont.secondary)
                                 .foregroundStyle(Color.sbInk2)
                         } else {
-                            ForEach(entries) { entry in
+                            // Newest first, so the command just run is visible without scrolling.
+                            ForEach(entries.reversed()) { entry in
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
                                         Text("> \(entry.command)")

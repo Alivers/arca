@@ -1542,7 +1542,27 @@ struct SlowRefreshScope: OptionSet {
         return text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
-    // MARK: Command Bar Dispatch
+    // MARK: Fault & Command Bar Dispatch
+
+    /// Runs a fault's fix from the header's `N issues` menu.
+    func runFaultAction(_ action: SwitchboardFault.FixAction) {
+        switch action {
+        case .startEngine:
+            startEngine()
+        case .openEngineModal:
+            present(.engine)
+        case .focusLogs(let target):
+            focus(target, subTab: .logsExec, forceTrace: true)
+        case .focusInspect(let target):
+            focus(target, subTab: .inspect, forceTrace: true)
+        case .writeKubeconfig(let cluster):
+            writeKubeconfig(cluster: cluster)
+        case .restartContainer(let id):
+            if let ctr = containers.first(where: { $0.id == id }) { restart(ctr) }
+        case .refresh:
+            Task { await refresh(slowScope: .all) }
+        }
+    }
 
     func executeCommand(_ parsed: SwitchboardCommandParser.Parsed) {
         commandQuery = ""

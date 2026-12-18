@@ -52,7 +52,6 @@ extension Color {
     static let sbWarn = Color(light: 0x8C5B00, dark: 0xFFD23F)
 
     static let sbBad = Color(light: 0xC51D35, dark: 0xFF5C6C)
-    static let sbBadSoft = Color(light: 0xD1243B, lightAlpha: 0.07, dark: 0xFF5C6C, darkAlpha: 0.10)
 
     // MARK: Elevation & Scrim
     static let sbShadow = Color(light: 0x000000, lightAlpha: 0.14, dark: 0x000000, darkAlpha: 0.56)
