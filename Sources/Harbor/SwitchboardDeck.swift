@@ -791,9 +791,11 @@ private struct DeckLogsAndExecSplit: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 12).padding(.vertical, 8)
                     }
+                    // Open at the newest entry. Unlike `scrollTo` in `onAppear`, this does not
+                    // depend on the content having been laid out yet.
+                    .defaultScrollAnchor(.bottom, for: .initialOffset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.sbWell)
-                    .onAppear { proxy.scrollTo(Self.execOutputEnd, anchor: .bottom) }
                     .onChange(of: entries.last?.id) { _, _ in
                         withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(Self.execOutputEnd, anchor: .bottom) }
                     }
