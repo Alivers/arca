@@ -1111,7 +1111,10 @@ public enum SwitchboardCommandParser {
         case openLogs(SwitchboardResourceID)
         case openShell(SwitchboardResourceID)
         case pullImage(reference: String)
-        case buildImage(tag: String, context: String)
+        /// Runs a build whose paths were all absolute (or a remembered one).
+        case build(BuildOptions)
+        /// Opens New → Build with this folder and command, for the user to check relative paths before building.
+        case openBuild(folder: String, command: String)
         case startContainer(id: String)
         case stopContainer(id: String)
         case restartContainer(id: String)
@@ -1167,9 +1170,21 @@ public enum SwitchboardCommandParser {
         public var containers: [ContainerRow]
         public var clusters: [ClusterRecord]
         public var machines: [MachineRecord]
-        public init(containers: [ContainerRow] = [], clusters: [ClusterRecord] = [], machines: [MachineRecord] = []) {
+        /// The project folder of the Build panel: where relative paths in a typed build command point.
+        public var buildFolder: String
+        public var recentBuilds: [RecentBuild]
+        public init(containers: [ContainerRow] = [], clusters: [ClusterRecord] = [], machines: [MachineRecord] = [],
+                    buildFolder: String = "", recentBuilds: [RecentBuild] = []) {
             self.containers = containers; self.clusters = clusters; self.machines = machines
+            self.buildFolder = buildFolder; self.recentBuilds = recentBuilds
         }
+    }
+
+    /// The exact commands a build runs: `container build …`, then `container image push …` per tag when pushing.
+    public static func buildPreview(_ options: BuildOptions) -> String {
+        ([options.commandArguments()] + options.pushArguments())
+            .map { "container " + $0.map(Command.quote).joined(separator: " ") }
+            .joined(separator: " && ")
     }
 
     /// Parses the port token after `on` in `run <image> on <port>` (`8080` or `8080:80`).
@@ -1345,6 +1360,40 @@ public enum SwitchboardCommandParser {
             let low = token.lowercased()
             return context.machines.first { $0.name.lowercased() == low }
                 ?? context.machines.first { $0.name.lowercased().contains(low) }
+        }
+
+        // `rebuild [tag or folder]`: run a remembered build again.
+        if verb == "rebuild" && !startsWithContainer {
+            guard let recent = RecentBuild.match(rest.joined(separator: " "), in: context.recentBuilds) else {
+                return Parsed(title: context.recentBuilds.isEmpty ? "No builds yet: build once from New" : "No recent build matches",
+                              cliPreview: "", buttonLabel: "New build ↵", isWarning: true,
+                              action: .openBuild(folder: context.buildFolder, command: ""))
+            }
+            return Parsed(title: "Rebuild \(recent.tag)", cliPreview: buildPreview(recent.options),
+                          buttonLabel: "Rebuild ↵", action: .build(recent.options))
+        }
+
+        // Build commands as people type them in a shell: `docker build -t app:dev .`, `docker buildx build …`,
+        // `container build …`, or Harbor's `build <tag> <folder>`.
+        if !rest.isEmpty, !tokens[0].hasPrefix("-"), BuildCommandLine.recognizes(trimmed) {
+            do {
+                // Absolute paths build right away; relative ones open the Build panel so the folder is visible first.
+                let standalone = try BuildCommandLine.parse(trimmed, folder: "")
+                let options = standalone.options
+                let absolute = options.context.hasPrefix("/") && (options.dockerfile.isEmpty || options.dockerfile.hasPrefix("/"))
+                if absolute, options.problem == nil, options.terminalReason() == nil, standalone.notes.isEmpty {
+                    return Parsed(title: "Build \(BuildOptions.entries(options.tags).first ?? "image")",
+                                  cliPreview: buildPreview(options), buttonLabel: "Build ↵", action: .build(options))
+                }
+                let draft = SwitchboardBuildDraft(folder: context.buildFolder, command: trimmed)
+                let where_ = context.buildFolder.isEmpty ? "choose its folder" : "in " + URL(fileURLWithPath: context.buildFolder).lastPathComponent
+                return Parsed(title: "Check build, \(where_)",
+                              cliPreview: draft.problem == nil ? draft.previewTokens().joined(separator: " ") : "container build …",
+                              buttonLabel: "Open ↵", action: .openBuild(folder: context.buildFolder, command: trimmed))
+            } catch {
+                return Parsed(title: error.localizedDescription, cliPreview: "", buttonLabel: "Open ↵", isWarning: true,
+                              action: .openBuild(folder: context.buildFolder, command: trimmed))
+            }
         }
 
         // Guard lifecycle commands on cluster nodes first (exact node names for raw/destructive CLI commands).
@@ -1534,18 +1583,6 @@ public enum SwitchboardCommandParser {
             let ref = rawRef.contains(":") || rawRef.contains("@") ? rawRef : rawRef + ":latest"
             return Parsed(title: "Pull OCI image \(ref)", cliPreview: "container image pull \(Command.quote(ref))",
                           buttonLabel: "Pull ↵", action: .pullImage(reference: ref))
-        }
-
-        // `build [-t] <tag> [ctx]` (raw `container build` with extra flags passes through verbatim as rawCLI)
-        if verb == "build", !rest.isEmpty {
-            let cleaned = rest.filter { $0 != "-t" && $0 != "--tag" }
-            if !cleaned.contains(where: { $0.hasPrefix("-") }), let firstArg = cleaned.first {
-                let tag = firstArg == "." ? "local/app:dev" : firstArg
-                let ctx = cleaned.count > 1 ? cleaned[1] : "."
-                return Parsed(title: "Build image \(tag) via BuildKit",
-                              cliPreview: "container build --progress plain --tag \(Command.quote(tag)) \(Command.quote(ctx))",
-                              buttonLabel: "Build ↵", action: .buildImage(tag: tag, context: ctx))
-            }
         }
 
         // `start` / `stop` / `restart`
@@ -1914,35 +1951,57 @@ public struct SwitchboardRunDraft: Equatable, Sendable {
     }
 }
 
-/// Pure Build-form draft that emits atomic argv tokens for the live preview.
+/// The Deck's Build panel: a project folder plus a build command typed the way the user knows it (`docker build -t
+/// app:dev .`), translated by `BuildCommandLine` into `container build` with paths resolved against the folder.
 public struct SwitchboardBuildDraft: Equatable, Sendable {
-    public var tag: String
-    public var context: String
+    public var folder: String
+    public var command: String
 
-    public init(tag: String = "", context: String = "") {
-        self.tag = tag; self.context = context
+    public init(folder: String = "", command: String = "") {
+        self.folder = folder; self.command = command
     }
 
-    public func buildOptions() -> BuildOptions {
-        let trimmedCtx = context.trimmingCharacters(in: .whitespacesAndNewlines)
-        let expanded = trimmedCtx.isEmpty ? "" : (trimmedCtx as NSString).expandingTildeInPath
-        var opts = BuildOptions(context: expanded)
-        let trimmedTag = tag.trimmingCharacters(in: .whitespaces)
-        if !trimmedTag.isEmpty { opts.tags = [trimmedTag] }
-        return opts
+    public var resolvedFolder: String {
+        let trimmed = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "" : (trimmed as NSString).expandingTildeInPath
+    }
+
+    /// What an empty command field means once a folder is chosen.
+    public static func defaultCommand(for folder: String) -> String {
+        "docker build -t " + BuildOptions.suggestedTag(for: folder) + " ."
+    }
+
+    private var effectiveCommand: String {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty && !resolvedFolder.isEmpty ? Self.defaultCommand(for: resolvedFolder) : trimmed
+    }
+
+    public func translation() throws -> BuildCommandLine {
+        let line = effectiveCommand
+        if line.isEmpty { throw HarborError.message("Choose the project folder, then type or paste a build command.") }
+        // Relative paths need a folder to mean something; absolute ones don't.
+        return try BuildCommandLine.parse(line, folder: resolvedFolder)
+    }
+
+    public func buildOptions() -> BuildOptions? { try? translation().options }
+
+    public var notes: [String] { (try? translation().notes) ?? [] }
+
+    public var problem: String? {
+        do {
+            let options = try translation().options
+            if resolvedFolder.isEmpty && !options.context.hasPrefix("/") { return "Choose the project folder the command runs in." }
+            return options.problem
+        } catch { return error.localizedDescription }
     }
 
     public func previewTokens() -> [String] {
-        let opts = buildOptions()
-        if let args = try? opts.arguments() {
-            return ["container"] + args.map(Command.quote)
+        if let options = buildOptions() {
+            var tokens = ["container"] + options.commandArguments().map(Command.quote)
+            for push in options.pushArguments() { tokens += ["&&", "container"] + push.map(Command.quote) }
+            return tokens
         }
-        var tokens = ["container", "build", "--progress", "plain"]
-        let trimmedTag = tag.trimmingCharacters(in: .whitespaces)
-        if !trimmedTag.isEmpty { tokens += ["--tag", Command.quote(trimmedTag)] }
-        let trimmedCtx = context.trimmingCharacters(in: .whitespacesAndNewlines)
-        tokens.append(trimmedCtx.isEmpty ? "<context-dir>" : Command.quote(trimmedCtx))
-        return tokens
+        return ["container", "build", "--progress", "plain", "<context-dir>"]
     }
 }
 

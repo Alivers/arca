@@ -166,6 +166,14 @@ Date: 2026-12-17, in a Linux container without a Mac. Checked against the upstre
 - **Checks:** `swift run HarborChecks` (Swift 6.1 on Linux, in Docker) passes all **40** checks (new: `testApple180Features`; `testReleaseVersions`, `testContainerFeatures` and `testSwitchboardParsers` updated).
 - **Not exercised:** no 1.8.0 engine was available, so none of this ran against the real CLI; the SwiftUI changes (builder card, Build/Volume forms, Engine card, `⌘K` label filter) compile only in CI's macOS job and were not clicked through.
 
+## Update: docker build command lines and the Terminal docker
+
+Date: 2026-12-18, on the Mac mini (macOS 27.2.1, Swift 6.4.2, Apple Container 1.8.0, engine already running).
+
+- **Checks and build:** HarborChecks passes all 43 checks; the release `Harbor.app` contains `harbor-docker`, and `codesign --verify --deep --strict` passes.
+- **Terminal docker, run from the bundle against the real engine:** `docker build -t … -f docker/app.Dockerfile --build-arg GREETING=hello --secret id=tok,src=token.txt --network host .` printed the `--network` note and the translated `container build` line with absolute paths, built, and the image's files showed both the build argument and the secret mount. `docker tag` produced the same digest under the new name; `docker buildx build --platform linux/arm64,linux/amd64` built and stored both variants; `docker ps` went to the installed Docker; with no arguments it printed its help.
+- **Not exercised:** Harbor's New → Build panel, the Build form's new fields, `⌘K` build/`rebuild` and Settings → Terminal were built by CI only; Install/Remove of the link, `--push` to a registry, and Ctrl-C during a Terminal build (checked on Linux only) were not run on a Mac.
+
 ## Not yet verified
 
 Some paths still need interactive end-to-end verification in a live environment:

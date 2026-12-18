@@ -192,3 +192,53 @@ extension Store {
         try file.setResourceValues(values)
     }
 }
+
+/// The optional Terminal `docker` (`DockerCommand`): a `docker` link to the `harbor-docker` helper inside
+/// Harbor.app, made and removed with FileManager (no shell). Harbor never replaces a `docker` that isn't its own.
+enum DockerHelperLink {
+    static var helper: String { Bundle.main.bundlePath + "/Contents/MacOS/" + DockerCommand.helperName }
+    static var helperExists: Bool { FileManager.default.isExecutableFile(atPath: helper) }
+    static var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
+
+    static func linkTarget(_ path: String) -> String? { try? FileManager.default.destinationOfSymbolicLink(atPath: path) }
+
+    /// The installed link, if any.
+    static var installed: String? { DockerCommand.installedLink(home: home, linkTarget: linkTarget) }
+
+    /// Where Install will put the link; nil when every spot has another `docker`.
+    static var target: String? {
+        let fm = FileManager.default
+        return DockerCommand.installTarget(
+            home: home,
+            isWritableFolder: { fm.isWritableFile(atPath: $0) },
+            linkTarget: linkTarget,
+            exists: { fm.fileExists(atPath: $0) || linkTarget($0) != nil })
+    }
+
+    /// Harbor's link, but to another copy of the helper (Harbor.app moved, or rebuilt elsewhere), or to nothing.
+    static func isStale(_ link: String) -> Bool {
+        guard let destination = linkTarget(link) else { return true }
+        return destination != helper || !FileManager.default.isExecutableFile(atPath: destination)
+    }
+
+    /// A link in the home folder (`~/.local/bin`) works only once that folder is on PATH.
+    static func needsPathNote(for link: String) -> Bool { link.hasPrefix(home + "/") }
+
+    static func install() throws -> String {
+        guard helperExists else { throw HarborError.message("This Harbor build has no \(DockerCommand.helperName); rebuild it with scripts/build-app.sh.") }
+        guard let link = target else {
+            throw HarborError.message("Another docker is already in /opt/homebrew/bin, /usr/local/bin and ~/.local/bin; Harbor won't replace it.")
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        // Only Harbor's own link is replaced (say, one pointing at an older Harbor.app).
+        if DockerCommand.isOurs(linkTarget(link)) { try fm.removeItem(atPath: link) }
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: helper)
+        return link
+    }
+
+    static func remove() throws {
+        guard let link = installed else { return }
+        try FileManager.default.removeItem(atPath: link)
+    }
+}

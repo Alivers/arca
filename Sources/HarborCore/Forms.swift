@@ -6,57 +6,150 @@ public enum ResourceName {
 }
 
 /// The Build Image form → `container build`. Paths are absolute, so nothing depends on a working directory.
-public struct BuildOptions: Equatable, Sendable {
+public struct BuildOptions: Codable, Equatable, Sendable {
     /// The build context folder.
     public var context: String
-    /// Optional; the CLI looks for Dockerfile, then Containerfile, in the context.
+    /// Optional; the CLI looks for Dockerfile, then Containerfile, in the context. `-` reads it from standard input,
+    /// which only the Terminal `docker` command can offer.
     public var dockerfile = ""
     public var tags: [String] = []
     public var buildArgs: [String] = []
+    public var labels: [String] = []
+    /// `id=<key>[,env=<VAR>|,src=<path>]`, the only spelling `container build` accepts (id first).
+    public var secrets: [String] = []
+    /// `--ssh default`: forward the SSH agent from `SSH_AUTH_SOCK`.
+    public var ssh = false
     public var target = ""
-    /// Empty, `linux/arm64` or `linux/amd64`.
+    /// Empty (this Mac), or a comma-separated list of `os/arch[/variant]`.
     public var platform = ""
     public var noCache = false
     public var pull = false
     /// `--debug` (1.8.0): debug output, and a builder with debug logging and unauthenticated pprof (port 10000) and
     /// BuildKit debug (port 10001) endpoints. A builder running with the other setting is recreated, stopping its builds.
     public var debug = false
+    /// `--output type=oci|tar|local[,dest=<path>]`; empty loads the image into the image store.
+    public var output = ""
+    /// Builder VM size (`--cpus`, `--memory`); empty keeps the builder's.
+    public var cpus = ""
+    public var memory = ""
+    /// Not a `container build` flag: Harbor pushes every tag once the build succeeds (`docker build --push`).
+    public var push = false
+    /// `--progress`: Harbor reads plain line output; Terminal can draw `auto` or `tty`.
+    public var progress = "plain"
+    public var quiet = false
     public init(context: String = "", dockerfile: String = "") { self.context = context; self.dockerfile = dockerfile }
-    public static let platforms = ["", "linux/arm64", "linux/amd64"]
+    /// The choices the Build form offers; any other `os/arch[/variant]` list typed or pasted is kept as it is.
+    public static let platforms = ["", "linux/arm64", "linux/amd64", "linux/arm64,linux/amd64"]
+    /// 1.8.0 refuses Dockerfiles of 16 KiB or more before it builds (apple/container#735).
+    public static let dockerfileLimit = 16 * 1024
     /// A dropped Dockerfile builds with its folder as the context; a dropped folder is the context itself.
     public init(dropped path: String) {
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue { self.init(context: path) }
         else { self.init(context: URL(fileURLWithPath: path).deletingLastPathComponent().path, dockerfile: path) }
     }
+    /// The image name a new build in `folder` suggests: `local/<folder>:dev`.
+    public static func suggestedTag(for folder: String) -> String {
+        let name = URL(fileURLWithPath: folder).lastPathComponent.lowercased()
+            .map { $0.isLetter || $0.isNumber || "._-".contains($0) ? $0 : "-" }
+        let cleaned = String(name).trimmingCharacters(in: CharacterSet(charactersIn: "._-"))
+        return "local/" + (cleaned.isEmpty ? "app" : cleaned) + ":dev"
+    }
     public var problem: String? {
         if !Self.isFolder(context) { return "Choose the build context folder." }
+        if dockerfile == "-" { return "Harbor can't read a Dockerfile from standard input; point -f at a file." }
         if !dockerfile.isEmpty && !(dockerfile.hasPrefix("/") && FileManager.default.fileExists(atPath: dockerfile)) { return "The Dockerfile must be an existing file." }
+        if let size = Self.dockerfileSize(dockerfile.isEmpty ? Self.defaultDockerfile(in: context) : dockerfile), size >= Self.dockerfileLimit {
+            return "The Dockerfile is \(size / 1024) KiB; container build 1.8.0 only takes files under 16 KiB."
+        }
         let tags = Self.entries(tags)
         if tags.isEmpty { return "Add a tag, for example local/app:dev, so you can find the image afterwards." }
+        if let tag = tags.first(where: { $0.contains("$") }) { return "“\(tag)” has a shell variable in it; write its value." }
         if let tag = tags.first(where: { !ImageReference.isValid($0) }) { return "“\(tag)” is not an image name." }
         if Self.entries(buildArgs).contains(where: { $0.range(of: "^[^=\\s]+=", options: .regularExpression) == nil }) { return "Build arguments are written KEY=value." }
+        if Self.entries(labels).contains(where: { $0.range(of: "^[^=\\s]+=", options: .regularExpression) == nil }) { return "Labels are written key=value." }
+        if let secret = Self.entries(secrets).first(where: { Self.secretProblem($0) != nil }) { return Self.secretProblem(secret) }
         if !target.isEmpty && !ResourceName.isValid(target) { return "The target is a stage name from the Dockerfile." }
-        if !Self.platforms.contains(platform) { return "Platform is linux/arm64 or linux/amd64." }
+        if !Self.isPlatformList(platform) { return "Platforms are written os/arch, like linux/arm64 or linux/amd64." }
+        if !output.isEmpty, let problem = Self.outputProblem(output) { return problem }
+        if !cpus.isEmpty && !(Int(cpus).map { $0 > 0 } ?? false) { return "Builder CPUs is a whole number." }
+        if !memory.isEmpty && memory.range(of: "^[0-9]+[KMGTPkmgtp]?[Bb]?$", options: .regularExpression) == nil { return "Builder memory is a size like 4G." }
+        if push && !output.isEmpty { return "Pushing needs the image in the image store; remove the output option." }
+        return nil
+    }
+    /// Why this build has to run in Terminal rather than in Harbor: things only the user's shell has.
+    public func terminalReason(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        for secret in Self.entries(secrets) where !secret.contains(",src=") {
+            let variable = secret.components(separatedBy: ",env=").dropFirst().first ?? String(secret.dropFirst(3))
+            if environment[variable] == nil { return "Secret \(variable) comes from your shell environment, which Harbor can't see." }
+        }
+        if ssh && environment["SSH_AUTH_SOCK"] == nil { return "SSH forwarding needs the SSH agent from your shell (SSH_AUTH_SOCK)." }
         return nil
     }
     public func arguments() throws -> [String] {
         if let problem { throw HarborError.message(problem) }
-        // Plain progress is line-based, so the activity output stays readable without a terminal.
-        var args = ["build", "--progress", "plain"]
+        return commandArguments()
+    }
+    /// The argv without Harbor's checks, for the Terminal `docker` command, where the CLI itself checks.
+    public func commandArguments() -> [String] {
+        var args = ["build", "--progress", progress.isEmpty ? "plain" : progress]
         for tag in Self.entries(tags) { args += ["--tag", tag] }
         if !dockerfile.isEmpty { args += ["--file", dockerfile] }
         for arg in Self.entries(buildArgs) { args += ["--build-arg", arg] }
+        for label in Self.entries(labels) { args += ["--label", label] }
+        for secret in Self.entries(secrets) { args += ["--secret", secret] }
+        if ssh { args += ["--ssh", "default"] }
         if !target.isEmpty { args += ["--target", target] }
         if !platform.isEmpty { args += ["--platform", platform] }
+        if !output.isEmpty { args += ["--output", output] }
+        if !cpus.isEmpty { args += ["--cpus", cpus] }
+        if !memory.isEmpty { args += ["--memory", memory] }
         if noCache { args.append("--no-cache") }
         if pull { args.append("--pull") }
+        if quiet { args.append("--quiet") }
         if debug { args.append("--debug") }
         return args + [context]
+    }
+    /// `image push` for each tag, run after a successful build when `push` is on.
+    public func pushArguments() -> [[String]] {
+        guard push else { return [] }
+        // image push takes auto|none|ansi|plain|color, so build's `tty` becomes `auto`.
+        return Self.entries(tags).map { ["image", "push", "--progress", progress == "plain" || progress.isEmpty ? "plain" : "auto", $0] }
     }
     static func isFolder(_ path: String) -> Bool {
         var isDirectory: ObjCBool = false
         return path.hasPrefix("/") && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+    /// What the CLI builds when no file is named (`BuildFile.resolvePath`): Dockerfile, then Containerfile.
+    static func defaultDockerfile(in context: String) -> String {
+        ["Dockerfile", "Containerfile"].map { context + "/" + $0 }.first { FileManager.default.fileExists(atPath: $0) } ?? ""
+    }
+    static func dockerfileSize(_ path: String) -> Int? {
+        guard !path.isEmpty, let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber else { return nil }
+        return size.intValue
+    }
+    public static func isPlatformList(_ value: String) -> Bool {
+        value.isEmpty || value.split(separator: ",", omittingEmptySubsequences: false)
+            .allSatisfy { $0.range(of: "^[a-z0-9]+/[a-z0-9_]+(/[a-z0-9]+)?$", options: .regularExpression) != nil }
+    }
+    static func secretProblem(_ secret: String) -> String? {
+        let parts = secret.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts[0].hasPrefix("id="), parts[0].count > 3, !parts[0].dropFirst(3).contains("=") else { return "Secrets are written id=NAME,src=path or id=NAME,env=VAR." }
+        guard parts.count == 2 else { return nil }
+        if parts[1].hasPrefix("env="), parts[1].count > 4 { return nil }
+        if parts[1].hasPrefix("src=") {
+            let path = String(parts[1].dropFirst(4))
+            return path.hasPrefix("/") && FileManager.default.fileExists(atPath: path) ? nil : "The secret file \(path) doesn't exist."
+        }
+        return "Secrets are written id=NAME,src=path or id=NAME,env=VAR."
+    }
+    static func outputProblem(_ output: String) -> String? {
+        let fields = output.split(separator: ",").map(String.init)
+        guard let type = fields.first(where: { $0.hasPrefix("type=") })?.dropFirst(5), ["oci", "tar", "local"].contains(type) else {
+            return "The output is type=oci, type=tar or type=local, with dest=<path>."
+        }
+        if type != "oci" && !fields.contains(where: { $0.hasPrefix("dest=/") }) { return "type=\(type) needs dest=<path>." }
+        return nil
     }
     public static func entries(_ values: [String]) -> [String] { values.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
 }
