@@ -65,30 +65,61 @@ struct PullImageSheet: View {
     }
 }
 
-/// Build Image: context folder, Dockerfile, tags and build arguments → `container build`.
+/// Build Image: context folder, Dockerfile, tags, arguments, secrets and platforms → `container build`. A pasted
+/// `docker build …` line fills the form.
 struct BuildImageSheet: View {
     typealias Entry = EntryListEditor.Entry
     @Environment(Store.self) private var store
     @ViewState<BuildOptions> private var options: BuildOptions
     @ViewState<[Entry]> private var tags: [Entry]
-    @ViewState<[Entry]> private var buildArgs: [Entry] = []
+    @ViewState<[Entry]> private var buildArgs: [Entry]
+    @ViewState<[Entry]> private var labels: [Entry]
+    @ViewState<[Entry]> private var secrets: [Entry]
+    @ViewState<String> private var pasted = ""
+    @ViewState<[String]> private var notes: [String] = []
+    @ViewState<String?> private var pasteProblem: String? = nil
 
     init(options: BuildOptions) {
         _options = ViewState(initialValue: options)
-        let suggested = options.context.isEmpty ? "" : "local/" + URL(fileURLWithPath: options.context).lastPathComponent.lowercased() + ":dev"
-        _tags = ViewState(initialValue: [Entry(text: options.tags.first ?? suggested)])
+        let suggested = options.context.isEmpty ? "" : BuildOptions.suggestedTag(for: options.context)
+        _tags = ViewState(initialValue: options.tags.isEmpty ? [Entry(text: suggested)] : options.tags.map { Entry(text: $0) })
+        _buildArgs = ViewState(initialValue: options.buildArgs.map { Entry(text: $0) })
+        _labels = ViewState(initialValue: options.labels.map { Entry(text: $0) })
+        _secrets = ViewState(initialValue: options.secrets.map { Entry(text: $0) })
     }
 
     private var resolved: BuildOptions {
         var result = options
         result.tags = tags.map(\.text); result.buildArgs = buildArgs.map(\.text)
+        result.labels = labels.map(\.text); result.secrets = secrets.map(\.text)
         return result
+    }
+
+    private var platformChoices: [String] {
+        BuildOptions.platforms + (BuildOptions.platforms.contains(options.platform) ? [] : [options.platform])
     }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    SBFormSection(title: "From a command", footer: "Paste a docker build, buildx build or container build line; relative paths resolve in the context folder, or the project folder when none is chosen yet.") {
+                        HStack(spacing: 8) {
+                            SBFormTextField("docker build -t app:dev -f docker/Dockerfile .", text: $pasted, monospaced: true)
+                                .onSubmit(fill)
+                            Button("Fill form", action: fill)
+                                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                .disabled(pasted.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                        if let pasteProblem {
+                            Text(pasteProblem).font(SBFont.secondary).foregroundStyle(Color.sbWarn)
+                        }
+                        ForEach(notes, id: \.self) { note in
+                            Text(note).font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
                     SBFormSection(title: "Source", footer: "You can also drop a folder or a Dockerfile directly onto the Harbor window.") {
                         SBFormRow("Context") {
                             HStack(spacing: 8) {
@@ -121,10 +152,30 @@ struct BuildImageSheet: View {
 
                     SBFormSection(title: "Tags") {
                         EntryListEditor(entries: $tags, placeholder: "local/app:dev", addTitle: "Add tag")
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
+                        HStack {
+                            Text("Push the tags after building").font(SBFont.bodyMedium)
+                            Spacer()
+                            Toggle("", isOn: $options.push).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        }
                     }
 
                     SBFormSection(title: "Build arguments") {
                         EntryListEditor(entries: $buildArgs, placeholder: "KEY=value", addTitle: "Add build argument")
+                    }
+
+                    SBFormSection(title: "Secrets and SSH", footer: "Secrets reach RUN --mount=type=secret steps without landing in the image. A secret read from an environment variable, or an SSH agent Harbor can't see, builds in Terminal.") {
+                        EntryListEditor(entries: $secrets, placeholder: "id=npm,src=/Users/me/.npmrc", addTitle: "Add secret")
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
+                        HStack {
+                            Text("Forward the SSH agent (--ssh default)").font(SBFont.bodyMedium)
+                            Spacer()
+                            Toggle("", isOn: $options.ssh).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        }
+                    }
+
+                    SBFormSection(title: "Labels") {
+                        EntryListEditor(entries: $labels, placeholder: "org.opencontainers.image.source=https://…", addTitle: "Add label")
                     }
 
                     SBFormSection(title: "Options") {
@@ -132,11 +183,33 @@ struct BuildImageSheet: View {
                         Rectangle().fill(Color.sbDivider).frame(height: 1)
                         SBFormRow("Platform") {
                             Picker("Platform", selection: $options.platform) {
-                                Text("This Mac (linux/arm64)").tag("")
-                                Text("linux/amd64").tag("linux/amd64")
+                                ForEach(platformChoices, id: \.self) { platform in
+                                    Text(platformTitle(platform)).tag(platform)
+                                }
                             }
                             .labelsHidden()
                             Spacer()
+                        }
+                        Rectangle().fill(Color.sbDivider).frame(height: 1)
+                        SBFormRow("Builder size") {
+                            HStack(spacing: 6) {
+                                SBFormTextField("CPUs", text: $options.cpus, monospaced: true).frame(width: 70)
+                                SBFormTextField("Memory, e.g. 8G", text: $options.memory, monospaced: true).frame(width: 130)
+                                Text("Empty keeps the builder's size").font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                                Spacer()
+                            }
+                        }
+                        if !options.output.isEmpty {
+                            Rectangle().fill(Color.sbDivider).frame(height: 1)
+                            SBFormRow("Output") {
+                                HStack(spacing: 8) {
+                                    Text(options.output).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                                        .lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                    Button("Clear") { options.output = "" }
+                                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                }
+                            }
                         }
                         Rectangle().fill(Color.sbDivider).frame(height: 1)
                         HStack {
@@ -166,13 +239,40 @@ struct BuildImageSheet: View {
                 .padding(16)
             }
 
-            SheetFooter(problem: store.engine.isRunning ? resolved.problem : "Start the engine first.", action: "Build") {
-                guard (try? store.build(resolved, keepBuilderDebug: false)) != nil else { return }
+            SheetFooter(problem: store.engine.isRunning ? resolved.problem : "Start the engine first.",
+                        action: resolved.terminalReason() == nil ? "Build" : "Build in Terminal") {
+                guard (try? store.build(resolved, folder: options.context, keepBuilderDebug: false)) != nil else { return }
                 store.dismissSheet()
             }
         }
         // A build without --debug would recreate a debug builder without it, so start from what is running.
         .onAppear { if store.builderDebugRunning { options.debug = true } }
+    }
+
+    private func platformTitle(_ platform: String) -> String {
+        switch platform {
+        case "": return "This Mac (linux/arm64)"
+        case "linux/arm64,linux/amd64": return "Both (linux/arm64 and linux/amd64)"
+        default: return platform
+        }
+    }
+
+    /// Replaces the form with what the pasted command says.
+    private func fill() {
+        let folder = options.context.isEmpty ? (store.buildDraftFolder as NSString).expandingTildeInPath : options.context
+        do {
+            let line = try BuildCommandLine.parse(pasted, folder: folder)
+            var next = line.options
+            next.debug = options.debug
+            options = next
+            tags = next.tags.isEmpty ? [Entry(text: BuildOptions.suggestedTag(for: next.context))] : next.tags.map { Entry(text: $0) }
+            buildArgs = next.buildArgs.map { Entry(text: $0) }
+            labels = next.labels.map { Entry(text: $0) }
+            secrets = next.secrets.map { Entry(text: $0) }
+            notes = line.notes; pasteProblem = nil
+        } catch {
+            pasteProblem = error.localizedDescription; notes = []
+        }
     }
 
     private func choose(folder: Bool) {
@@ -183,7 +283,7 @@ struct BuildImageSheet: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         if folder {
             options.context = url.path
-            if tags.allSatisfy({ $0.text.isEmpty }) { tags = [Entry(text: "local/" + url.lastPathComponent.lowercased() + ":dev")] }
+            if tags.allSatisfy({ $0.text.isEmpty }) { tags = [Entry(text: BuildOptions.suggestedTag(for: url.path))] }
         } else {
             options.dockerfile = url.path
             if options.context.isEmpty { options.context = url.deletingLastPathComponent().path }

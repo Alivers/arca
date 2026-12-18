@@ -192,3 +192,43 @@ extension Store {
         try file.setResourceValues(values)
     }
 }
+
+/// The optional Terminal `docker` (`DockerCommand`): a `docker` link to the `harbor-docker` helper inside
+/// Harbor.app, made and removed with FileManager (no shell). Harbor never replaces a `docker` that isn't its own.
+enum DockerHelperLink {
+    static var helper: String { Bundle.main.bundlePath + "/Contents/MacOS/" + DockerCommand.helperName }
+    static var helperExists: Bool { FileManager.default.isExecutableFile(atPath: helper) }
+    static var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
+
+    static func linkTarget(_ path: String) -> String? { try? FileManager.default.destinationOfSymbolicLink(atPath: path) }
+
+    /// The installed link, if any.
+    static var installed: String? { DockerCommand.installedLink(home: home, linkTarget: linkTarget) }
+
+    /// Where Install will put the link.
+    static var target: String {
+        let fm = FileManager.default
+        return DockerCommand.installTarget(
+            home: home,
+            isWritableFolder: { fm.isWritableFile(atPath: $0) },
+            linkTarget: linkTarget,
+            exists: { fm.fileExists(atPath: $0) || linkTarget($0) != nil })
+    }
+
+    /// A link in the home folder (`~/.local/bin`) works only once that folder is on PATH.
+    static func needsPathNote(for link: String) -> Bool { link.hasPrefix(home + "/") }
+
+    static func install() throws -> String {
+        guard helperExists else { throw HarborError.message("This Harbor build has no \(DockerCommand.helperName); rebuild it with scripts/build-app.sh.") }
+        let link = target, fm = FileManager.default
+        try fm.createDirectory(atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        if linkTarget(link) != nil { try fm.removeItem(atPath: link) }
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: helper)
+        return link
+    }
+
+    static func remove() throws {
+        guard let link = installed else { return }
+        try FileManager.default.removeItem(atPath: link)
+    }
+}

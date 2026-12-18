@@ -985,9 +985,21 @@ final class HarborCoreTests {
         let bareClean = try XCTUnwrap(SwitchboardCommandParser.parse("clean", context: ctx))
         XCTAssertEqual(bareClean.action, .openDisk)
 
-        // Raw `container build` and `container cluster write-config` with extra flags pass through verbatim as `.rawCLI`.
-        let rawBuild = try XCTUnwrap(SwitchboardCommandParser.parse("container build --no-cache -t local/app:dev /tmp/ctx", context: ctx))
-        XCTAssertEqual(rawBuild.action, .rawCLI(arguments: ["build", "--no-cache", "-t", "local/app:dev", "/tmp/ctx"]))
+        // Build commands (container or docker spelling) go through the build translator; absolute paths build directly
+        // once they check out, relative ones open the Build panel with the project folder.
+        let rawBuild = try XCTUnwrap(SwitchboardCommandParser.parse("container build --no-cache -t local/app:dev /tmp", context: ctx))
+        var rawOptions = BuildOptions(context: "/tmp"); rawOptions.tags = ["local/app:dev"]; rawOptions.noCache = true
+        XCTAssertEqual(rawBuild.action, .build(rawOptions))
+        XCTAssertEqual(rawBuild.cliPreview, "container build --progress plain --tag local/app:dev --no-cache /tmp")
+        let dockerBuild = try XCTUnwrap(SwitchboardCommandParser.parse("docker build -t api:dev .", context: .init(buildFolder: "/p/api")))
+        XCTAssertEqual(dockerBuild.action, .openBuild(folder: "/p/api", command: "docker build -t api:dev ."))
+        let badBuild = try XCTUnwrap(SwitchboardCommandParser.parse("docker build -t api:dev", context: ctx))
+        XCTAssertTrue(badBuild.isWarning)
+        var remembered = BuildOptions(context: "/p/api"); remembered.tags = ["api:dev"]; remembered.push = true
+        let rebuild = try XCTUnwrap(SwitchboardCommandParser.parse("rebuild api", context: .init(recentBuilds: [RecentBuild(options: remembered)])))
+        XCTAssertEqual(rebuild.action, .build(remembered))
+        XCTAssertEqual(rebuild.cliPreview, "container build --progress plain --tag api:dev /p/api && container image push --progress plain api:dev")
+        XCTAssertTrue(try XCTUnwrap(SwitchboardCommandParser.parse("rebuild", context: ctx)).isWarning)
         let rawWriteConfig = try XCTUnwrap(SwitchboardCommandParser.parse("container cluster write-config --name cluster-dev --kubeconfig /tmp/kc", context: ctx))
         XCTAssertEqual(rawWriteConfig.action, .rawCLI(arguments: ["cluster", "write-config", "--name", "cluster-dev", "--kubeconfig", "/tmp/kc"]))
 
@@ -1167,6 +1179,166 @@ final class HarborCoreTests {
         XCTAssertEqual(SwitchboardTraceBarLayout.visibleCount(itemWidths: [200, 200], availableWidth: 100, moreChipWidth: 66, spacing: 5), 0)
     }
 
+    func testDockerBuildCommandLines() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("harbor-docker-\(UUID().uuidString)").path
+        try fm.createDirectory(atPath: folder + "/docker", withIntermediateDirectories: true)
+        defer { try? fm.removeItem(atPath: folder) }
+        _ = fm.createFile(atPath: folder + "/Dockerfile", contents: Data("FROM alpine\n".utf8))
+        _ = fm.createFile(atPath: folder + "/docker/api.Dockerfile", contents: Data("FROM alpine\n".utf8))
+        _ = fm.createFile(atPath: folder + "/npmrc", contents: Data("token\n".utf8))
+
+        // The everyday line: relative context and Dockerfile resolve against the project folder.
+        let line = try BuildCommandLine.parse("docker build -t api:dev -f docker/api.Dockerfile --build-arg VERSION=1.2 .", folder: folder)
+        XCTAssertEqual(line.options.context, folder)
+        XCTAssertEqual(line.options.dockerfile, folder + "/docker/api.Dockerfile")
+        XCTAssertEqual(line.options.tags, ["api:dev"]); XCTAssertEqual(line.options.buildArgs, ["VERSION=1.2"])
+        XCTAssertTrue(line.notes.isEmpty); XCTAssertNil(line.options.problem)
+        XCTAssertEqual(try line.options.arguments(), ["build", "--progress", "plain", "--tag", "api:dev", "--file", folder + "/docker/api.Dockerfile",
+                                                      "--build-arg", "VERSION=1.2", folder])
+
+        // README-style multi-line buildx command: continuations, --opt=value, multi-platform, secrets, ssh, push.
+        let readme = """
+            DOCKER_BUILDKIT=1 docker buildx build \\
+              --platform linux/amd64,linux/arm64 --tag=registry.example.com/team/api:1.0 \\
+              --secret id=npm,src=npmrc --secret id=TOKEN --ssh default \\
+              --label org.opencontainers.image.source=https://example.com --progress=tty \\
+              --no-cache --pull --push --load --rm --network host --cache-from type=registry,ref=x ./
+            """
+        let rich = try BuildCommandLine.parse(readme, folder: folder)
+        XCTAssertEqual(rich.options.platform, "linux/amd64,linux/arm64")
+        XCTAssertEqual(rich.options.secrets, ["id=npm,src=" + folder + "/npmrc", "id=TOKEN"])
+        XCTAssertTrue(rich.options.ssh && rich.options.noCache && rich.options.pull && rich.options.push)
+        XCTAssertEqual(rich.options.progress, "plain")
+        XCTAssertEqual(rich.options.labels, ["org.opencontainers.image.source=https://example.com"])
+        XCTAssertEqual(rich.notes, ["container build has no --network, --cache-from; left out."])
+        XCTAssertEqual(rich.options.pushArguments(), [["image", "push", "--progress", "plain", "registry.example.com/team/api:1.0"]])
+        XCTAssertEqual(rich.options.terminalReason(environment: ["SSH_AUTH_SOCK": "/tmp/agent"]), "Secret TOKEN comes from your shell environment, which Harbor can't see.")
+        XCTAssertNil(rich.options.terminalReason(environment: ["SSH_AUTH_SOCK": "/tmp/agent", "TOKEN": "x"]))
+        XCTAssertNil(BuildOptions(context: folder).terminalReason(environment: [:]))
+        var sshOnly = BuildOptions(context: folder); sshOnly.ssh = true
+        XCTAssertNotNil(sshOnly.terminalReason(environment: [:]))
+        let rendered = BuildCommandLine.render(rich.options, folder: folder)
+        XCTAssertTrue(rendered.hasPrefix("container build --tag registry.example.com/team/api:1.0 "))
+        XCTAssertTrue(rendered.hasSuffix(" --no-cache --pull --push ."))
+        XCTAssertEqual(try BuildCommandLine.parse(rendered, folder: folder).options, rich.options)
+
+        // Short flags glued to values, docker's secret spellings, outputs, and container-only sizes.
+        let glued = try BuildCommandLine.parse("podman build -tapp:1 -q --secret type=file,source=npmrc --secret env=GH_TOKEN -o out .", folder: folder)
+        XCTAssertEqual(glued.options.tags, ["app:1"]); XCTAssertTrue(glued.options.quiet)
+        XCTAssertEqual(glued.options.secrets, ["id=npmrc,src=" + folder + "/npmrc", "id=GH_TOKEN"])
+        XCTAssertEqual(glued.options.output, "type=local,dest=" + folder + "/out")
+        XCTAssertNil(glued.options.problem)
+        let tarred = try BuildCommandLine.parse("docker build -o type=tar,dest=../img.tar -t a .", folder: folder)
+        XCTAssertEqual(tarred.options.output, "type=tar,dest=" + (folder as NSString).deletingLastPathComponent + "/img.tar")
+        XCTAssertTrue(try BuildCommandLine.parse("docker build -o type=image,push=true -t a .", folder: folder).options.push)
+        XCTAssertEqual(try BuildCommandLine.parse("docker build -o type=docker -t a .", folder: folder).options.output, "")
+        let sized = try BuildCommandLine.parse("container build -c 8 -m 16G -a amd64 -a arm64 -t a .", folder: folder)
+        XCTAssertEqual(sized.options.cpus, "8"); XCTAssertEqual(sized.options.memory, "16G")
+        XCTAssertEqual(sized.options.platform, "linux/amd64,linux/arm64")
+        XCTAssertEqual(try sized.options.arguments(), ["build", "--progress", "plain", "--tag", "a", "--platform", "linux/amd64,linux/arm64",
+                                                       "--cpus", "8", "--memory", "16G", folder])
+        // docker's -m and -c limit RUN steps, not the builder: left out rather than reinterpreted.
+        let dockerSized = try BuildCommandLine.parse("docker build -m 2g -c 512 -t a .", folder: folder)
+        XCTAssertEqual(dockerSized.options.memory, ""); XCTAssertEqual(dockerSized.options.cpus, "")
+        XCTAssertEqual(dockerSized.notes, ["container build has no -m, -c; left out."])
+
+        // Nothing is evaluated: chains are cut, variables stay literal and are pointed out.
+        let chained = try BuildCommandLine.parse("docker build -t a:$VERSION . && docker push a:$VERSION; rm -rf /", folder: folder)
+        XCTAssertEqual(chained.options.tags, ["a:$VERSION"])
+        XCTAssertEqual(chained.notes.count, 2); XCTAssertNotNil(chained.options.problem)
+        XCTAssertEqual(try BuildCommandLine.parse("build -t a ~", folder: "").options.context, NSHomeDirectory())
+        XCTAssertEqual(try BuildCommandLine.parse("build app:dev /srv/app", folder: "").options.tags, ["app:dev"])
+
+        // What can't become a container build.
+        XCTAssertThrowsError(try BuildCommandLine.parse("docker run nginx", folder: folder))
+        XCTAssertThrowsError(try BuildCommandLine.parse("docker build -t a https://github.com/x/y.git", folder: folder))
+        XCTAssertThrowsError(try BuildCommandLine.parse("docker build -t a - < Dockerfile", folder: folder))
+        XCTAssertThrowsError(try BuildCommandLine.parse("docker build -t a", folder: folder))
+        XCTAssertThrowsError(try BuildCommandLine.parse("docker build --frobnicate -t a .", folder: folder))
+        XCTAssertThrowsError(try BuildCommandLine.parse("docker build -t a . other", folder: folder))
+        XCTAssertTrue(BuildCommandLine.recognizes("docker image build ."))
+        XCTAssertFalse(BuildCommandLine.recognizes("docker ps"))
+        XCTAssertFalse(BuildCommandLine.recognizes("web"))
+        let stdinFile = try BuildCommandLine.parse("docker build -t a -f - .", folder: folder)
+        XCTAssertEqual(stdinFile.options.dockerfile, "-"); XCTAssertNotNil(stdinFile.options.problem)
+
+        // Checks before the CLI refuses: 16 KiB Dockerfiles, bad secrets, platforms, sizes, push with an export.
+        var big = BuildOptions(context: folder); big.tags = ["a"]
+        _ = fm.createFile(atPath: folder + "/Dockerfile", contents: Data(repeating: 0x41, count: 16 * 1024))
+        XCTAssertTrue(big.problem?.contains("16 KiB") == true)
+        _ = fm.createFile(atPath: folder + "/Dockerfile", contents: Data("FROM alpine\n".utf8))
+        XCTAssertNil(big.problem)
+        big.secrets = ["id=x,src=/nonexistent"]; XCTAssertNotNil(big.problem); big.secrets = []
+        big.platform = "amd64"; XCTAssertNotNil(big.problem); big.platform = "linux/arm64/v8"; XCTAssertNil(big.problem)
+        big.memory = "lots"; XCTAssertNotNil(big.problem); big.memory = ""
+        big.push = true; big.output = "type=local,dest=/tmp/x"; XCTAssertNotNil(big.problem)
+        big.push = false; big.output = "type=local"; XCTAssertNotNil(big.problem)
+        XCTAssertEqual(BuildOptions.suggestedTag(for: "/Users/me/My App"), "local/my-app:dev")
+
+        // Recent builds: newest first, one per folder and tags, matched by tag or folder.
+        var a = BuildOptions(context: "/p/api"); a.tags = ["api:dev"]; a.debug = true
+        var b = BuildOptions(context: "/p/web"); b.tags = ["web:dev"]
+        var recent = RecentBuild.remember(a, in: [])
+        recent = RecentBuild.remember(b, in: recent)
+        recent = RecentBuild.remember(a, in: recent)
+        XCTAssertEqual(recent.map(\.tag), ["api:dev", "web:dev"]); XCTAssertFalse(recent[0].options.debug)
+        XCTAssertEqual(RecentBuild.match("", in: recent)?.tag, "api:dev")
+        XCTAssertEqual(RecentBuild.match("web", in: recent)?.tag, "web:dev")
+        XCTAssertNil(RecentBuild.match("zzz", in: recent))
+        let decoded = try JSONDecoder().decode([RecentBuild].self, from: try JSONEncoder().encode(recent))
+        XCTAssertEqual(decoded, recent)
+        XCTAssertEqual(RecentBuild.remember(b, in: Array(repeating: RecentBuild(options: a), count: 1), limit: 1).map(\.tag), ["web:dev"])
+
+        // The Deck's Build panel: folder + command, with a default command once a folder is chosen.
+        let draft = SwitchboardBuildDraft(folder: folder)
+        XCTAssertNil(draft.problem)
+        XCTAssertEqual(draft.buildOptions()?.tags, [BuildOptions.suggestedTag(for: folder)])
+        XCTAssertNotNil(SwitchboardBuildDraft(command: "docker build -t a .").problem)
+        let pushing = SwitchboardBuildDraft(folder: folder, command: "docker build --push -t a:1 .")
+        XCTAssertEqual(Array(pushing.previewTokens().suffix(7)), ["&&", "container", "image", "push", "--progress", "plain", "a:1"])
+    }
+
+    func testDockerCommandRoutes() throws {
+        let folder = "/work/app"
+        guard case .build(let line) = try DockerCommand.route(["build", "-t", "app:dev", "--build-arg", "TOKEN", "."],
+                                                              folder: folder, environment: ["TOKEN": "s3"]) else { return XCTFail("not a build") }
+        XCTAssertEqual(line.options.context, folder); XCTAssertEqual(line.options.buildArgs, ["TOKEN=s3"])
+        XCTAssertEqual(line.options.progress, "auto")
+        XCTAssertEqual(line.options.commandArguments(), ["build", "--progress", "auto", "--tag", "app:dev", "--build-arg", "TOKEN=s3", folder])
+        guard case .build(let ttyLine) = try DockerCommand.route(["buildx", "build", "--progress", "plain", "-f", "-", "."], folder: folder, environment: [:])
+        else { return XCTFail("not a build") }
+        XCTAssertEqual(ttyLine.options.progress, "plain"); XCTAssertEqual(ttyLine.options.dockerfile, "-")
+        guard case .build = try DockerCommand.route(["image", "build", "."], folder: folder, environment: [:]) else { return XCTFail("not a build") }
+        XCTAssertEqual(try DockerCommand.route(["push", "registry.example.com/a:1"], folder: folder, environment: [:]),
+                       .container(["image", "push", "registry.example.com/a:1"]))
+        XCTAssertEqual(try DockerCommand.route(["image", "push", "--platform=linux/amd64", "a:1"], folder: folder, environment: [:]),
+                       .container(["image", "push", "--platform", "linux/amd64", "a:1"]))
+        XCTAssertEqual(try DockerCommand.route(["tag", "a:1", "b:2"], folder: folder, environment: [:]), .container(["image", "tag", "a:1", "b:2"]))
+        XCTAssertThrowsError(try DockerCommand.route(["push", "--all-tags", "a"], folder: folder, environment: [:]))
+        XCTAssertEqual(try DockerCommand.route(["ps", "-a"], folder: folder, environment: [:]), .passthrough)
+        XCTAssertEqual(try DockerCommand.route(["buildx", "ls"], folder: folder, environment: [:]), .passthrough)
+        XCTAssertEqual(try DockerCommand.route([], folder: folder, environment: [:]), .help)
+
+        // The real docker is the first one on PATH that isn't this helper.
+        let links = ["/opt/homebrew/bin/docker": "/Applications/Harbor.app/Contents/MacOS/harbor-docker",
+                     "/usr/local/bin/docker": "/Applications/Docker.app/Contents/Resources/bin/docker"]
+        XCTAssertEqual(DockerCommand.realDocker(path: "/opt/homebrew/bin:/usr/local/bin", isExecutable: { links[$0] != nil },
+                                                resolve: { links[$0] ?? $0 }), "/usr/local/bin/docker")
+        XCTAssertNil(DockerCommand.realDocker(path: "/opt/homebrew/bin", isExecutable: { links[$0] != nil }, resolve: { links[$0] ?? $0 }))
+
+        // Install where the user can write and docker is free (or already Harbor's); never over another docker.
+        let home = "/Users/me"
+        XCTAssertEqual(DockerCommand.installTarget(home: home, isWritableFolder: { $0 == "/opt/homebrew/bin" }, linkTarget: { _ in nil }, exists: { _ in false }),
+                       "/opt/homebrew/bin/docker")
+        XCTAssertEqual(DockerCommand.installTarget(home: home, isWritableFolder: { _ in true }, linkTarget: { links[$0] },
+                                                   exists: { links[$0] != nil }), "/opt/homebrew/bin/docker")
+        XCTAssertEqual(DockerCommand.installTarget(home: home, isWritableFolder: { $0 != "/opt/homebrew/bin" }, linkTarget: { links[$0] },
+                                                   exists: { links[$0] != nil }), home + "/.local/bin/docker")
+        XCTAssertEqual(DockerCommand.installedLink(home: home, linkTarget: { links[$0] }), "/opt/homebrew/bin/docker")
+        XCTAssertNil(DockerCommand.installedLink(home: home, linkTarget: { _ in nil }))
+    }
+
     func testSwitchboardCrispHelpers() throws {
         // Exec exit labels and container fault cause text (1.8.0 container status carries no exit code)
         XCTAssertEqual(SwitchboardFault.exitLabel(137), "exit 137 · often out of memory")
@@ -1256,6 +1428,8 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testSwitchboardOfflineResetPollTiersAndDropdownSelection()
         try suite.testSwitchboardFollowUpHelpers()
         try suite.testSwitchboardCrispHelpers()
-        print("PASS: 41 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container Column 03 relation set)")
+        try suite.testDockerBuildCommandLines()
+        try suite.testDockerCommandRoutes()
+        print("PASS: 43 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container Column 03 relation set), docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target")
     }
 }
