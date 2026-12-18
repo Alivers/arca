@@ -697,7 +697,7 @@ private struct DockerHelperSection: View {
                 if installed == nil {
                     Button("Install") { change(install: true) }
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                        .disabled(!DockerHelperLink.helperExists)
+                        .disabled(!DockerHelperLink.helperExists || DockerHelperLink.target == nil)
                 } else {
                     Button("Remove") { change(install: false) }
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
@@ -713,7 +713,8 @@ private struct DockerHelperSection: View {
                 ? ". Add \((installed as NSString).deletingLastPathComponent) to PATH, before any other docker." : ".")
         }
         if !DockerHelperLink.helperExists { return "Not part of this Harbor build." }
-        return "Not installed. Install links docker at \(DockerHelperLink.target)."
+        guard let target = DockerHelperLink.target else { return "Not installed: another docker already sits in every folder Harbor would use." }
+        return "Not installed. Install links docker at \(target)."
     }
 
     private func change(install: Bool) {

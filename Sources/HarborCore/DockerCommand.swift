@@ -96,17 +96,18 @@ public enum DockerCommand {
     // MARK: Installing the link
 
     /// Where the `docker` link goes: the first folder in `candidates` that the user can write to, where `docker`
-    /// is free or already Harbor's. `~/.local/bin` is the fallback, and may need adding to `PATH`.
+    /// is free or already Harbor's. `~/.local/bin` is the fallback, and may need adding to `PATH`. Nil when every
+    /// spot already has another `docker`, which Harbor never replaces.
     public static func installTarget(home: String, candidates: [String] = ["/opt/homebrew/bin", "/usr/local/bin"],
                                      isWritableFolder: (String) -> Bool, linkTarget: (String) -> String?,
-                                     exists: (String) -> Bool) -> String {
+                                     exists: (String) -> Bool) -> String? {
         let fallback = home + "/.local/bin"
         for dir in candidates + [fallback] {
             guard dir == fallback || isWritableFolder(dir) else { continue }
             let link = dir + "/docker"
             if !exists(link) || isOurs(linkTarget(link)) { return link }
         }
-        return fallback + "/docker"
+        return nil
     }
 
     /// The installed link, if any: a `docker` in these folders that points at `harbor-docker`.
@@ -115,7 +116,7 @@ public enum DockerCommand {
         (candidates + [home + "/.local/bin"]).map { $0 + "/docker" }.first { isOurs(linkTarget($0)) }
     }
 
-    static func isOurs(_ target: String?) -> Bool {
+    public static func isOurs(_ target: String?) -> Bool {
         target.map { URL(fileURLWithPath: $0).lastPathComponent == helperName } ?? false
     }
 }

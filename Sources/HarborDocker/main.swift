@@ -25,14 +25,23 @@ func exec(_ executable: String, _ argv: [String]) -> Never {
     fail("could not run \(executable): \(String(cString: strerror(errno)))", code: 127)
 }
 
-/// Runs one command in the foreground and returns its exit status.
+/// Runs one command in the foreground and returns its exit status. `posix_spawn` rather than `Process`: `Process`
+/// starts the child in a process group of its own, where Ctrl-C never reaches it and a terminal progress display
+/// (which changes terminal modes) would be stopped with SIGTTOU. A spawned child stays in this terminal's group.
 func run(_ executable: String, _ argv: [String]) -> Int32 {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: executable)
-    process.arguments = argv
-    do { try process.run() } catch { fail("could not run \(executable): \(error.localizedDescription)", code: 127) }
-    process.waitUntilExit()
-    return process.terminationReason == .uncaughtSignal ? 128 + process.terminationStatus : process.terminationStatus
+    let cArgs = argv.map { strdup($0) } + [nil]
+    let cEnv = environment.map { strdup($0.key + "=" + $0.value) } + [nil]
+    defer { (cArgs + cEnv).forEach { free($0) } }
+    var pid = pid_t()
+    let spawned = posix_spawn(&pid, executable, nil, nil, cArgs, cEnv)
+    guard spawned == 0 else { fail("could not run \(executable): \(String(cString: strerror(spawned)))", code: 127) }
+    var status: Int32 = 0
+    while waitpid(pid, &status, 0) == -1 {
+        guard errno == EINTR else { fail("lost track of \(executable): \(String(cString: strerror(errno)))") }
+    }
+    // WIFEXITED / WEXITSTATUS / WTERMSIG, which Swift doesn't import as macros.
+    let killedBy = status & 0x7f
+    return killedBy == 0 ? (status >> 8) & 0xff : 128 + killedBy
 }
 
 func passthrough() -> Never {
@@ -63,12 +72,13 @@ case .build(let line):
     FileHandle.standardError.write(Data(("→ container " + build.map(Command.quote).joined(separator: " ") + "\n").utf8))
     let pushes = line.options.pushArguments()
     if pushes.isEmpty { exec(container, ["container"] + build) }
-    // The builds and pushes run as children; Ctrl-C reaches them through the terminal, so only keep this process alive.
+    // The build and pushes run as children in this terminal's process group, so Ctrl-C reaches them; this process
+    // only waits (a caught signal goes back to its default in the child).
     signal(SIGINT) { _ in }
-    var status = run(container, build)
+    var status = run(container, ["container"] + build)
     for push in pushes where status == 0 {
         FileHandle.standardError.write(Data(("→ container " + push.map(Command.quote).joined(separator: " ") + "\n").utf8))
-        status = run(container, push)
+        status = run(container, ["container"] + push)
     }
     exit(status)
 }

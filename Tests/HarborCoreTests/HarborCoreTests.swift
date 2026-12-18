@@ -1215,6 +1215,8 @@ final class HarborCoreTests {
         XCTAssertEqual(rich.options.pushArguments(), [["image", "push", "--progress", "plain", "registry.example.com/team/api:1.0"]])
         XCTAssertEqual(rich.options.terminalReason(environment: ["SSH_AUTH_SOCK": "/tmp/agent"]), "Secret TOKEN comes from your shell environment, which Harbor can't see.")
         XCTAssertNil(rich.options.terminalReason(environment: ["SSH_AUTH_SOCK": "/tmp/agent", "TOKEN": "x"]))
+        var twoSecrets = rich.options; twoSecrets.secrets.append("id=npm2,env=NPM_TOKEN")
+        XCTAssertNotNil(twoSecrets.terminalReason(environment: ["SSH_AUTH_SOCK": "/tmp/agent", "TOKEN": "x"]))
         XCTAssertNil(BuildOptions(context: folder).terminalReason(environment: [:]))
         var sshOnly = BuildOptions(context: folder); sshOnly.ssh = true
         XCTAssertNotNil(sshOnly.terminalReason(environment: [:]))
@@ -1227,6 +1229,9 @@ final class HarborCoreTests {
         let glued = try BuildCommandLine.parse("podman build -tapp:1 -q --secret type=file,source=npmrc --secret env=GH_TOKEN -o out .", folder: folder)
         XCTAssertEqual(glued.options.tags, ["app:1"]); XCTAssertTrue(glued.options.quiet)
         XCTAssertEqual(glued.options.secrets, ["id=npmrc,src=" + folder + "/npmrc", "id=GH_TOKEN"])
+        // buildx's type=env reads src= as the variable name.
+        XCTAssertEqual(try BuildCommandLine.parse("docker build --secret type=env,id=token,src=GH_TOKEN -t a .", folder: folder).options.secrets,
+                       ["id=token,env=GH_TOKEN"])
         XCTAssertEqual(glued.options.output, "type=local,dest=" + folder + "/out")
         XCTAssertNil(glued.options.problem)
         let tarred = try BuildCommandLine.parse("docker build -o type=tar,dest=../img.tar -t a .", folder: folder)
@@ -1305,6 +1310,10 @@ final class HarborCoreTests {
                                                               folder: folder, environment: ["TOKEN": "s3"]) else { return XCTFail("not a build") }
         XCTAssertEqual(line.options.context, folder); XCTAssertEqual(line.options.buildArgs, ["TOKEN=s3"])
         XCTAssertEqual(line.options.progress, "auto")
+        // An unset --build-arg KEY is left out, as docker does; the builder would otherwise set it to "".
+        guard case .build(let unset) = try DockerCommand.route(["build", "--build-arg", "TOKEN", "."], folder: folder, environment: [:])
+        else { return XCTFail("not a build") }
+        XCTAssertEqual(unset.options.buildArgs, []); XCTAssertEqual(unset.notes.count, 1)
         XCTAssertEqual(line.options.commandArguments(), ["build", "--progress", "auto", "--tag", "app:dev", "--build-arg", "TOKEN=s3", folder])
         guard case .build(let ttyLine) = try DockerCommand.route(["buildx", "build", "--progress", "plain", "-f", "-", "."], folder: folder, environment: [:])
         else { return XCTFail("not a build") }
@@ -1335,6 +1344,11 @@ final class HarborCoreTests {
                                                    exists: { links[$0] != nil }), "/opt/homebrew/bin/docker")
         XCTAssertEqual(DockerCommand.installTarget(home: home, isWritableFolder: { $0 != "/opt/homebrew/bin" }, linkTarget: { links[$0] },
                                                    exists: { links[$0] != nil }), home + "/.local/bin/docker")
+        // Every spot taken by another docker (a symlink in ~/.local/bin included): nowhere to install.
+        let taken = ["/opt/homebrew/bin/docker": "/opt/homebrew/Cellar/docker/27.0/bin/docker",
+                     "/usr/local/bin/docker": "/Applications/Docker.app/Contents/Resources/bin/docker",
+                     home + "/.local/bin/docker": "/Users/me/.colima/bin/docker"]
+        XCTAssertNil(DockerCommand.installTarget(home: home, isWritableFolder: { _ in true }, linkTarget: { taken[$0] }, exists: { taken[$0] != nil }))
         XCTAssertEqual(DockerCommand.installedLink(home: home, linkTarget: { links[$0] }), "/opt/homebrew/bin/docker")
         XCTAssertNil(DockerCommand.installedLink(home: home, linkTarget: { _ in nil }))
     }

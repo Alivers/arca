@@ -79,7 +79,7 @@ public struct BuildOptions: Codable, Equatable, Sendable {
     }
     /// Why this build has to run in Terminal rather than in Harbor: things only the user's shell has.
     public func terminalReason(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
-        if let secret = Self.entries(secrets).first(where: { !$0.contains(",src=") }) {
+        for secret in Self.entries(secrets) where !secret.contains(",src=") {
             let variable = secret.components(separatedBy: ",env=").dropFirst().first ?? String(secret.dropFirst(3))
             if environment[variable] == nil { return "Secret \(variable) comes from your shell environment, which Harbor can't see." }
         }

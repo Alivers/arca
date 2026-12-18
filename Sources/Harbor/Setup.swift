@@ -205,8 +205,8 @@ enum DockerHelperLink {
     /// The installed link, if any.
     static var installed: String? { DockerCommand.installedLink(home: home, linkTarget: linkTarget) }
 
-    /// Where Install will put the link.
-    static var target: String {
+    /// Where Install will put the link; nil when every spot has another `docker`.
+    static var target: String? {
         let fm = FileManager.default
         return DockerCommand.installTarget(
             home: home,
@@ -220,9 +220,13 @@ enum DockerHelperLink {
 
     static func install() throws -> String {
         guard helperExists else { throw HarborError.message("This Harbor build has no \(DockerCommand.helperName); rebuild it with scripts/build-app.sh.") }
-        let link = target, fm = FileManager.default
+        guard let link = target else {
+            throw HarborError.message("Another docker is already in /opt/homebrew/bin, /usr/local/bin and ~/.local/bin; Harbor won't replace it.")
+        }
+        let fm = FileManager.default
         try fm.createDirectory(atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        if linkTarget(link) != nil { try fm.removeItem(atPath: link) }
+        // Only Harbor's own link is replaced (say, one pointing at an older Harbor.app).
+        if DockerCommand.isOurs(linkTarget(link)) { try fm.removeItem(atPath: link) }
         try fm.createSymbolicLink(atPath: link, withDestinationPath: helper)
         return link
     }

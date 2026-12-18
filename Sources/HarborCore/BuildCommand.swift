@@ -80,7 +80,8 @@ public struct BuildCommandLine: Equatable, Sendable {
                 let arg = try value(for: flag, inline: inline)
                 if arg.contains("=") { options.buildArgs.append(arg) }
                 else if let env = environment[arg] { options.buildArgs.append(arg + "=" + env) }
-                else { options.buildArgs.append(arg); notes.append("--build-arg \(arg) takes its value from the shell in docker; write \(arg)=value.") }
+                // docker drops an unset KEY; the builder shim would set it to "" and hide the Dockerfile's ARG default.
+                else { notes.append("--build-arg \(arg) has no value here, so it is left out (as docker does when it is unset); write \(arg)=value.") }
             case "--label", "-l": options.labels.append(try value(for: flag, inline: inline))
             case "--secret": options.secrets.append(try secret(try value(for: flag, inline: inline), folder: folder, notes: &notes))
             case "--ssh":
@@ -249,7 +250,8 @@ public struct BuildCommandLine: Equatable, Sendable {
             guard let source else { throw HarborError.message("A file secret needs src=path.") }
             return "id=\(id),src=\(source)"
         case "env":
-            let variable = fields["env"] ?? id
+            // buildx reads `type=env,src=VAR` as the variable name, not a path.
+            let variable = fields["env"] ?? fields["src"] ?? id
             return variable == id ? "id=\(id)" : "id=\(id),env=\(variable)"
         default:
             throw HarborError.message("Secrets come from a file or an environment variable, not type=\(type).")
