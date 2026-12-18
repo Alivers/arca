@@ -1467,7 +1467,7 @@ private struct DeckInspectPane: View {
     var body: some View {
         let json = displayedJSON
         let matches = TextSearch.ranges(of: query, in: json)
-        let current = currentMatch.flatMap { matches.indices.contains($0) ? $0 : nil } ?? (matches.isEmpty ? nil : 0)
+        let current = Self.resolved(currentMatch, count: matches.count)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("$ " + inspectCommandString(for: target))
@@ -1522,8 +1522,8 @@ private struct DeckInspectPane: View {
         .onChange(of: store.findRequest) { _, request in
             switch request.command {
             case .focus: searchFocused = true
-            case .next: step(1, count: matches.count, current: current)
-            case .previous: step(-1, count: matches.count, current: current)
+            case .next: step(1)
+            case .previous: step(-1)
             }
         }
         .task(id: "\(target.id):\(store.changeCount)") {
@@ -1542,8 +1542,17 @@ private struct DeckInspectPane: View {
         }
     }
 
-    private func step(_ delta: Int, count: Int, current: Int?) {
-        currentMatch = TextSearch.step(current, by: delta, count: count)
+    /// The stored match index if it is still valid, else the first match.
+    private static func resolved(_ index: Int?, count: Int) -> Int? {
+        index.flatMap { $0 >= 0 && $0 < count ? $0 : nil } ?? (count == 0 ? nil : 0)
+    }
+
+    /// Steps from the state at the moment of the key press. Values captured in a render can be stale here: the
+    /// field's `onSubmit` closure is not always refreshed between presses, so Return after Shift-Return stepped
+    /// from an older index.
+    private func step(_ delta: Int) {
+        let count = TextSearch.ranges(of: store.inspectQuery, in: displayedJSON).count
+        currentMatch = TextSearch.step(Self.resolved(currentMatch, count: count), by: delta, count: count)
     }
 
     private func searchField(matchCount: Int, current: Int?) -> some View {
@@ -1559,14 +1568,16 @@ private struct DeckInspectPane: View {
                 .font(SBFont.monoSmall)
                 .foregroundStyle(Color.sbInk)
                 .focused($searchFocused)
-                .onSubmit { step(1, count: matchCount, current: current); searchFocused = true }
+                .onSubmit { step(1); searchFocused = true }
                 .onKeyPress(.return, phases: .down) { press in
                     guard press.modifiers.contains(.shift) else { return .ignored }
-                    step(-1, count: matchCount, current: current)
+                    step(-1)
                     return .handled
                 }
                 .onKeyPress(.escape) {
-                    guard !query.isEmpty else { return .ignored }
+                    // Esc while an input method is composing (e.g. Pinyin) cancels the composition, not the query.
+                    let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+                    guard !query.isEmpty, editor?.hasMarkedText() != true else { return .ignored }
                     store.inspectQuery = ""
                     return .handled
                 }
@@ -1576,14 +1587,14 @@ private struct DeckInspectPane: View {
                     .font(SBFont.monoSmall.monospacedDigit())
                     .foregroundStyle(Color.sbInk2)
                     .fixedSize()
-                Button { step(-1, count: matchCount, current: current) } label: {
+                Button { step(-1) } label: {
                     Image(systemName: "chevron.up").font(.system(size: 9.5, weight: .semibold))
                 }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                 .disabled(matchCount == 0)
                 .help("Previous match (⇧⌘G)")
                 .accessibilityLabel("Previous match")
-                Button { step(1, count: matchCount, current: current) } label: {
+                Button { step(1) } label: {
                     Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .semibold))
                 }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
