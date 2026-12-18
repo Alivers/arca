@@ -468,8 +468,9 @@ private struct ResourceDeckContent: View {
             Text(label).font(SBFont.secondaryMedium).foregroundStyle(Color.sbInk)
             Button("Cancel") { confirmRemove = false }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            // Inline confirms are all destructive (remove/delete), so they stay neutral; blue is for safe "go" actions.
             Button("Confirm", action: action)
-                .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
         }
         .padding(.horizontal, 6).padding(.vertical, 2)
         .background(Color.sbControlFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))

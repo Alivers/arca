@@ -385,7 +385,7 @@ private struct SwitchboardConfirmOverlay: View {
                         store.dismissConfirmation()
                         run()
                     }
-                    .buttonStyle(SBButtonStyle(tone: .primary))
+                    .buttonStyle(SBButtonStyle(tone: request.destructive ? .normal : .primary))
                     .keyboardShortcut(.defaultAction)
                 }
                 .padding(12)
