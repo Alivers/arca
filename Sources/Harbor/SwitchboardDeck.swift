@@ -574,6 +574,8 @@ private struct DeckLogsAndExecSplit: View {
     @ViewState<Bool> private var execBusy = false
     @ViewState<Bool> private var showingExecOutput = false
 
+    private static let execOutputEnd = "deck.execOutputEnd"
+
     private struct LogKey: Hashable {
         let id: SwitchboardResourceID
         let follow: Bool
@@ -740,54 +742,65 @@ private struct DeckLogsAndExecSplit: View {
 
             // Full-width Logs or temporary Command Output
             if showingExecOutput {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if execBusy {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.mini)
-                                Text("Running command…")
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if entries.isEmpty && !execBusy {
+                                Text("No command output yet.")
                                     .font(SBFont.secondary)
                                     .foregroundStyle(Color.sbInk2)
-                            }
-                        }
-                        if entries.isEmpty && !execBusy {
-                            Text("No command output yet.")
-                                .font(SBFont.secondary)
-                                .foregroundStyle(Color.sbInk2)
-                        } else {
-                            // Newest first, so the command just run is visible without scrolling.
-                            ForEach(entries.reversed()) { entry in
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text("> \(entry.command)")
-                                            .font(SBFont.monoMedium)
-                                            .foregroundStyle(Color.sbAccent)
-                                        if entry.exitCode != 0 {
-                                            HStack(spacing: 4) {
-                                                SBStatusGlyph(status: .bad, size: 8, decorative: true)
-                                                Text(SwitchboardFault.exitLabel(entry.exitCode))
-                                                    .font(SBFont.secondaryMedium)
-                                                    .foregroundStyle(Color.sbBad)
+                            } else {
+                                // Oldest first, like a terminal: the input line sits below this
+                                // list, and the view scrolls to the newest entry (see below).
+                                ForEach(entries) { entry in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text("> \(entry.command)")
+                                                .font(SBFont.monoMedium)
+                                                .foregroundStyle(Color.sbAccent)
+                                            if entry.exitCode != 0 {
+                                                HStack(spacing: 4) {
+                                                    SBStatusGlyph(status: .bad, size: 8, decorative: true)
+                                                    Text(SwitchboardFault.exitLabel(entry.exitCode))
+                                                        .font(SBFont.secondaryMedium)
+                                                        .foregroundStyle(Color.sbBad)
+                                                }
                                             }
                                         }
+                                        Text(entry.output)
+                                            .font(SBFont.mono)
+                                            .foregroundStyle(Color.sbInk)
+                                            .textSelection(.enabled)
+                                            .padding(.leading, 9)
+                                            .overlay(alignment: .leading) {
+                                                Rectangle().fill(Color.sbRail).frame(width: 1)
+                                            }
                                     }
-                                    Text(entry.output)
-                                        .font(SBFont.mono)
-                                        .foregroundStyle(Color.sbInk)
-                                        .textSelection(.enabled)
-                                        .padding(.leading, 9)
-                                        .overlay(alignment: .leading) {
-                                            Rectangle().fill(Color.sbRail).frame(width: 1)
-                                        }
                                 }
                             }
+                            if execBusy {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("Running command…")
+                                        .font(SBFont.secondary)
+                                        .foregroundStyle(Color.sbInk2)
+                                }
+                            }
+                            Color.clear.frame(height: 0).id(Self.execOutputEnd)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.sbWell)
+                    .onAppear { proxy.scrollTo(Self.execOutputEnd, anchor: .bottom) }
+                    .onChange(of: entries.last?.id) { _, _ in
+                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(Self.execOutputEnd, anchor: .bottom) }
+                    }
+                    .onChange(of: execBusy) { _, _ in
+                        proxy.scrollTo(Self.execOutputEnd, anchor: .bottom)
+                    }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.sbWell)
             } else {
                 LogTextView(
                     text: filteredLogText,
