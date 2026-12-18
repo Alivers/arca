@@ -81,6 +81,9 @@ extension NSColor {
     static let sbInkNS = sbDynamic(light: 0x0A0C10, dark: 0xFFFFFF)
     static let sbLogBandNS = sbDynamic(light: 0x0A0C10, lightAlpha: 0.025, dark: 0xFFFFFF, darkAlpha: 0.025)
     static let sbLogRuleNS = sbDynamic(light: 0x000000, lightAlpha: 0.08, dark: 0xFFFFFF, darkAlpha: 0.08)
+    /// Find highlights in `LogTextView`: every match, and the current one (stronger, same accent hue; ink stays readable).
+    static let sbFindMatchNS = sbDynamic(light: 0x0062E6, lightAlpha: 0.16, dark: 0x3B9EFF, darkAlpha: 0.22)
+    static let sbFindCurrentNS = sbDynamic(light: 0x0062E6, lightAlpha: 0.38, dark: 0x3B9EFF, darkAlpha: 0.50)
 }
 
 // MARK: - Typography Scale (SF Pro 13 pt medium resource names; mono only for IPs/numbers/sizes/refs; uppercase 11 pt semibold headers)

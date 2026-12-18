@@ -1380,6 +1380,44 @@ final class HarborCoreTests {
         XCTAssertEqual(related, [.volume("pgdata"), .image("docker.io/library/postgres:17")])
         XCTAssertTrue(SwitchboardTrace.relatedColumn03IDs(for: .volume("pgdata"), containers: [pg], images: [img]).isEmpty)
     }
+
+    func testInspectSearchAndJSONPath() {
+        let json = JSONText.pretty(#"[{"id":"sha256:1","configuration":{"labels":{"com.example.role":"Web","tier":"web"},"env":["PATH=/bin","WEB_PORT=80"]},"tags":["web:latest"]}]"#)
+        let text = json as NSString
+
+        // Case-insensitive, in order, UTF-16 ranges, whitespace around the query ignored.
+        let hits = TextSearch.ranges(of: "  WEB ", in: json)
+        XCTAssertEqual(hits.count, 4)
+        XCTAssertTrue(hits.allSatisfy { text.substring(with: $0).lowercased() == "web" })
+        XCTAssertEqual(hits.map(\.location), hits.map(\.location).sorted())
+        XCTAssertTrue(TextSearch.ranges(of: "   ", in: json).isEmpty)
+        XCTAssertTrue(TextSearch.ranges(of: "nothing-here", in: json).isEmpty)
+        XCTAssertEqual(TextSearch.ranges(of: "aa", in: "aaaa").map(\.location), [0, 2])
+        XCTAssertEqual(TextSearch.ranges(of: "e", in: json, limit: 3).count, 3)
+        XCTAssertEqual(TextSearch.ranges(of: "ü", in: "😀 Grün").first?.location, 5)
+
+        // Stepping wraps both ways and starts at the right end.
+        XCTAssertEqual(TextSearch.step(nil, by: 1, count: 4), 0)
+        XCTAssertEqual(TextSearch.step(nil, by: -1, count: 4), 3)
+        XCTAssertEqual(TextSearch.step(3, by: 1, count: 4), 0)
+        XCTAssertEqual(TextSearch.step(0, by: -1, count: 4), 3)
+        XCTAssertEqual(TextSearch.step(9, by: 1, count: 4), 0)
+        XCTAssertNil(TextSearch.step(0, by: 1, count: 0))
+
+        // jq paths for values, keys, array elements and keys that need quoting.
+        func path(_ needle: String) -> String? { JSONPath.at(utf16Offset: text.range(of: needle).location, in: json) }
+        XCTAssertEqual(path("sha256:1"), ".[0].id")
+        XCTAssertEqual(path("Web"), ".[0].configuration.labels[\"com.example.role\"]")
+        XCTAssertEqual(path("example"), ".[0].configuration.labels[\"com.example.role\"]")
+        XCTAssertEqual(path("\"tier\""), ".[0].configuration.labels.tier")
+        XCTAssertEqual(path("WEB_PORT"), ".[0].configuration.env[1]")
+        XCTAssertEqual(path("web:latest"), ".[0].tags[0]")
+        XCTAssertEqual(path("configuration"), ".[0].configuration")
+        XCTAssertEqual(JSONPath.at(utf16Offset: 0, in: json), ".")
+        XCTAssertEqual(JSONPath.at(utf16Offset: 4, in: #"{"a\"b": 1}"#), #".["a\"b"]"#)
+        XCTAssertEqual(JSONPath.at(utf16Offset: 13, in: #"{"a": {"b": [1, 2"#), ".a.b[0]")
+        XCTAssertNil(JSONPath.at(utf16Offset: 2, in: "Engine is not running."))
+    }
 }
 
 final class Chunks: @unchecked Sendable {
@@ -1451,6 +1489,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testSwitchboardCrispHelpers()
         try suite.testDockerBuildCommandLines()
         try suite.testDockerCommandRoutes()
-        print("PASS: 43 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container Column 03 relation set), docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target")
+        suite.testInspectSearchAndJSONPath()
+        print("PASS: 44 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container Column 03 relation set), docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths")
     }
 }
