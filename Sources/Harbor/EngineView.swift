@@ -46,9 +46,12 @@ struct SetupGuide: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if !HostInfo.isAppleSilicon {
-                Label("Apple Container runs only on Macs with Apple silicon.", systemImage: "exclamationmark.triangle.fill")
-                    .font(SBFont.body)
-                    .foregroundStyle(Color.sbWarn)
+                HStack(spacing: 6) {
+                    SBStatusGlyph(status: .warn, size: 9, decorative: true)
+                    Text("Apple Container runs only on Macs with Apple silicon.")
+                        .font(SBFont.body)
+                        .foregroundStyle(Color.sbWarn)
+                }
             }
             SetupStep(number: 1, title: "Install Apple Container", state: installState) {
                 switch installState {
@@ -142,7 +145,7 @@ struct SetupGuide: View {
                 Button("Show output") { store.present(.output(job)) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 Button("Cancel") { job.cancel() }
-                    .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
             }
         }
     }
@@ -238,7 +241,7 @@ struct EngineModalView: View {
                                 store.stopEngine()
                             }
                         }
-                        .buttonStyle(SBButtonStyle(tone: .danger))
+                        .buttonStyle(SBButtonStyle(tone: .normal))
                         .disabled(busy)
                     } else if case .stopped = store.engine {
                         Button(busy ? "Starting…" : "Start engine") { store.startEngine() }
@@ -262,8 +265,8 @@ struct EngineModalView: View {
                             .font(SBFont.bodySemibold)
                     }
                     .padding(12)
-                    .background(Color.sbWarnSoft, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.sbWarnLine, lineWidth: 1) }
+                    .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.sbHairline, lineWidth: 1) }
                 }
 
                 if let update = store.availableUpdate {
@@ -559,6 +562,12 @@ struct SettingsView: View {
                 footer: "The menu bar extra shows the engine and running containers while the window is closed. The daily release check queries GitHub; nothing installs until you choose Update."
             ) {
                 HStack {
+                    Text("Appearance").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Spacer()
+                    AppearanceSegmentedControl(compact: false)
+                }
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+                HStack {
                     Text("Show Harbor in the menu bar").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
                     Spacer()
                     Toggle("", isOn: $showMenuBarExtra).labelsHidden().toggleStyle(.switch).controlSize(.small)
@@ -643,11 +652,11 @@ private struct PathField: View {
             HStack(spacing: 4) {
                 SBStatusGlyph(status: found ? .ok : .warn, size: 8, decorative: true)
                 Text(found ? "Found" : "Missing")
-                    .font(SBFont.monoSmallMedium)
+                    .font(SBFont.secondaryMedium)
                     .foregroundStyle(found ? Color.sbOk : Color.sbWarn)
             }
             .padding(.horizontal, 7).frame(height: 22)
-            .background(found ? Color.sbOkSoft : Color.sbWarnSoft, in: Capsule())
+            .background(found ? Color.sbOkSoft : Color.sbControlFill, in: Capsule())
             .fixedSize()
         }
         .onAppear {

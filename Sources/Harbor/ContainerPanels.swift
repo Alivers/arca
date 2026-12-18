@@ -48,7 +48,10 @@ struct ContainerStatsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let failure {
                 VStack(spacing: 6) {
-                    Text("No statistics available").font(SBFont.bodySemibold).foregroundStyle(Color.sbBad)
+                    HStack(spacing: 5) {
+                        SBStatusGlyph(status: .bad, size: 8.5, decorative: true)
+                        Text("No statistics available").font(SBFont.bodySemibold).foregroundStyle(Color.sbBad)
+                    }
                     Text(failure).font(SBFont.monoSmall).foregroundStyle(Color.sbInk2).textSelection(.enabled)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -84,7 +87,7 @@ struct ContainerStatsView: View {
             HStack {
                 SBSectionHeader(title)
                 Spacer()
-                Text(sub).font(SBFont.monoSmall).foregroundStyle(Color.sbInk2)
+                Text(sub).font(SBFont.secondary).foregroundStyle(Color.sbInk2)
             }
             Text(value).font(SBFont.deckTitle).foregroundStyle(Color.sbInk).lineLimit(1)
         }
@@ -193,7 +196,10 @@ struct ContainerFilesView: View {
 
                 if let failure {
                     VStack(spacing: 6) {
-                        Text("Cannot list \(path)").font(SBFont.bodySemibold).foregroundStyle(Color.sbWarn)
+                        HStack(spacing: 5) {
+                            SBStatusGlyph(status: .warn, size: 8.5, decorative: true)
+                            Text("Cannot list \(path)").font(SBFont.bodySemibold).foregroundStyle(Color.sbWarn)
+                        }
                         Text(failure + " — distroless/scratch images without ls cannot be browsed; Download still works for a known path.")
                             .font(SBFont.secondary).foregroundStyle(Color.sbInk2).multilineTextAlignment(.center)
                         if path != "/" {

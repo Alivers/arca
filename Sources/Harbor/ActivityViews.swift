@@ -44,7 +44,7 @@ struct JobOutputSheet: View {
                 Spacer()
                 if job.isRunning {
                     Button("Stop") { job.cancel() }
-                        .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 }
                 Button("Copy") { store.copy(job.output); store.showToast("Copied job output") }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))

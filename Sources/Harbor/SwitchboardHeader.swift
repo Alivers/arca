@@ -37,12 +37,13 @@ struct SwitchboardHeader: View {
             if store.engine.isRunning {
                 diskReclaimPill
             }
+            AppearanceSegmentedControl(compact: true)
             legendButton
             newButton
         }
         .padding(.horizontal, 12)
         .frame(height: 44)
-        .background(Color.sbCanvas)
+        .background(Color.sbWell)
         .background { WindowDragArea() }
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.sbDivider).frame(height: 1)
@@ -52,15 +53,16 @@ struct SwitchboardHeader: View {
         }
     }
 
-    // MARK: Healthy Badge (Shown Only When Healthy; Faults Live Strictly in the Fault Strip)
+    // MARK: Healthy Badge or Neutral "N issues" Button
 
     @ViewBuilder
     private var healthOrFaultBadge: some View {
-        if store.activeFaults.isEmpty {
+        let faults = store.activeFaults
+        if faults.isEmpty {
             HStack(spacing: 5) {
                 SBStatusGlyph(status: store.engine.isRunning ? .ok : .idle, size: 8, decorative: true)
                 Text(store.engine.isRunning ? "Healthy" : "Connecting…")
-                    .font(SBFont.monoSmallMedium)
+                    .font(SBFont.secondaryMedium)
                     .foregroundStyle(store.engine.isRunning ? Color.sbOk : Color.sbInk2)
             }
             .padding(.horizontal, 8)
@@ -68,6 +70,23 @@ struct SwitchboardHeader: View {
             .background(store.engine.isRunning ? Color.sbOkSoft : Color.sbControlFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .fixedSize()
             .accessibilityIdentifier("header.healthyBadge")
+        } else {
+            let count = faults.count
+            Button {
+                store.col1Collapsed = false
+                store.containerFilter = .issues
+            } label: {
+                HStack(spacing: 5) {
+                    SBStatusGlyph(status: .bad, size: 8, decorative: true)
+                    Text(count == 1 ? "1 issue" : "\(count) issues")
+                }
+            }
+            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            .fixedSize()
+            // The strip is gone, so the tooltip is where non-row faults (read errors, the engine) stay readable.
+            .help((faults.map { "\($0.name): \($0.reason)" } + ["Click to filter Column 01 to issues"]).joined(separator: "\n"))
+            .accessibilityLabel(count == 1 ? "1 issue, filter Column 01 to issues" : "\(count) issues, filter Column 01 to issues")
+            .accessibilityIdentifier("header.issuesButton")
         }
     }
 
@@ -208,7 +227,7 @@ struct SwitchboardHeader: View {
                         .accessibilityHidden(true)
                 }
                 Text(running > 0 ? "Running \(running)" : (unseen > 0 ? "Since \(store.lastVisitTimeLabel) · \(unseen)" : "Changes"))
-                    .font(SBFont.monoSmallMedium)
+                    .font(SBFont.buttonCompact.monospacedDigit())
             }
         }
         .fixedSize()
@@ -228,7 +247,7 @@ struct SwitchboardHeader: View {
                 DiskMiniBar(activeFraction: activeFrac, reclaimFraction: reclaimFrac)
                     .accessibilityHidden(true)
                 Text(reclaimable > 0 ? "\(store.formattedReclaimableBytes()) reclaimable" : "Disk clean")
-                    .font(SBFont.monoSmallMedium)
+                    .font(SBFont.buttonCompact.monospacedDigit())
             }
         }
         .fixedSize()
@@ -291,24 +310,24 @@ private struct HostSegmentedBar: View {
             segment(id: .builder, help: "Inspect BuildKit builder") {
                 SBIcon(kind: .builder, size: 11, color: .sbInk2)
                 SBStatusGlyph(status: store.statusKind(for: .builder), size: 7.5)
-                Text("BLD").font(SBFont.monoSmallMedium)
+                Text("BLD").font(SBFont.buttonCompact)
             }
             divider
             segment(id: .dns, help: "Inspect local container DNS") {
                 SBIcon(kind: .dns, size: 11, color: .sbInk2)
-                Text("DNS").font(SBFont.monoSmallMedium)
+                Text("DNS").font(SBFont.buttonCompact)
             }
             divider
             segment(id: .registry(store.registries.first?.hostname ?? ""), help: "Inspect registry logins") {
                 SBIcon(kind: .registry, size: 11, color: .sbInk2)
-                Text("REG").font(SBFont.monoSmallMedium)
+                Text("REG").font(SBFont.buttonCompact)
             }
             divider
             HostSegmentButton(active: store.hostPopoverOpen, horizontalPadding: 6) {
                 store.commandStartersOpen = false
                 store.hostPopoverOpen.toggle()
             } label: {
-                Text("▾").font(SBFont.monoSmallMedium)
+                Text("▾").font(SBFont.buttonCompact)
             }
             .help("Toggle host details (⇧⌘E)")
             .accessibilityLabel("Toggle host details")
@@ -539,7 +558,7 @@ struct HostFabricPopover: View {
 
                 if store.registries.isEmpty {
                     Text(regSub)
-                        .font(SBFont.monoSmall)
+                        .font(SBFont.secondary)
                         .foregroundStyle(Color.sbInk2)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -556,7 +575,7 @@ struct HostFabricPopover: View {
                             Button(busy ? "Logging out…" : "Log out") {
                                 store.confirmLogoutRegistry(reg.hostname)
                             }
-                            .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                             .disabled(busy || !store.engine.isRunning)
                         }
                     }
@@ -619,7 +638,7 @@ struct HostFabricPopover: View {
                 action()
             }
             Text(sub)
-                .font(SBFont.monoSmall)
+                .font(SBFont.secondary)
                 .foregroundStyle(Color.sbInk2)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -662,16 +681,6 @@ struct LegendPopover: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 SBSectionHeader("Switchboard cues")
-
-                cueRow(label: "Faulted container or stopped node") {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(Color.sbBadSoft)
-                        .overlay(alignment: .leading) {
-                            Rectangle().fill(Color.sbBad).frame(width: 3)
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
-                        .frame(width: 24, height: 14)
-                }
 
                 cueRow(label: "Network or cluster membership rail") {
                     HStack(spacing: 3) {
@@ -831,9 +840,11 @@ struct CommandDropdownOverlay: View {
 
     private func parsedCard(_ parsed: SwitchboardCommandParser.Parsed, selected: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
-        let barColor: Color = parsed.requiresConfirmation ? .sbBad : (parsed.isWarning ? .sbWarn : .sbAccent)
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
+                if parsed.isWarning {
+                    SBStatusGlyph(status: .warn, size: 8.5, decorative: true)
+                }
                 Text(parsed.title)
                     .font(SBFont.bodySemibold)
                     .foregroundStyle(parsed.isWarning ? Color.sbWarn : Color.sbInk)
@@ -852,7 +863,7 @@ struct CommandDropdownOverlay: View {
                     Button(parsed.buttonLabel) {
                         store.executeCommand(parsed)
                     }
-                    .buttonStyle(SBButtonStyle(tone: parsed.requiresConfirmation ? .danger : .primary, compact: true))
+                    .buttonStyle(SBButtonStyle(tone: parsed.requiresConfirmation ? .normal : .primary, compact: true))
                 }
             }
             if !parsed.cliPreview.isEmpty {
@@ -862,7 +873,7 @@ struct CommandDropdownOverlay: View {
         .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 7)
         .background(selected ? Color.sbSelected : Color.sbWell, in: shape)
         .overlay(alignment: .leading) {
-            Rectangle().fill(barColor).frame(width: 3)
+            Rectangle().fill(Color.sbAccent).frame(width: 3)
         }
         .clipShape(shape)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -917,7 +928,7 @@ struct CommandDropdownOverlay: View {
                 store.focus(hit.id, forceTrace: true)
             } label: {
                 HStack(spacing: 6) {
-                    SBIcon(kind: hit.icon, size: 12, color: hit.isBad ? .sbBad : .sbInk2)
+                    SBIcon(kind: hit.icon, size: 12, color: .sbInk2)
                     SBTag(text: hit.id.code)
                     Text(hit.name)
                         .font(SBFont.rowName)
@@ -925,8 +936,11 @@ struct CommandDropdownOverlay: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 4)
+                    if hit.isBad {
+                        SBStatusGlyph(status: .bad, size: 8, decorative: true)
+                    }
                     Text(hit.meta)
-                        .font(SBFont.monoSmall)
+                        .font(SBFont.secondary.monospacedDigit())
                         .foregroundStyle(hit.isBad ? Color.sbBad : Color.sbInk2)
                         .lineLimit(1)
                 }
@@ -1153,62 +1167,63 @@ enum CommandDropdownSearch {
     }
 }
 
-// MARK: - Conditional Fault Strip (Collapses to 0 pt When Healthy)
+// MARK: - Appearance Segmented Control (Header & Settings)
 
-struct FaultStripView: View {
-    @Environment(Store.self) private var store
+struct AppearanceSegmentedControl: View {
+    var compact: Bool = false
+    @AppStorage(Preference.appearance) private var appearanceRaw = AppAppearance.system.rawValue
+
+    private var current: AppAppearance {
+        AppAppearance(rawValue: appearanceRaw) ?? .system
+    }
 
     var body: some View {
-        let faults = store.activeFaults
-        if !faults.isEmpty {
-            HStack(spacing: 10) {
-                HStack(spacing: 5) {
-                    SBStatusGlyph(status: .bad, size: 8.5, decorative: true)
-                    SBSectionHeader("Attention", color: .sbBad)
+        HStack(spacing: 2) {
+            ForEach(AppAppearance.allCases) { mode in
+                AppearanceSegmentItem(mode: mode, active: current == mode, compact: compact) {
+                    appearanceRaw = mode.rawValue
+                    mode.apply()
                 }
-                .fixedSize()
-
-                ScrollView(.horizontal) {
-                    HStack(spacing: 10) {
-                        ForEach(faults) { fault in
-                            HStack(spacing: 6) {
-                                Rectangle().fill(Color.sbHairline).frame(width: 1, height: 16)
-                                SBTag(text: fault.code)
-                                Text(fault.name)
-                                    .font(SBFont.rowName)
-                                    .foregroundStyle(Color.sbInk)
-                                    .lineLimit(1)
-                                Text(fault.reason)
-                                    .font(SBFont.monoSmall)
-                                    .foregroundStyle(Color.sbBad)
-                                    .lineLimit(1)
-                                Button(fault.primaryLabel) {
-                                    store.runFaultAction(fault.primaryAction)
-                                }
-                                .buttonStyle(SBButtonStyle(tone: fault.id == "engine-stopped" ? .normal : .primary, compact: true))
-                                if let secLabel = fault.secondaryLabel, let secAct = fault.secondaryAction {
-                                    Button(secLabel) {
-                                        store.runFaultAction(secAct)
-                                    }
-                                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                                }
-                            }
-                            .fixedSize()
-                        }
-                    }
-                }
-                .scrollIndicators(.never)
             }
-            .padding(.leading, 14).padding(.trailing, 12).padding(.vertical, 5)
-            .frame(minHeight: 34)
-            .background(Color.sbBadSoft)
-            .overlay(alignment: .leading) {
-                Rectangle().fill(Color.sbBad).frame(width: 3)
-            }
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Color.sbDivider).frame(height: 1)
-            }
-            .accessibilityIdentifier("switchboard.faultStrip")
         }
+        .sbSegmentedTrack()
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Appearance")
+        .accessibilityIdentifier(compact ? "header.appearance" : "settings.appearance")
+    }
+}
+
+private struct AppearanceSegmentItem: View {
+    let mode: AppAppearance
+    let active: Bool
+    let compact: Bool
+    let action: () -> Void
+    @ViewState<Bool> private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: compact ? 3 : 4) {
+                Image(systemName: mode.symbol)
+                    .font(.system(size: compact ? 10 : 11, weight: .medium))
+                    .accessibilityHidden(true)
+                Text(mode.label)
+                    .font(SBFont.buttonCompact)
+            }
+            .foregroundStyle(active || hovering ? Color.sbInk : Color.sbInk2)
+            .padding(.horizontal, compact ? 6 : 8)
+            .frame(height: compact ? 20 : 22)
+            .background(
+                active ? Color.sbSurface : (hovering ? Color.sbControlHover : Color.clear),
+                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+            )
+            .shadow(color: active ? Color.sbControlShadow : .clear, radius: 1, y: 0.5)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Appearance: \(mode.label)")
+        .accessibilityLabel(mode.label)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }

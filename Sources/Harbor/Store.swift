@@ -137,8 +137,49 @@ struct ExecHistoryEntry: Identifiable, Equatable {
     let exitCode: Int32
 }
 
+/// App appearance preference stored in UserDefaults via `@AppStorage(Preference.appearance)`.
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: "Auto"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max"
+        case .dark: "moon"
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+
+    @MainActor
+    func apply() {
+        // Never override the snapshot hook while it forces light/dark captures.
+        guard SnapshotMode.outputDirectory == nil else { return }
+        NSApp.appearance = nsAppearance
+    }
+}
+
 /// Preferences shared by Settings, the menu bar extra, and the store.
 enum Preference {
+    static let appearance = "appearance"
     static let menuBarExtra = "showMenuBarExtra"
     static let notifications = "notifyWhenInactive"
     static let updateCheck = "checkForUpdates"
@@ -410,6 +451,12 @@ struct SlowRefreshScope: OptionSet {
         )
     }
 
+    /// Column 03 volumes and images related to the currently selected container (used for soft selection tint).
+    var relatedSelectedColumn03: Set<SwitchboardResourceID> {
+        guard deckMode == .resource else { return [] }
+        return SwitchboardTrace.relatedColumn03IDs(for: activeTarget, containers: containers, images: images)
+    }
+
     var commandContext: SwitchboardCommandParser.Context {
         SwitchboardCommandParser.Context(containers: containers, clusters: clusters, machines: machines)
     }
@@ -469,8 +516,8 @@ struct SlowRefreshScope: OptionSet {
             if nets.isEmpty { return networkName == "default" }
             return nets.contains(networkName)
         }.sorted { lhs, rhs in
-            let lf = SwitchboardFault.isFaultedState(lhs.state)
-            let rf = SwitchboardFault.isFaultedState(rhs.state)
+            let lf = SwitchboardFault.containerCauseText(state: lhs.state) != nil
+            let rf = SwitchboardFault.containerCauseText(state: rhs.state) != nil
             if lf != rf { return lf }
             if lhs.running != rhs.running { return lhs.running }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
@@ -521,7 +568,7 @@ struct SlowRefreshScope: OptionSet {
             return .none
         case .container(let id):
             guard let c = containers.first(where: { $0.id == id }) else { return .idle }
-            if SwitchboardFault.isFaultedState(c.state) { return .bad }
+            if SwitchboardFault.containerCauseText(state: c.state) != nil { return .bad }
             return c.running ? .ok : .idle
         case .cluster(let name):
             guard let clu = clusters.first(where: { $0.name == name }) else { return .idle }
@@ -1495,26 +1542,7 @@ struct SlowRefreshScope: OptionSet {
         return text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
-    // MARK: Fault & Command Bar Dispatch
-
-    func runFaultAction(_ action: SwitchboardFault.FixAction) {
-        switch action {
-        case .startEngine:
-            startEngine()
-        case .openEngineModal:
-            present(.engine)
-        case .focusLogs(let target):
-            focus(target, subTab: .logsExec, forceTrace: true)
-        case .focusInspect(let target):
-            focus(target, subTab: .inspect, forceTrace: true)
-        case .writeKubeconfig(let cluster):
-            writeKubeconfig(cluster: cluster)
-        case .restartContainer(let id):
-            if let ctr = containers.first(where: { $0.id == id }) { restart(ctr) }
-        case .refresh:
-            Task { await refresh(slowScope: .all) }
-        }
-    }
+    // MARK: Command Bar Dispatch
 
     func executeCommand(_ parsed: SwitchboardCommandParser.Parsed) {
         commandQuery = ""
