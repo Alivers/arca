@@ -167,6 +167,13 @@ private final class StyledLogTextView: NSTextView {
 
     func reveal(_ range: NSRange) {
         guard let storage = textStorage, NSMaxRange(range) <= storage.length else { return }
+        // TextKit 2 lays text out lazily; scrolling to a match past the laid-out part used estimated line heights and
+        // stopped a couple of lines short of it. Lay out everything up to the match first.
+        if let layout = textLayoutManager, let content = textContentStorage,
+           let end = content.location(content.documentRange.location, offsetBy: NSMaxRange(range)),
+           let prefix = NSTextRange(location: content.documentRange.location, end: end) {
+            layout.ensureLayout(for: prefix)
+        }
         scrollRangeToVisible(range)
         showFindIndicator(for: range)
     }

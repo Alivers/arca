@@ -1578,6 +1578,12 @@ private struct DeckInspectPane: View {
                     // Esc while an input method is composing (e.g. Pinyin) cancels the composition, not the query.
                     let editor = NSApp.keyWindow?.firstResponder as? NSTextView
                     guard !query.isEmpty, editor?.hasMarkedText() != true else { return .ignored }
+                    // Clear through the field editor: right after a cancelled composition, setting the binding alone
+                    // left the old text in the field while the search itself was empty.
+                    if let editor {
+                        editor.selectAll(nil)
+                        editor.deleteBackward(nil)
+                    }
                     store.inspectQuery = ""
                     return .handled
                 }
