@@ -35,7 +35,7 @@ struct OperationTile: View {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: operation.symbol)
                     .font(.system(size: 12))
-                    .foregroundStyle(operation.destructive ? Color.sbBad : Color.sbAccent)
+                    .foregroundStyle(operation.destructive ? Color.sbInk2 : Color.sbAccent)
                     .frame(width: 18)
                     .padding(.top, 2)
                     .accessibilityHidden(true)
@@ -168,7 +168,7 @@ private struct CatalogRow: View {
             HStack(spacing: 10) {
                 Image(systemName: operation.symbol)
                     .font(.system(size: 12))
-                    .foregroundStyle(operation.destructive ? Color.sbBad : Color.sbAccent)
+                    .foregroundStyle(operation.destructive ? Color.sbInk2 : Color.sbAccent)
                     .frame(width: 18)
                     .accessibilityHidden(true)
                 Text(operation.title)

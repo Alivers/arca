@@ -1166,6 +1166,27 @@ final class HarborCoreTests {
         XCTAssertEqual(SwitchboardTraceBarLayout.visibleCount(itemWidths: [80, 90, 70, 110], availableWidth: 260, moreChipWidth: 66, spacing: 5), 2)
         XCTAssertEqual(SwitchboardTraceBarLayout.visibleCount(itemWidths: [200, 200], availableWidth: 100, moreChipWidth: 66, spacing: 5), 0)
     }
+
+    func testSwitchboardCrispHelpers() throws {
+        // Exec exit labels and container fault cause text (1.8.0 container status carries no exit code)
+        XCTAssertEqual(SwitchboardFault.exitLabel(137), "exit 137 · often out of memory")
+        XCTAssertEqual(SwitchboardFault.exitLabel(1), "exit 1")
+        XCTAssertEqual(SwitchboardFault.containerCauseText(state: "unknown"), "state unknown")
+        XCTAssertNil(SwitchboardFault.containerCauseText(state: "stopped"))
+        XCTAssertNil(SwitchboardFault.containerCauseText(state: "running"))
+
+        // Column 03 related volumes & images for a selected container
+        var details = ContainerDetails()
+        details.mounts = [
+            .init(kind: "volume", source: "pgdata", destination: "/var/lib/postgresql/data", readOnly: false),
+            .init(kind: "bind", source: "/tmp/host", destination: "/mnt/host", readOnly: true)
+        ]
+        let pg = ContainerRow(id: "postgres", name: "postgres", image: "postgres:17", state: "running", status: "", ports: "", details: details)
+        let img = ImageRow(reference: "docker.io/library/postgres:17", repository: "docker.io/library/postgres", tag: "17", digest: "sha256:abc", size: "438M")
+        let related = SwitchboardTrace.relatedColumn03IDs(for: .container("postgres"), containers: [pg], images: [img])
+        XCTAssertEqual(related, [.volume("pgdata"), .image("docker.io/library/postgres:17")])
+        XCTAssertTrue(SwitchboardTrace.relatedColumn03IDs(for: .volume("pgdata"), containers: [pg], images: [img]).isEmpty)
+    }
 }
 
 final class Chunks: @unchecked Sendable {
@@ -1234,6 +1255,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testSwitchboardReviewEdgeCases()
         try suite.testSwitchboardOfflineResetPollTiersAndDropdownSelection()
         try suite.testSwitchboardFollowUpHelpers()
-        print("PASS: 40 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout)")
+        try suite.testSwitchboardCrispHelpers()
+        print("PASS: 41 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container Column 03 relation set)")
     }
 }
