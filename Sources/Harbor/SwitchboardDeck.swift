@@ -304,6 +304,7 @@ private struct ResourceDeckContent: View {
                 ForEach(availableSubTabs) { tab in
                     SBSegmentButton(label: tab.rawValue, active: effectiveSubTab == tab) {
                         store.deckSubTab = tab
+                        if tab == .logsExec { store.deckExecOutputTarget = nil }
                     }
                 }
             }
@@ -572,9 +573,10 @@ private struct DeckLogsAndExecSplit: View {
 
     @ViewState<String> private var execDraft = ""
     @ViewState<Bool> private var execBusy = false
-    @ViewState<Bool> private var showingExecOutput = false
 
     private static let execOutputEnd = "deck.execOutputEnd"
+
+    private var showingExecOutput: Bool { store.deckExecOutputTarget == target }
 
     private struct LogKey: Hashable {
         let id: SwitchboardResourceID
@@ -661,7 +663,7 @@ private struct DeckLogsAndExecSplit: View {
             HStack(spacing: 6) {
                 if showingExecOutput {
                     Button {
-                        showingExecOutput = false
+                        store.deckExecOutputTarget = nil
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "chevron.left")
@@ -700,7 +702,7 @@ private struct DeckLogsAndExecSplit: View {
                         .truncationMode(.middle)
                     Spacer(minLength: 4)
                     if !entries.isEmpty {
-                        Button("Command output") { showingExecOutput = true }
+                        Button("Command output") { store.deckExecOutputTarget = target }
                             .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                             .help("Show recent command output")
                     }
@@ -891,9 +893,6 @@ private struct DeckLogsAndExecSplit: View {
                 .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
             }
         }
-        .onChange(of: target) { _, _ in
-            showingExecOutput = false
-        }
         .task(id: LogKey(id: target, follow: followLogs, reload: reloadToken, engineRunning: store.engine.isRunning)) {
             await loadLogs()
         }
@@ -903,7 +902,7 @@ private struct DeckLogsAndExecSplit: View {
         let trimmed = cmd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, canExec, !execBusy else { return }
         execDraft = ""
-        showingExecOutput = true
+        store.deckExecOutputTarget = target
         execBusy = true
         Task {
             defer { execBusy = false }
