@@ -322,6 +322,9 @@ struct SlowRefreshScope: OptionSet {
     var commandFocusRequest = 0
     /// Bumped by ⌘F / ⌘G / ⇧⌘G for the Deck pane on screen (Inspect search, log filter); see `find(_:)`.
     var findRequest = FindRequest()
+    /// The Inspect JSON search text. Kept here, not in the pane, so it survives switching resources and sub-tabs
+    /// (clicking an image row opens Overview), and the same key can be compared image after image.
+    var inspectQuery = ""
     var hostPopoverOpen = false {
         didSet {
             if hostPopoverOpen && !oldValue {
@@ -790,7 +793,7 @@ struct SlowRefreshScope: OptionSet {
             case .previous: NSTextFinder.Action.previousMatch.rawValue
             }
             textView.performTextFinderAction(item)
-        } else if command == .focus {
+        } else if command == .focus, sheet == nil {
             focusCommandBar()
         }
     }

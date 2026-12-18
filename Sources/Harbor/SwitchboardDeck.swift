@@ -1447,7 +1447,6 @@ private struct DeckInspectPane: View {
     let target: SwitchboardResourceID
     @ViewState<String> private var rawJSON = ""
     @ViewState<Bool> private var agentBundle = false
-    @ViewState<String> private var query = ""
     @ViewState<Int?> private var currentMatch: Int? = nil
     @FocusState private var searchFocused: Bool
 
@@ -1455,6 +1454,8 @@ private struct DeckInspectPane: View {
         if case .container = target { return true }
         return false
     }
+
+    private var query: String { store.inspectQuery }
 
     private var displayedJSON: String {
         if agentBundle, case .container(let id) = target {
@@ -1515,9 +1516,9 @@ private struct DeckInspectPane: View {
             }
         }
         .background(Color.sbWell)
-        // The query stays across resources, so the same key can be compared image after image.
+        // The query lives in the Store, so it stays across resources and sub-tabs.
         .onChange(of: target) { _, _ in agentBundle = false; currentMatch = nil }
-        .onChange(of: query) { _, _ in currentMatch = nil }
+        .onChange(of: store.inspectQuery) { _, _ in currentMatch = nil }
         .onChange(of: store.findRequest) { _, request in
             switch request.command {
             case .focus: searchFocused = true
@@ -1546,13 +1547,14 @@ private struct DeckInspectPane: View {
     }
 
     private func searchField(matchCount: Int, current: Int?) -> some View {
+        @Bindable var bindable = store
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return HStack(spacing: 4) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(Color.sbPlaceholder)
                 .accessibilityHidden(true)
-            TextField("Search JSON", text: $query, prompt: Text("Search JSON").foregroundStyle(Color.sbPlaceholder))
+            TextField("Search JSON", text: $bindable.inspectQuery, prompt: Text("Search JSON").foregroundStyle(Color.sbPlaceholder))
                 .textFieldStyle(.plain)
                 .font(SBFont.monoSmall)
                 .foregroundStyle(Color.sbInk)
@@ -1565,7 +1567,7 @@ private struct DeckInspectPane: View {
                 }
                 .onKeyPress(.escape) {
                     guard !query.isEmpty else { return .ignored }
-                    query = ""
+                    store.inspectQuery = ""
                     return .handled
                 }
                 .accessibilityIdentifier("deck.inspectSearch")
