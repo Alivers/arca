@@ -685,7 +685,7 @@ private struct DockerHelperSection: View {
     var body: some View {
         SBFormSection(
             title: "Terminal",
-            footer: "Turns docker build (and buildx build), docker push and docker tag into container commands, so images built from habit land in Apple Container. Other docker commands go to Docker when it is installed. Harbor never replaces another docker."
+            footer: "Turns docker build (and buildx build), docker push and docker tag into container commands, so images built from habit land in Apple Container. Other docker commands go to Docker when it is installed. Harbor never replaces another docker; while the link is in /opt/homebrew/bin, `brew install docker` can't link its own, so remove this first."
         ) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -699,6 +699,11 @@ private struct DockerHelperSection: View {
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                         .disabled(!DockerHelperLink.helperExists || DockerHelperLink.target == nil)
                 } else {
+                    if let installed, DockerHelperLink.isStale(installed) {
+                        Button("Reinstall") { change(install: true) }
+                            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                            .disabled(!DockerHelperLink.helperExists)
+                    }
                     Button("Remove") { change(install: false) }
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 }
@@ -708,6 +713,9 @@ private struct DockerHelperSection: View {
 
     private var status: String {
         if let problem { return problem }
+        if let installed, DockerHelperLink.isStale(installed) {
+            return "\(installed) points at a Harbor.app that moved or is gone. Reinstall links it to this one."
+        }
         if let installed {
             return "Installed at \(installed)" + (DockerHelperLink.needsPathNote(for: installed)
                 ? ". Add \((installed as NSString).deletingLastPathComponent) to PATH, before any other docker." : ".")

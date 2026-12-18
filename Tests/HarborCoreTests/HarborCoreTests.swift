@@ -1225,6 +1225,12 @@ final class HarborCoreTests {
         XCTAssertTrue(rendered.hasSuffix(" --no-cache --pull --push ."))
         XCTAssertEqual(try BuildCommandLine.parse(rendered, folder: folder).options, rich.options)
 
+        // A bare id=NAME reads the variable NAME, or the file NAME in the folder when no such variable is set (BuildKit's fallback).
+        XCTAssertEqual(try BuildCommandLine.parse("docker build --secret id=npmrc -t a .", folder: folder).options.secrets, ["id=npmrc,src=" + folder + "/npmrc"])
+        XCTAssertEqual(try BuildCommandLine.parse(arguments: ["docker", "build", "--secret", "id=npmrc", "-t", "a", "."], folder: folder,
+                                                  environment: ["npmrc": "x"]).options.secrets, ["id=npmrc"])
+        XCTAssertEqual(try BuildCommandLine.parse("docker build --secret type=env,id=npmrc -t a .", folder: folder).options.secrets, ["id=npmrc"])
+
         // Short flags glued to values, docker's secret spellings, outputs, and container-only sizes.
         let glued = try BuildCommandLine.parse("podman build -tapp:1 -q --secret type=file,source=npmrc --secret env=GH_TOKEN -o out .", folder: folder)
         XCTAssertEqual(glued.options.tags, ["app:1"]); XCTAssertTrue(glued.options.quiet)
@@ -1326,6 +1332,7 @@ final class HarborCoreTests {
         XCTAssertEqual(try DockerCommand.route(["tag", "a:1", "b:2"], folder: folder, environment: [:]), .container(["image", "tag", "a:1", "b:2"]))
         XCTAssertThrowsError(try DockerCommand.route(["push", "--all-tags", "a"], folder: folder, environment: [:]))
         XCTAssertEqual(try DockerCommand.route(["ps", "-a"], folder: folder, environment: [:]), .passthrough)
+        XCTAssertEqual(try DockerCommand.route(["build", "--help"], folder: folder, environment: [:]), .container(["build", "--help"]))
         XCTAssertEqual(try DockerCommand.route(["buildx", "ls"], folder: folder, environment: [:]), .passthrough)
         XCTAssertEqual(try DockerCommand.route([], folder: folder, environment: [:]), .help)
 

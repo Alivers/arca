@@ -35,6 +35,8 @@ public enum DockerCommand {
     }
 
     static func build(_ arguments: [String], folder: String, environment: [String: String]) throws -> Route {
+        // `docker build --help` shows container build's own options, which are what this command accepts.
+        if arguments.contains("--help") || arguments.contains("-h") { return .container(["build", "--help"]) }
         // Remember an explicit --progress; Terminal can draw `auto` where Harbor's own jobs need `plain`.
         var progress = "auto"
         for (i, token) in arguments.enumerated() {

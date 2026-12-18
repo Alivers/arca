@@ -83,7 +83,7 @@ public struct BuildCommandLine: Equatable, Sendable {
                 // docker drops an unset KEY; the builder shim would set it to "" and hide the Dockerfile's ARG default.
                 else { notes.append("--build-arg \(arg) has no value here, so it is left out (as docker does when it is unset); write \(arg)=value.") }
             case "--label", "-l": options.labels.append(try value(for: flag, inline: inline))
-            case "--secret": options.secrets.append(try secret(try value(for: flag, inline: inline), folder: folder, notes: &notes))
+            case "--secret": options.secrets.append(try secret(try value(for: flag, inline: inline), folder: folder, environment: environment))
             case "--ssh":
                 let ssh = try value(for: flag, inline: inline)
                 if ssh == "default" || ssh.hasPrefix("default=") { options.ssh = true }
@@ -233,7 +233,9 @@ public struct BuildCommandLine: Equatable, Sendable {
     }
 
     /// Docker's `--secret` spellings (`id=`, `src=`/`source=`, `env=`, `type=`) in the order container build wants.
-    static func secret(_ spec: String, folder: String, notes: inout [String]) throws -> String {
+    /// A bare `id=NAME` reads the variable NAME, or, as BuildKit's secret store does when no such variable is set,
+    /// the file NAME in the folder.
+    static func secret(_ spec: String, folder: String, environment: [String: String] = [:]) throws -> String {
         var fields: [String: String] = [:]
         for part in spec.split(separator: ",") {
             let pair = part.split(separator: "=", maxSplits: 1).map(String.init)
@@ -252,6 +254,10 @@ public struct BuildCommandLine: Equatable, Sendable {
         case "env":
             // buildx reads `type=env,src=VAR` as the variable name, not a path.
             let variable = fields["env"] ?? fields["src"] ?? id
+            if fields["type"] == nil, fields["env"] == nil, environment[id] == nil, !folder.isEmpty {
+                let file = resolve(id, in: folder)
+                if FileManager.default.fileExists(atPath: file) { return "id=\(id),src=\(file)" }
+            }
             return variable == id ? "id=\(id)" : "id=\(id),env=\(variable)"
         default:
             throw HarborError.message("Secrets come from a file or an environment variable, not type=\(type).")

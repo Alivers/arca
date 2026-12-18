@@ -215,6 +215,12 @@ enum DockerHelperLink {
             exists: { fm.fileExists(atPath: $0) || linkTarget($0) != nil })
     }
 
+    /// Harbor's link, but to another copy of the helper (Harbor.app moved, or rebuilt elsewhere), or to nothing.
+    static func isStale(_ link: String) -> Bool {
+        guard let destination = linkTarget(link) else { return true }
+        return destination != helper || !FileManager.default.isExecutableFile(atPath: destination)
+    }
+
     /// A link in the home folder (`~/.local/bin`) works only once that folder is on PATH.
     static func needsPathNote(for link: String) -> Bool { link.hasPrefix(home + "/") }
 
