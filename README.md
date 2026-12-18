@@ -6,7 +6,7 @@ This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **App
 
 ## Using Harbor
 
-- **Switchboard header & host fabric.** A 44 pt hidden-title-bar header holds the window controls, a segmented **Host bar** (`engine | BLD | DNS | REG | ▾`) opening a live runtime fabric popover, a neutral **`N issues`** button that filters Column 01 to issues, an **`Auto` / `Light` / `Dark`** appearance switch (also in Settings), the inline **`⌘K` Command & Filter** field, **Since last visit** changes, the **Disk** reclaim pill, and **`+ New` (`⌘N`)**.
+- **Switchboard header & host fabric.** A 44 pt hidden-title-bar header holds the window controls, a segmented **Host bar** (`engine | BLD | DNS | REG | ▾`) opening a live runtime fabric popover, a neutral **`N issues`** menu listing each fault with its fixes, an icon-only **`Auto` / `Light` / `Dark`** appearance switch (labelled in Settings), the inline **`⌘K` Command & Filter** field, **Since last visit** changes, the **Disk** reclaim pill, and **`+ New` (`⌘N`)**.
 - **Three collapsible columns (`⌘1`–`⌘3`).** Each column scrolls independently and folds cleanly to a 38 pt vertical rail so Harbor stays clear from 1280×800 up to large displays:
   - **01 · Networks & Containers**: foldable dashed network rails containing square-cornered container rows, live `All` / `Up` / `Issues` / `Ports` filters, D-shaped port chips with `↗`, and one primary action per row (`Start`, `Stop`, or primary `Open port`) with secondary actions revealed on hover, focus, or selection.
   - **02 · Clusters & VMs**: Kubernetes clusters with control-plane and worker node blades (solid left spine; restricted strictly to `Logs`, `Inspect`, `Stats`, and `Shell`) alongside Linux machines (double left spine).

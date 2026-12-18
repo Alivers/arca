@@ -1227,8 +1227,12 @@ private struct AppearanceSegmentItem: View {
                 Image(systemName: mode.symbol)
                     .font(.system(size: compact ? 10 : 11, weight: .medium))
                     .accessibilityHidden(true)
-                Text(mode.label)
-                    .font(SBFont.buttonCompact)
+                // The header shows icons only so it fits the 1120 pt minimum window;
+                // Settings keeps the labelled control, and the label stays in help and accessibility.
+                if !compact {
+                    Text(mode.label)
+                        .font(SBFont.buttonCompact)
+                }
             }
             .foregroundStyle(active || hovering ? Color.sbInk : Color.sbInk2)
             .padding(.horizontal, compact ? 6 : 8)

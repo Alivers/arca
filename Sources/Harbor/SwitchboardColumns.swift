@@ -303,7 +303,7 @@ private struct Column01NetworksContainers: View {
         switch store.containerFilter {
         case .all: true
         case .up: c.running
-        case .issues: SwitchboardFault.containerCauseText(state: c.state) != nil || !c.running
+        case .issues: SwitchboardFault.containerCauseText(state: c.state) != nil
         case .ports: !c.portMappings.isEmpty
         }
     }
@@ -439,7 +439,7 @@ private struct NetworkRailSection: View {
         switch store.containerFilter {
         case .all: true
         case .up: c.running
-        case .issues: SwitchboardFault.containerCauseText(state: c.state) != nil || !c.running
+        case .issues: SwitchboardFault.containerCauseText(state: c.state) != nil
         case .ports: !c.portMappings.isEmpty
         }
     }
