@@ -10,10 +10,11 @@ struct HostBarOriginXKey: PreferenceKey {
     }
 }
 
-/// Top-level Switchboard shell: Header + conditional Fault Strip + 3 collapsible columns (with non-overlapping toast) +
+/// Top-level Switchboard shell: Header + 3 collapsible columns (with non-overlapping toast) +
 /// conditional Signal Trace bar + docked bottom Workbench Deck + popovers, modals, and confirmations.
 struct RootView: View {
     @Environment(Store.self) private var store
+    @AppStorage(Preference.appearance) private var appearanceRaw = AppAppearance.system.rawValue
     @ViewState<CGFloat> private var hostBarOriginX: CGFloat = 126
 
     private var commandDropdownVisible: Bool {
@@ -28,7 +29,6 @@ struct RootView: View {
             ZStack {
                 VStack(spacing: 0) {
                     SwitchboardHeader()
-                    FaultStripView()
 
                     if store.engine == .missingCLI || isEngineStopped {
                         EngineSetupView()
@@ -118,6 +118,12 @@ struct RootView: View {
         .animation(.easeOut(duration: 0.14), value: store.toastMessage)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await store.refresh(includeSlowDue: true) }
+        }
+        .onAppear {
+            (AppAppearance(rawValue: appearanceRaw) ?? .system).apply()
+        }
+        .onChange(of: appearanceRaw) { _, newValue in
+            (AppAppearance(rawValue: newValue) ?? .system).apply()
         }
         .dropDestination(for: URL.self) { urls, _ in store.open(urls) }
         .snapshotHook(store: store)
@@ -266,7 +272,7 @@ private extension SheetRoute {
         case .createVolume: "container volume create"
         case .commit(let c): c.name
         case .createCluster: "container cluster create"
-        case .settings: "Menu bar, notifications, update check, and CLI path"
+        case .settings: "Appearance, menu bar, notifications, update check, and CLI path"
         case .catalog: "\(NativeOperation.all.count) verified Apple Container CLI operations"
         case .engine: "Engine, updates, DNS defaults and system commands"
         case .output: nil
@@ -340,7 +346,6 @@ private struct SwitchboardConfirmOverlay: View {
     @FocusState private var cancelFocused: Bool
 
     var body: some View {
-        let edgeColor: Color = request.destructive ? .sbBadLine : .sbAccentLine
         ZStack {
             Color.sbScrim
                 .ignoresSafeArea()
@@ -349,8 +354,11 @@ private struct SwitchboardConfirmOverlay: View {
 
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 12) {
-                    SBStatusGlyph(status: request.destructive ? .bad : .warn, size: 12, decorative: true)
-                        .padding(.top, 3)
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.sbInk2)
+                        .padding(.top, 2)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(request.title)
                             .font(SBFont.wordmark)
@@ -377,7 +385,7 @@ private struct SwitchboardConfirmOverlay: View {
                         store.dismissConfirmation()
                         run()
                     }
-                    .buttonStyle(SBButtonStyle(tone: request.destructive ? .danger : .primary))
+                    .buttonStyle(SBButtonStyle(tone: request.destructive ? .normal : .primary))
                     .keyboardShortcut(.defaultAction)
                 }
                 .padding(12)
@@ -388,7 +396,7 @@ private struct SwitchboardConfirmOverlay: View {
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(edgeColor, lineWidth: 1)
+                    .strokeBorder(Color.sbBorder, lineWidth: 1)
             }
             .shadow(color: Color.sbShadow, radius: 22, y: 10)
             .contentShape(.rect)

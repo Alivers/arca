@@ -34,11 +34,11 @@ struct WorkbenchDeckView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.sbCanvas)
+                .background(Color.sbWell)
             }
         }
         .frame(height: deckHeightPx)
-        .background(Color.sbSurface)
+        .background(Color.sbWell)
         .overlay(alignment: .top) {
             if store.activeTrace == nil {
                 Rectangle().fill(Color.sbDivider).frame(height: 1)
@@ -230,7 +230,7 @@ private struct ResourceDeckContent: View {
         let targetName = store.displayName(for: target)
 
         return HStack(spacing: 8) {
-            SBIcon(kind: store.iconKind(for: target), size: 13, color: status == .bad ? .sbBad : .sbInk2)
+            SBIcon(kind: store.iconKind(for: target), size: 13, color: .sbInk2)
             SBTag(text: target.code)
             Text(targetName)
                 .font(SBFont.deckTitle)
@@ -242,7 +242,7 @@ private struct ResourceDeckContent: View {
                 HStack(spacing: 4) {
                     SBStatusGlyph(status: status, size: 8.5, decorative: true)
                     Text(stateLabel)
-                        .font(SBFont.monoSmall)
+                        .font(SBFont.secondaryMedium)
                         .foregroundStyle(stateColor(for: status))
                 }
                 .fixedSize()
@@ -343,7 +343,7 @@ private struct ResourceDeckContent: View {
                         }
                     } else {
                         Button("Remove") { confirmRemove = true }
-                            .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                             .disabled(busy)
                     }
                 }
@@ -365,7 +365,7 @@ private struct ResourceDeckContent: View {
                     }
                 } else {
                     Button("Delete") { confirmRemove = true }
-                        .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                         .disabled(busy)
                 }
             case .machine(let name):
@@ -391,7 +391,7 @@ private struct ResourceDeckContent: View {
                         }
                     } else {
                         Button("Delete") { confirmRemove = true }
-                            .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                             .disabled(busy)
                     }
                 }
@@ -402,7 +402,7 @@ private struct ResourceDeckContent: View {
                         store.pruneImages(all: true)
                     }
                 }
-                .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 .disabled(store.imageCatalog.unused.isEmpty || pruneBusy || !store.engine.isRunning)
             case .volume(let name):
                 let busy = store.isBusy("volume " + name)
@@ -413,7 +413,7 @@ private struct ResourceDeckContent: View {
                     }
                 } else {
                     Button("Delete volume") { confirmRemove = true }
-                        .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                         .disabled(busy)
                 }
             case .engine:
@@ -452,7 +452,7 @@ private struct ResourceDeckContent: View {
                     Button(busy ? "Logging out…" : "Log out") {
                         store.confirmLogoutRegistry(activeHost)
                     }
-                    .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     .disabled(busy || !store.engine.isRunning)
                 }
             case .network(let name):
@@ -465,16 +465,17 @@ private struct ResourceDeckContent: View {
 
     private func inlineConfirm(label: String, action: @escaping () -> Void) -> some View {
         HStack(spacing: 5) {
-            Text(label).font(SBFont.secondaryMedium).foregroundStyle(Color.sbBad)
+            Text(label).font(SBFont.secondaryMedium).foregroundStyle(Color.sbInk)
             Button("Cancel") { confirmRemove = false }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            // Inline confirms are all destructive (remove/delete), so they stay neutral; blue is for safe "go" actions.
             Button("Confirm", action: action)
-                .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
         }
         .padding(.horizontal, 6).padding(.vertical, 2)
-        .background(Color.sbBadSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .background(Color.sbControlFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.sbBadLine, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.sbBorder, lineWidth: 1)
         }
     }
 
@@ -557,7 +558,7 @@ private struct ResourceDeckContent: View {
     }
 }
 
-// MARK: - Sub-Tab 1: Logs + Exec Side-by-Side (58% / 42%)
+// MARK: - Sub-Tab 1: Full-Width Logs + Single-Line Exec Input Underneath
 
 private struct DeckLogsAndExecSplit: View {
     @Environment(Store.self) private var store
@@ -571,6 +572,7 @@ private struct DeckLogsAndExecSplit: View {
 
     @ViewState<String> private var execDraft = ""
     @ViewState<Bool> private var execBusy = false
+    @ViewState<Bool> private var showingExecOutput = false
 
     private struct LogKey: Hashable {
         let id: SwitchboardResourceID
@@ -640,197 +642,244 @@ private struct DeckLogsAndExecSplit: View {
         switch target {
         case .clusterNode: return ["crictl ps", "uptime", "df -h"]
         case .machine: return ["uname -a", "uptime", "df -h"]
-        default: return ["ps", "env", "uptime", "df -h"]
+        default: return ["ps", "env", "df -h", "uptime"]
         }
     }
 
-    var body: some View {
-        GeometryReader { geo in
-            let leftW = floor(geo.size.width * 0.58)
-            let rightW = geo.size.width - leftW
+    private var execPlaceholder: String {
+        let hints = execPresets.prefix(3).joined(separator: ", ")
+        return "Run in \(store.displayName(for: target)) · \(hints)"
+    }
 
-            HStack(spacing: 0) {
-                // LEFT: Live Logs (58%)
-                VStack(spacing: 0) {
-                    HStack(spacing: 6) {
-                        Text("$").font(SBFont.monoSmallMedium).foregroundStyle(Color.sbAccent)
-                        Text(logCommandPreview)
-                            .font(SBFont.monoSmall)
-                            .foregroundStyle(Color.sbInk2)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 4)
-                        TextField(
-                            "Filter logs",
-                            text: $logFilter,
-                            prompt: Text("Filter logs…").foregroundStyle(Color.sbPlaceholder)
-                        )
-                            .textFieldStyle(.plain)
-                            .font(SBFont.monoSmall)
-                            .foregroundStyle(Color.sbInk)
-                            .padding(.horizontal, 6).frame(width: 120, height: 21)
-                            .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.sbHairline, lineWidth: 1)
-                            }
-                        Button(followLogs ? "FOLLOW" : "TAIL") { followLogs.toggle() }
-                            .buttonStyle(SBButtonStyle(tone: followLogs ? .primary : .normal, compact: true))
-                            .help("Toggle streaming follow (--follow)")
-                            .disabled(!store.engine.isRunning)
-                        Button { reloadToken += 1 } label: { Image(systemName: "arrow.clockwise").font(.system(size: 11)) }
-                            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
-                            .help("Reload logs")
-                            .accessibilityLabel("Reload logs")
-                            .disabled(!store.engine.isRunning)
-                        Button { store.copy(filteredLogText); store.showToast("Copied logs") } label: {
+    var body: some View {
+        let entries = Array((store.execHistory[target] ?? []).suffix(6))
+
+        VStack(spacing: 0) {
+            // Top bar for Logs or temporary Command Output
+            HStack(spacing: 6) {
+                if showingExecOutput {
+                    Button {
+                        showingExecOutput = false
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .accessibilityHidden(true)
+                            Text("Back to logs")
+                        }
+                    }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .accessibilityIdentifier("deck.backToLogs")
+
+                    Text("Command output · \(store.displayName(for: target))")
+                        .font(SBFont.secondary)
+                        .foregroundStyle(Color.sbInk2)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    if let latest = entries.last {
+                        Button {
+                            store.copy(latest.output)
+                            store.showToast("Copied command output")
+                        } label: {
                             Image(systemName: "doc.on.doc").font(.system(size: 11))
                         }
                         .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
-                        .help("Copy logs")
-                        .accessibilityLabel("Copy logs")
-                        .disabled(filteredLogText.isEmpty)
+                        .help("Copy latest output")
+                        .accessibilityLabel("Copy latest output")
                     }
-                    .padding(.horizontal, 12)
-                    .frame(height: 28)
-                    .background(Color.sbWell)
-                    .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
-
-                    LogTextView(
-                        text: filteredLogText,
-                        source: "\(logSource.uuidString):\(logFilter)",
-                        followsEnd: true,
-                        showLineChrome: true
+                } else {
+                    Text("$").font(SBFont.monoSmallMedium).foregroundStyle(Color.sbAccent)
+                    Text(logCommandPreview)
+                        .font(SBFont.monoSmall)
+                        .foregroundStyle(Color.sbInk2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    if !entries.isEmpty {
+                        Button("Command output") { showingExecOutput = true }
+                            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                            .help("Show recent command output")
+                    }
+                    TextField(
+                        "Filter logs",
+                        text: $logFilter,
+                        prompt: Text("Filter logs…").foregroundStyle(Color.sbPlaceholder)
                     )
+                    .textFieldStyle(.plain)
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk)
+                    .padding(.horizontal, 6).frame(width: 132, height: 21)
+                    .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     .overlay {
-                        if !store.engine.isRunning {
-                            Text("Engine is stopped — start Apple Container to stream logs.")
-                                .font(SBFont.mono)
-                                .foregroundStyle(Color.sbInk2)
-                        } else if filteredLogText.isEmpty {
-                            Text("No log output for \(store.displayName(for: target)).")
-                                .font(SBFont.mono)
-                                .foregroundStyle(Color.sbInk2)
-                        }
+                        RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.sbHairline, lineWidth: 1)
                     }
+                    Button(followLogs ? "FOLLOW" : "TAIL") { followLogs.toggle() }
+                        .buttonStyle(SBButtonStyle(tone: followLogs ? .primary : .normal, compact: true))
+                        .help("Toggle streaming follow (--follow)")
+                        .disabled(!store.engine.isRunning)
+                    Button { reloadToken += 1 } label: { Image(systemName: "arrow.clockwise").font(.system(size: 11)) }
+                        .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                        .help("Reload logs")
+                        .accessibilityLabel("Reload logs")
+                        .disabled(!store.engine.isRunning)
+                    Button { store.copy(filteredLogText); store.showToast("Copied logs") } label: {
+                        Image(systemName: "doc.on.doc").font(.system(size: 11))
+                    }
+                    .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                    .help("Copy logs")
+                    .accessibilityLabel("Copy logs")
+                    .disabled(filteredLogText.isEmpty)
                 }
-                .frame(width: leftW)
-                .background(Color.sbWell)
-                .overlay(alignment: .trailing) { Rectangle().fill(Color.sbHairline).frame(width: 1) }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .background(Color.sbWell)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
 
-                // RIGHT: Interactive Exec Console + Terminal ↗ (42%)
-                VStack(spacing: 0) {
-                    HStack(spacing: 6) {
-                        Text(canExec ? "Exec · \(store.displayName(for: target))" : "Exec unavailable")
-                            .font(SBFont.monoSmall)
-                            .foregroundStyle(Color.sbInk2)
-                            .lineLimit(1)
-
-                        if canExec {
-                            ScrollView(.horizontal) {
-                                HStack(spacing: 4) {
-                                    ForEach(execPresets, id: \.self) { cmd in
-                                        SBMicroChip(kind: .plain) {
-                                            runExec(cmd)
-                                        } label: {
-                                            Text(cmd)
-                                        }
-                                        .disabled(execBusy)
-                                    }
-                                }
-                            }
-                            .scrollIndicators(.never)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        if canExec {
-                            Button("Terminal ↗") { openTerminal() }
-                                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                                .help("Open interactive shell in Terminal.app")
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 28)
-                    .background(Color.sbCanvas)
-                    .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
-
-                    if canExec {
-                        HStack(spacing: 7) {
-                            Text("harbor ›")
-                                .font(SBFont.monoMedium)
-                                .foregroundStyle(Color.sbAccent)
-                            TextField(
-                                "Command",
-                                text: $execDraft,
-                                prompt: Text("ps, env, uptime, df -h, ls…").foregroundStyle(Color.sbPlaceholder)
-                            )
-                                .textFieldStyle(.plain)
-                                .font(SBFont.mono)
-                                .foregroundStyle(Color.sbInk)
-                                .disabled(execBusy)
-                                .onSubmit { runExec(execDraft) }
-                            if execBusy {
+            // Full-width Logs or temporary Command Output
+            if showingExecOutput {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if execBusy {
+                            HStack(spacing: 6) {
                                 ProgressView().controlSize(.mini)
+                                Text("Running command…")
+                                    .font(SBFont.secondary)
+                                    .foregroundStyle(Color.sbInk2)
                             }
-                            Button("Run ↵") { runExec(execDraft) }
-                                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                                .disabled(execBusy || execDraft.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
-                        .padding(.horizontal, 12)
-                        .frame(height: 31)
-                        .background(Color.sbSurface)
-                        .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
-                    }
-
-                    let entries = Array((store.execHistory[target] ?? []).suffix(6))
-                    if entries.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(canExec
-                                 ? "Run a command above (argv-safe, no shell eval) or pick a quick probe. Use Terminal ↗ for an interactive TTY."
-                                 : execStatus.unavailableMessage)
+                        if entries.isEmpty && !execBusy {
+                            Text("No command output yet.")
                                 .font(SBFont.secondary)
                                 .foregroundStyle(Color.sbInk2)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(.horizontal, 12).padding(.vertical, 9)
-                    } else {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 7) {
-                                ForEach(entries) { entry in
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Text("$ \(entry.command)")
-                                                .font(SBFont.monoMedium)
-                                                .foregroundStyle(Color.sbAccent)
-                                            if entry.exitCode != 0 {
-                                                Text("exit \(entry.exitCode)")
-                                                    .font(SBFont.monoSmallMedium)
+                        } else {
+                            // Newest first, so the command just run is visible without scrolling.
+                            ForEach(entries.reversed()) { entry in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text("> \(entry.command)")
+                                            .font(SBFont.monoMedium)
+                                            .foregroundStyle(Color.sbAccent)
+                                        if entry.exitCode != 0 {
+                                            HStack(spacing: 4) {
+                                                SBStatusGlyph(status: .bad, size: 8, decorative: true)
+                                                Text(SwitchboardFault.exitLabel(entry.exitCode))
+                                                    .font(SBFont.secondaryMedium)
                                                     .foregroundStyle(Color.sbBad)
-                                                    .padding(.horizontal, 5).frame(height: 17)
-                                                    .background(Color.sbBadSoft, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
                                             }
                                         }
-                                        Text(entry.output)
-                                            .font(SBFont.mono)
-                                            .foregroundStyle(entry.exitCode == 0 ? Color.sbInk : Color.sbBad)
-                                            .textSelection(.enabled)
-                                            .padding(.leading, 9)
-                                            .overlay(alignment: .leading) {
-                                                Rectangle().fill(Color.sbRail).frame(width: 1)
-                                            }
                                     }
+                                    Text(entry.output)
+                                        .font(SBFont.mono)
+                                        .foregroundStyle(Color.sbInk)
+                                        .textSelection(.enabled)
+                                        .padding(.leading, 9)
+                                        .overlay(alignment: .leading) {
+                                            Rectangle().fill(Color.sbRail).frame(width: 1)
+                                        }
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12).padding(.vertical, 8)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
                 }
-                .frame(width: rightW)
-                .background(Color.sbCanvas)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.sbWell)
+            } else {
+                LogTextView(
+                    text: filteredLogText,
+                    source: "\(logSource.uuidString):\(logFilter)",
+                    followsEnd: true,
+                    showLineChrome: true
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.sbWell)
+                .overlay {
+                    if !store.engine.isRunning {
+                        Text("Engine is stopped — start Apple Container to stream logs.")
+                            .font(SBFont.secondary)
+                            .foregroundStyle(Color.sbInk2)
+                    } else if filteredLogText.isEmpty {
+                        Text("No log output for \(store.displayName(for: target)).")
+                            .font(SBFont.secondary)
+                            .foregroundStyle(Color.sbInk2)
+                    }
+                }
             }
+
+            // Single Exec input line directly under the logs
+            if canExec {
+                HStack(spacing: 7) {
+                    Text(">")
+                        .font(SBFont.monoMedium)
+                        .foregroundStyle(Color.sbAccent)
+                        .accessibilityHidden(true)
+                    TextField(
+                        "Command",
+                        text: $execDraft,
+                        prompt: Text(execPlaceholder).foregroundStyle(Color.sbPlaceholder)
+                    )
+                    .textFieldStyle(.plain)
+                    .font(SBFont.mono)
+                    .foregroundStyle(Color.sbInk)
+                    .disabled(execBusy)
+                    .onSubmit { runExec(execDraft) }
+                    .accessibilityIdentifier("deck.execInput")
+
+                    Menu {
+                        ForEach(execPresets, id: \.self) { cmd in
+                            Button(cmd) { runExec(cmd) }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("Probes")
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .disabled(execBusy)
+                    .help("Quick probe commands")
+
+                    if execBusy {
+                        ProgressView().controlSize(.mini)
+                    }
+
+                    Button("Run ↵") { runExec(execDraft) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .disabled(execBusy || execDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                    Button("Terminal ↗") { openTerminal() }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .help("Open interactive shell in Terminal.app")
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(Color.sbSurface)
+                .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+            } else {
+                HStack(spacing: 6) {
+                    Text(execStatus.unavailableMessage)
+                        .font(SBFont.secondary)
+                        .foregroundStyle(Color.sbInk2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background(Color.sbSurface)
+                .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+            }
+        }
+        .onChange(of: target) { _, _ in
+            showingExecOutput = false
         }
         .task(id: LogKey(id: target, follow: followLogs, reload: reloadToken, engineRunning: store.engine.isRunning)) {
             await loadLogs()
@@ -841,6 +890,7 @@ private struct DeckLogsAndExecSplit: View {
         let trimmed = cmd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, canExec, !execBusy else { return }
         execDraft = ""
+        showingExecOutput = true
         execBusy = true
         Task {
             defer { execBusy = false }
@@ -969,7 +1019,7 @@ private struct DeckOverviewPane: View {
                                 Button(busy ? "Logging out…" : "Log out") {
                                     store.confirmLogoutRegistry(reg.hostname)
                                 }
-                                .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                                 .disabled(busy || !store.engine.isRunning)
                             }
                             .padding(.vertical, 3)
@@ -1029,7 +1079,7 @@ private struct DeckOverviewPane: View {
     private func overviewKVRow(key: String, value: String, valueColor: Color = .sbInk) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Text(key)
-                .font(SBFont.mono)
+                .font(SBFont.secondary)
                 .foregroundStyle(Color.sbInk2)
                 .frame(width: 100, alignment: .leading)
                 .lineLimit(1)
@@ -1227,7 +1277,7 @@ private struct DeckStatsPane: View {
                             HStack {
                                 SBSectionHeader(card.0)
                                 Spacer()
-                                Text(card.2).font(SBFont.monoSmall).foregroundStyle(Color.sbInk2)
+                                Text(card.2).font(SBFont.secondary).foregroundStyle(Color.sbInk2)
                             }
                             Text(card.1).font(SBFont.deckTitle).foregroundStyle(Color.sbInk)
                             GeometryReader { g in
@@ -1347,7 +1397,7 @@ private struct DeckFilesPane: View {
     private func fileRow(path: String, detail: String, actionLabel: String, action: @escaping () -> Void) -> some View {
         HStack(spacing: 12) {
             Text(path).font(SBFont.monoMedium).foregroundStyle(Color.sbInk).lineLimit(1).truncationMode(.middle)
-            Text(detail).font(SBFont.monoSmall).foregroundStyle(Color.sbInk2).lineLimit(1)
+            Text(detail).font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1)
             Spacer()
             Button(actionLabel, action: action).buttonStyle(SBButtonStyle(tone: .normal, compact: true))
         }
@@ -1470,7 +1520,7 @@ private struct ChangesDeckContent: View {
                     .font(SBFont.bodySemibold)
                     .foregroundStyle(Color.sbInk)
                 Text("\(unseen) new · \(store.changes.count) total")
-                    .font(SBFont.monoSmall)
+                    .font(SBFont.secondary.monospacedDigit())
                     .foregroundStyle(Color.sbInk2)
                 Spacer()
                 if store.jobs.contains(where: { !$0.isRunning }) {
@@ -1510,7 +1560,7 @@ private struct ChangesDeckContent: View {
                                 Button("Output") { store.present(.output(job)) }
                                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                                 Button("Cancel") { job.cancel() }
-                                    .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                             }
                             .padding(.horizontal, 6).padding(.vertical, 5)
                             .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
@@ -1553,7 +1603,7 @@ private struct ChangesDeckContent: View {
             SBStatusGlyph(status: ev.tone, size: 8.5, label: toneLabel)
             if ev.isNew {
                 Text("NEW")
-                    .font(SBFont.monoSmallMedium)
+                    .font(SBFont.secondaryMedium)
                     .foregroundStyle(Color.sbAccent)
                     .padding(.horizontal, 5).frame(height: 16)
                     .background(Color.sbAccentSoft, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
@@ -1750,12 +1800,12 @@ private struct DiskDeckContent: View {
                 Text(title).font(SBFont.bodySemibold).foregroundStyle(Color.sbInk).lineLimit(1)
                 Spacer()
                 if let size {
-                    Text(size).font(SBFont.nameBold).foregroundStyle(hasReclaimable ? Color.sbAccent : Color.sbOk)
+                    Text(size).font(SBFont.monoMedium).foregroundStyle(hasReclaimable ? Color.sbAccent : Color.sbOk)
                 } else if let (kind, label) = stateBadge {
                     HStack(spacing: 4) {
                         if kind != .none { SBStatusGlyph(status: kind, size: 8, decorative: true) }
                         Text(label)
-                            .font(SBFont.monoSmallMedium)
+                            .font(SBFont.secondaryMedium)
                             .foregroundStyle(kind == .ok ? Color.sbOk : Color.sbInk2)
                     }
                     .fixedSize()

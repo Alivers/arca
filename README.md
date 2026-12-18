@@ -6,14 +6,14 @@ This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **App
 
 ## Using Harbor
 
-- **Switchboard header & host fabric.** A 44 pt hidden-title-bar header holds the window controls, a segmented **Host bar** (`engine | BLD | DNS | REG | ▾`) opening a live runtime fabric popover, a **Fault badge** (plus a one-click **Fault strip** whenever faults exist), the inline **`⌘K` Command & Filter** field, **Since last visit** changes, the **Disk** reclaim pill, and **`+ New` (`⌘N`)**.
+- **Switchboard header & host fabric.** A 44 pt hidden-title-bar header holds the window controls, a segmented **Host bar** (`engine | BLD | DNS | REG | ▾`) opening a live runtime fabric popover, a neutral **`N issues`** menu listing each fault with its fixes, an icon-only **`Auto` / `Light` / `Dark`** appearance switch (labelled in Settings), the inline **`⌘K` Command & Filter** field, **Since last visit** changes, the **Disk** reclaim pill, and **`+ New` (`⌘N`)**.
 - **Three collapsible columns (`⌘1`–`⌘3`).** Each column scrolls independently and folds cleanly to a 38 pt vertical rail so Harbor stays clear from 1280×800 up to large displays:
   - **01 · Networks & Containers**: foldable dashed network rails containing square-cornered container rows, live `All` / `Up` / `Issues` / `Ports` filters, D-shaped port chips with `↗`, and one primary action per row (`Start`, `Stop`, or primary `Open port`) with secondary actions revealed on hover, focus, or selection.
   - **02 · Clusters & VMs**: Kubernetes clusters with control-plane and worker node blades (solid left spine; restricted strictly to `Logs`, `Inspect`, `Stats`, and `Shell`) alongside Linux machines (double left spine).
   - **03 · Volumes & Images**: independently foldable Volumes and Images sections with non-wrapping headers. Single-line volume pills (`name`, `VOL`, `size`) keep mount summaries in tooltips, selection, and tracing; compact stacked image cards group unused images behind a single disclosure row with a direct `Prune` action. Collapsing Column 02 hands the freed width directly to Column 03.
 - **Shape grammar & click-to-trace.** Distinct geometric forms make every resource kind readable without color, summarized in the monochrome **Shapes** legend along the 29 pt seam bar. Selecting any resource illuminates its connected neighbors (network, volumes, image, dependencies) and switches the seam bar into a **Signal Trace** summary without drawing crossing wires.
 - **Docked Workbench Deck (`Min` / `Std` / `Tall`).** Pinned resource tabs open in place below the columns:
-  - **Logs + Exec**: live streaming logs and an inline argv-safe `harbor ›` command console side by side, plus **Terminal ↗** hand-off.
+  - **Logs + Exec**: full-width live streaming logs with one argv-safe `>` Exec input line underneath (quick probes in a menu; command output temporarily replaces the logs until **Back to logs**), plus **Terminal ↗** hand-off.
   - **Overview**: state, image, resources, clickable published ports, networks and DNS aliases, mounts, process command/workdir/user, masked environment variables (`Show values` / `Hide values`), and connected Switchboard neighbors.
   - **Stats**: live CPU (`cpuUtilization`), memory, and network Swift Charts.
   - **Files**: browse the container's folders, download files, and upload by picking or dropping files.

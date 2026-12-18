@@ -20,7 +20,7 @@ struct SwitchboardColumnsView: View {
                         CollapsedColumnRail(
                             label: "01 · Containers (\(store.containers.count))",
                             expandGlyph: "»",
-                            hasFault: store.containers.contains { SwitchboardFault.isFaultedState($0.state) }
+                            hasFault: store.containers.contains { SwitchboardFault.containerCauseText(state: $0.state) != nil }
                         ) { store.toggleColumn(1) }
                             .frame(width: railWidth)
                     } else {
@@ -180,7 +180,7 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
 
             if !meta.isEmpty {
                 Text(meta)
-                    .font(SBFont.monoSmall)
+                    .font(SBFont.secondary.monospacedDigit())
                     .foregroundStyle(Color.sbInk2)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -201,7 +201,7 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
 
 extension Store {
     /// `labels` is set for containers: a `label:` query (`ContainerLabelFilter.query`) matches only containers.
-    func visualState(for id: SwitchboardResourceID, faulted: Bool = false, searchableFields: [String] = [], labels: [String: String]? = nil)
+    func visualState(for id: SwitchboardResourceID, searchableFields: [String] = [], labels: [String: String]? = nil)
         -> (highlight: SBHighlightState, opacity: Double, relation: String?, isSelected: Bool)
     {
         let isFocused = deckMode == .resource && activeTarget == id
@@ -220,6 +220,7 @@ extension Store {
         }
 
         let dimmed: Bool = if filterByQuery { !qHit } else if trace != nil { !isTraced } else { false }
+        let isRelated = trace == nil && !filterByQuery && relatedSelectedColumn03.contains(id)
 
         let isTraceOrigin = trace?.origin == id
         let highlight: SBHighlightState = if isFocused && isTraceOrigin {
@@ -228,8 +229,8 @@ extension Store {
             .selected
         } else if isTraced || qHit {
             .traced
-        } else if faulted {
-            .faulted
+        } else if isRelated {
+            .related
         } else {
             .normal
         }
@@ -302,7 +303,7 @@ private struct Column01NetworksContainers: View {
         switch store.containerFilter {
         case .all: true
         case .up: c.running
-        case .issues: SwitchboardFault.isFaultedState(c.state) || !c.running
+        case .issues: SwitchboardFault.containerCauseText(state: c.state) != nil
         case .ports: !c.portMappings.isEmpty
         }
     }
@@ -352,7 +353,7 @@ private struct NetworkRailSection: View {
                     HStack(spacing: 6) {
                         SBIcon(kind: .network, size: 12, color: netTraced ? .sbAccent : .sbInk2)
                         Text(network.name)
-                            .font(SBFont.nameBold)
+                            .font(SBFont.rowName)
                             .foregroundStyle(labelColor)
                             .lineLimit(1)
                             .fixedSize()
@@ -367,7 +368,7 @@ private struct NetworkRailSection: View {
                         }
                         Spacer(minLength: 8)
                         Text(summaryText)
-                            .font(SBFont.monoSmall)
+                            .font(SBFont.secondary.monospacedDigit())
                             .foregroundStyle(Color.sbInk2)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -438,7 +439,7 @@ private struct NetworkRailSection: View {
         switch store.containerFilter {
         case .all: true
         case .up: c.running
-        case .issues: SwitchboardFault.isFaultedState(c.state) || !c.running
+        case .issues: SwitchboardFault.containerCauseText(state: c.state) != nil
         case .ports: !c.portMappings.isEmpty
         }
     }
@@ -453,16 +454,18 @@ private struct ContainerRowCard: View {
 
     var body: some View {
         let id = SwitchboardResourceID.container(container.id)
-        let bad = SwitchboardFault.isFaultedState(container.state)
+        let faultCause = SwitchboardFault.containerCauseText(state: container.state)
+        let bad = faultCause != nil
         let busy = store.isBusy(container.id)
         let netInfo = container.details?.networks.first { $0.name == networkName } ?? container.details?.networks.first
-        let ipShort: String = {
-            if bad { return "state unknown" }
+        let (stateOrIP, isMonoIP): (String, Bool) = {
+            if let faultCause { return (faultCause, false) }
             if container.running, let addr = netInfo?.address, !addr.isEmpty {
                 let hostOnly = addr.split(separator: "/").first ?? Substring(addr)
-                return hostOnly.split(separator: ".").last.map { ".\($0)" } ?? String(hostOnly)
+                let short = hostOnly.split(separator: ".").last.map { ".\($0)" } ?? String(hostOnly)
+                return (short, true)
             }
-            return container.state.lowercased()
+            return (container.state.lowercased(), false)
         }()
         let metricText: String = {
             // A faulted row already shows its state in place of the address, so the metric keeps the resources.
@@ -479,7 +482,6 @@ private struct ContainerRowCard: View {
 
         let vis = store.visualState(
             for: id,
-            faulted: bad,
             searchableFields: [container.name, container.image, container.state, container.ports, networkName, netInfo?.address ?? "", "ctr"],
             labels: container.details?.labels ?? [:]
         )
@@ -487,7 +489,7 @@ private struct ContainerRowCard: View {
         let metaItems = buildMetaItems(mounts: mounts, imgShort: imgShort, matchingImg: matchingImg, dnsAlias: dnsAlias, containerID: id)
 
         VStack(alignment: .leading, spacing: 4) {
-            // Line 1: Status glyph + SF Pro 13 pt medium name + mono 11 pt IP/state + sparkline + metrics + actions
+            // Line 1: Status glyph + SF Pro 13 pt medium name + IP/state + sparkline + metrics + actions
             HStack(spacing: 6) {
                 Button {
                     store.focus(id, toggleTraceIfSame: true)
@@ -499,8 +501,8 @@ private struct ContainerRowCard: View {
                             .foregroundStyle(Color.sbInk)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        Text(ipShort)
-                            .font(SBFont.monoSmall)
+                        Text(stateOrIP)
+                            .font(isMonoIP ? SBFont.monoSmall : (bad ? SBFont.secondaryMedium : SBFont.secondary))
                             .foregroundStyle(bad ? Color.sbBad : Color.sbInk2)
                             .lineLimit(1)
                         Spacer(minLength: 4)
@@ -581,7 +583,7 @@ private struct ContainerRowCard: View {
                 .padding(.leading, 14.5)
             }
         }
-        .sbListRow(faulted: bad, highlight: vis.highlight, hovering: hovering, verticalPadding: 6)
+        .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 6)
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         .contextMenu {
@@ -666,7 +668,7 @@ private struct ContainerRowCard: View {
     private func primaryActionButton(bad: Bool, busy: Bool, firstPort: PortMapping?, id: SwitchboardResourceID) -> some View {
         if bad {
             Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
-                .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
         } else if container.running, let port = firstPort, let url = port.url {
             Button(":\(String(port.hostPort)) ↗") { store.openPort(url, for: id) }
                 .buttonStyle(SBButtonStyle(tone: .plug, compact: true))
@@ -753,7 +755,7 @@ private struct Column02ClustersMachines: View {
                             SBSectionHeader("Linux Machines")
                             Spacer(minLength: 4)
                             Text("\(store.runningMachinesCount)/\(store.machines.count) running")
-                                .font(SBFont.monoSmall)
+                                .font(SBFont.secondary.monospacedDigit())
                                 .foregroundStyle(Color.sbInk2)
                                 .lineLimit(1)
                             if !store.machines.isEmpty, let op = NativeOperation.named("machine create") {
@@ -817,7 +819,7 @@ private struct ClusterCardView: View {
         let id = SwitchboardResourceID.cluster(cluster.name)
         let degraded = cluster.state == .degraded
         let busy = store.isBusy("cluster " + cluster.name)
-        let vis = store.visualState(for: id, faulted: false, searchableFields: [cluster.name, cluster.kubernetesVersion, cluster.stateText, "clu", "k8s"])
+        let vis = store.visualState(for: id, searchableFields: [cluster.name, cluster.kubernetesVersion, cluster.stateText, "clu", "k8s"])
         let stateColor: Color = cluster.state == .running ? .sbOk : (degraded ? .sbWarn : .sbInk2)
         let clusterTraced = vis.highlight == .tracedOrigin || vis.highlight == .traced
 
@@ -831,7 +833,7 @@ private struct ClusterCardView: View {
                         HStack(spacing: 6) {
                             SBStatusGlyph(status: store.statusKind(for: id), size: 8.5)
                             Text(cluster.name)
-                                .font(SBFont.nameBold)
+                                .font(SBFont.rowName)
                                 .foregroundStyle(Color.sbInk)
                                 .lineLimit(1)
                             if !cluster.kubernetesVersion.isEmpty {
@@ -853,7 +855,7 @@ private struct ClusterCardView: View {
                                 store.deleteCluster(cluster.name)
                             }
                         }
-                        .buttonStyle(SBButtonStyle(tone: .danger, compact: true))
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                         .disabled(busy)
                     }
 
@@ -865,13 +867,13 @@ private struct ClusterCardView: View {
 
                 HStack(spacing: 0) {
                     Text(cluster.stateText)
-                        .font(SBFont.monoSmall)
+                        .font(degraded ? SBFont.secondaryMedium : SBFont.secondary)
                         .foregroundStyle(stateColor)
                         .lineLimit(1)
                         .fixedSize()
                     if cluster.sharedImageStore {
                         Text(" · shared store")
-                            .font(SBFont.monoSmall)
+                            .font(SBFont.secondary)
                             .foregroundStyle(Color.sbInk2)
                             .lineLimit(1)
                     }
@@ -884,7 +886,7 @@ private struct ClusterCardView: View {
                         .padding(.leading, 14.5)
                 }
             }
-            .sbListRow(faulted: false, highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
+            .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
             .opacity(vis.opacity)
             .onHover { hovering = $0 }
             .contextMenu {
@@ -937,10 +939,11 @@ private struct ClusterNodeRow: View {
     var body: some View {
         let id = SwitchboardResourceID.clusterNode(cluster: clusterName, node: node.name)
         let faulted = !node.running
-        let vis = store.visualState(for: id, faulted: faulted, searchableFields: [node.name, clusterName, node.roleText, node.state, "node"])
+        let vis = store.visualState(for: id, searchableFields: [node.name, clusterName, node.roleText, node.state, "node"])
         let showSecondary = hovering || rowFocused || vis.isSelected
-        let spec = store.clusterNodeSpecs[node.name]
-        let meta = [spec ?? "", node.addresses.first ?? "", node.state].filter { !$0.isEmpty }.joined(separator: " · ")
+        let spec = store.clusterNodeSpecs[node.name] ?? ""
+        let address = node.addresses.first ?? ""
+        let numericMeta = [spec, address].filter { !$0.isEmpty }.joined(separator: " · ")
         // Nodes sit under their cluster header, so workers drop the repeated `<cluster>-` prefix (`worker-1`);
         // full name and role stay in the tooltip, trace bar, and every command.
         let shortName = ClusterRecord.shortNodeName(node.name, in: clusterName)
@@ -971,17 +974,33 @@ private struct ClusterNodeRow: View {
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 }
                 Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
-                    .buttonStyle(SBButtonStyle(tone: faulted ? .primary : .normal, compact: true))
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
             }
             .frame(minHeight: 22)
 
-            if !meta.isEmpty {
-                Text(meta)
-                    .font(SBFont.monoSmall)
-                    .foregroundStyle(faulted ? Color.sbBad : Color.sbInk2)
-                    .lineLimit(1)
-                    .frame(minHeight: 15)
-                    .padding(.leading, 14.5)
+            if !numericMeta.isEmpty || !node.state.isEmpty {
+                HStack(spacing: 4) {
+                    if !numericMeta.isEmpty {
+                        Text(numericMeta)
+                            .font(SBFont.monoSmall)
+                            .foregroundStyle(Color.sbInk2)
+                            .lineLimit(1)
+                    }
+                    if !numericMeta.isEmpty && !node.state.isEmpty {
+                        Text("·")
+                            .font(SBFont.secondary)
+                            .foregroundStyle(Color.sbInk2)
+                            .accessibilityHidden(true)
+                    }
+                    if !node.state.isEmpty {
+                        Text(node.state)
+                            .font(faulted ? SBFont.secondaryMedium : SBFont.secondary)
+                            .foregroundStyle(faulted ? Color.sbBad : Color.sbInk2)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(minHeight: 15)
+                .padding(.leading, 14.5)
             }
 
             if let rel = vis.relation {
@@ -989,7 +1008,7 @@ private struct ClusterNodeRow: View {
                     .padding(.leading, 14.5)
             }
         }
-        .sbListRow(faulted: faulted, highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
+        .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         // Cluster nodes ONLY allow logs, inspect, stats, and shell (never start/stop/restart/delete).
@@ -1015,7 +1034,7 @@ private struct MachineRowCard: View {
     var body: some View {
         let id = SwitchboardResourceID.machine(machine.name)
         let busy = store.isBusy("machine " + machine.name)
-        let vis = store.visualState(for: id, faulted: false, searchableFields: [machine.name, machine.state, machine.ip, "vm", "machine"])
+        let vis = store.visualState(for: id, searchableFields: [machine.name, machine.state, machine.ip, "vm", "machine"])
         let showSecondary = hovering || rowFocused || vis.isSelected
 
         VStack(alignment: .leading, spacing: 4) {
@@ -1055,13 +1074,32 @@ private struct MachineRowCard: View {
             }
             .frame(minHeight: 22)
 
-            if !machine.metaSummary.isEmpty {
-                Text(machine.metaSummary)
-                    .font(SBFont.monoSmall)
-                    .foregroundStyle(Color.sbInk2)
-                    .lineLimit(1)
-                    .frame(minHeight: 15)
-                    .padding(.leading, 14.5)
+            let numericSpec = machine.specSummary
+            let trailingState = machine.stateSuffix
+
+            if !numericSpec.isEmpty || trailingState != nil {
+                HStack(spacing: 4) {
+                    if !numericSpec.isEmpty {
+                        Text(numericSpec)
+                            .font(SBFont.monoSmall)
+                            .foregroundStyle(Color.sbInk2)
+                            .lineLimit(1)
+                    }
+                    if !numericSpec.isEmpty, trailingState != nil {
+                        Text("·")
+                            .font(SBFont.secondary)
+                            .foregroundStyle(Color.sbInk2)
+                            .accessibilityHidden(true)
+                    }
+                    if let trailingState {
+                        Text(trailingState)
+                            .font(SBFont.secondary)
+                            .foregroundStyle(Color.sbInk2)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(minHeight: 15)
+                .padding(.leading, 14.5)
             }
 
             if let rel = vis.relation {
@@ -1069,7 +1107,7 @@ private struct MachineRowCard: View {
                     .padding(.leading, 14.5)
             }
         }
-        .sbListRow(faulted: false, highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
+        .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         .contextMenu {
@@ -1136,7 +1174,7 @@ private struct Column03VolumesImages: View {
                             Spacer(minLength: 4)
 
                             Text("\(mountedVols) mounted · \(unusedVols) unused")
-                                .font(SBFont.monoSmall)
+                                .font(SBFont.secondary.monospacedDigit())
                                 .foregroundStyle(Color.sbInk2)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
@@ -1300,7 +1338,7 @@ private struct VolumePillRow: View {
     var body: some View {
         let vol = summary.volume
         let id = SwitchboardResourceID.volume(vol.name)
-        let vis = store.visualState(for: id, faulted: false, searchableFields: [vol.name, summary.mountSummary, "vol"])
+        let vis = store.visualState(for: id, searchableFields: [vol.name, summary.mountSummary, "vol"])
         let showSecondary = hovering || rowFocused || vis.isSelected
         let busy = store.isBusy("volume " + vol.name)
 
@@ -1389,7 +1427,7 @@ private struct ImageCompactCard: View {
         let id = SwitchboardResourceID.image(img.reference)
         let displayName = store.displayName(for: id)
         let busy = store.isBusy("image " + img.reference)
-        let vis = store.visualState(for: id, faulted: false, searchableFields: [img.reference, displayName, entry.usageDetail, "img"])
+        let vis = store.visualState(for: id, searchableFields: [img.reference, displayName, entry.usageDetail, "img"])
         let showSecondary = hovering || rowFocused || vis.isSelected
 
         HStack(spacing: 6) {
@@ -1459,7 +1497,7 @@ private struct UnusedImagesGroupRow: View {
     @ViewState<Bool> private var hovering = false
 
     var body: some View {
-        let vis = store.visualState(for: .unusedImages, faulted: false, searchableFields: unused.map(\.reference) + ["unused", "img"])
+        let vis = store.visualState(for: .unusedImages, searchableFields: unused.map(\.reference) + ["unused", "img"])
         let sizeText = reclaimBytes > 0 ? SystemDiskUsage.formatCompact(reclaimBytes) : ""
 
         VStack(alignment: .leading, spacing: 4) {
@@ -1523,7 +1561,7 @@ private struct UnusedImageItemRow: View {
         let id = SwitchboardResourceID.image(image.reference)
         let displayName = store.displayName(for: id)
         let busy = store.isBusy("image " + image.reference)
-        let vis = store.visualState(for: id, faulted: false, searchableFields: [image.reference, displayName, "img", "unused"])
+        let vis = store.visualState(for: id, searchableFields: [image.reference, displayName, "img", "unused"])
         let showSecondary = hovering || rowFocused || vis.isSelected
 
         VStack(alignment: .leading, spacing: 3) {
@@ -1628,7 +1666,7 @@ struct SeamTraceBar: View {
                                     showAllLinks.toggle()
                                 } label: {
                                     Text("+\(hiddenCount) more")
-                                        .font(SBFont.monoSmallMedium)
+                                        .font(SBFont.secondaryMedium)
                                         .foregroundStyle(Color.sbAccent)
                                 }
                                 .fixedSize()
@@ -1700,7 +1738,7 @@ struct SeamTraceBar: View {
                             SBTag(text: link.id.code)
                             if !parts.prefix.isEmpty {
                                 Text(parts.prefix)
-                                    .font(SBFont.monoSmall)
+                                    .font(SBFont.secondary)
                                     .foregroundStyle(Color.sbAccent)
                             }
                             Text(parts.target)
@@ -1709,7 +1747,7 @@ struct SeamTraceBar: View {
                                 .lineLimit(1)
                             if !parts.suffix.isEmpty {
                                 Text(parts.suffix)
-                                    .font(SBFont.monoSmall)
+                                    .font(SBFont.secondary)
                                     .foregroundStyle(Color.sbInk2)
                                     .lineLimit(1)
                             }
@@ -1729,7 +1767,7 @@ struct SeamTraceBar: View {
 
     private func chipWidth(for link: SwitchboardTrace.Link) -> CGFloat {
         let parts = link.readableParts
-        let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let font = NSFont.systemFont(ofSize: 11, weight: .regular)
         let attrs: [NSAttributedString.Key: Any] = [.font: font]
         let pieces = [parts.prefix, parts.target, parts.suffix].filter { !$0.isEmpty }
         let textW = pieces.reduce(CGFloat(0)) { $0 + ceil(($1 as NSString).size(withAttributes: attrs).width) }
@@ -1739,7 +1777,7 @@ struct SeamTraceBar: View {
 
     private func moreChipWidth(maxCount: Int) -> CGFloat {
         let label = "+\(maxCount) more"
-        let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
         let textW = ceil((label as NSString).size(withAttributes: [.font: font]).width)
         return textW + 16
     }

@@ -329,9 +329,9 @@ enum SnapshotSampleData {
 /// - Live mode (`HARBOR_SNAPSHOT_DIR` only): sizes the main window to 1280x800 and 1440x900 in light and dark
 ///   appearances, waits for the first live refresh, writes the four PNGs, and exits.
 /// - Sample mode (`HARBOR_SNAPSHOT_DIR` + `HARBOR_SNAPSHOT_SAMPLE=1`): runs zero `container` commands, renders
-///   populated overview (fault strip + columns) at 1440x900 and 1280x800 plus active trace at 1440x900 in dark and
-///   light, writes `switchboard-sample-overview-{dark,light}.png`, `switchboard-sample-trace-{dark,light}.png`, and
-///   `switchboard-sample-overview-1280x800-{dark,light}.png`, and exits.
+///   populated overview (header issues button + columns + full-width logs deck) at 1440x900 and 1280x800 plus
+///   active trace at 1440x900 in dark and light, writes `switchboard-sample-overview-{dark,light}.png`,
+///   `switchboard-sample-trace-{dark,light}.png`, and `switchboard-sample-overview-1280x800-{dark,light}.png`, and exits.
 private struct SnapshotHookModifier: ViewModifier {
     let store: Store
     @ViewState<Bool> private var started = false
@@ -387,7 +387,7 @@ private struct SnapshotHookModifier: ViewModifier {
 
         let dirURL = ensureDirectory(directory)
 
-        // State 1: Populated overview with fault strip, multi-network containers, degraded cluster, VMs, volumes, images.
+        // State 1: Populated overview with header issues button, multi-network containers, degraded cluster, VMs, volumes, images.
         store.focus(.container("web-api"), subTab: .logsExec, noTrace: true)
         store.clearTrace()
         store.deckHeight = .std

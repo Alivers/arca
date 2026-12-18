@@ -236,6 +236,11 @@ public struct MachineRecord: Identifiable, Hashable, Sendable {
     public var running: Bool { state.lowercased() == "running" }
 
     public var metaSummary: String {
+        [specSummary, stateSuffix ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// The numeric part of `metaSummary` (CPUs, memory, and the short IP while running), set in monospace.
+    public var specSummary: String {
         var parts: [String] = []
         if !cpus.isEmpty {
             let raw = cpus.trimmingCharacters(in: .whitespaces)
@@ -244,12 +249,14 @@ public struct MachineRecord: Identifiable, Hashable, Sendable {
         }
         if !memory.isEmpty { parts.append(memory) }
         if running, !ip.isEmpty {
-            let short = ip.split(separator: ".").last.map { ".\($0)" } ?? ip
-            parts.append(short)
-        } else {
-            parts.append(state.lowercased())
+            parts.append(ip.split(separator: ".").last.map { ".\($0)" } ?? ip)
         }
         return parts.joined(separator: " · ")
+    }
+
+    /// The state word that ends `metaSummary` when no IP is shown, or nil.
+    public var stateSuffix: String? {
+        running && !ip.isEmpty ? nil : state.lowercased()
     }
 
     public init(name: String, state: String = "stopped", ip: String = "", cpus: String = "",
@@ -910,9 +917,32 @@ public enum SwitchboardTrace {
             links: links
         )
     }
+
+    /// Returns the Column 03 volume and image IDs directly related to a selected container.
+    /// Used to softly tint related Column 03 rows on container selection even when Signal Trace is off.
+    public static func relatedColumn03IDs(
+        for target: SwitchboardResourceID,
+        containers: [ContainerRow],
+        images: [ImageRow]
+    ) -> Set<SwitchboardResourceID> {
+        guard case .container(let id) = target,
+              let container = containers.first(where: { $0.id == id }) else {
+            return []
+        }
+        var related = Set<SwitchboardResourceID>()
+        for mount in container.details?.mounts ?? [] where mount.kind == "volume" && !mount.source.isEmpty {
+            related.insert(.volume(mount.source))
+        }
+        if let matchingImage = images.first(where: { ImageReference.sameImage($0.reference, container.image) }) {
+            related.insert(.image(matchingImage.reference))
+        } else if !container.image.isEmpty {
+            related.insert(.image(container.image))
+        }
+        return related
+    }
 }
 
-/// Real active runtime faults surfaced in the header badge and conditional Fault Strip.
+/// Real active runtime faults, counted by the header's `N issues` button and shown on their rows.
 public struct SwitchboardFault: Identifiable, Equatable, Sendable {
     public enum FixAction: Equatable, Sendable {
         case startEngine
@@ -946,6 +976,16 @@ public struct SwitchboardFault: Identifiable, Equatable, Sendable {
     /// Only `unknown` represents a container runtime fault.
     public static func isFaultedState(_ state: String) -> Bool {
         state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "unknown"
+    }
+
+    /// Formats a non-zero exit code (an Exec command's status; 1.8.0 container status carries none) with a hint where known.
+    public static func exitLabel(_ code: Int32) -> String {
+        code == 137 ? "exit 137 · often out of memory" : "exit \(code)"
+    }
+
+    /// Cause text shown in place of a faulted container row's address, or nil when the container is not faulted.
+    public static func containerCauseText(state: String) -> String? {
+        isFaultedState(state) ? "state unknown" : nil
     }
 
     public static func detect(
@@ -998,14 +1038,15 @@ public struct SwitchboardFault: Identifiable, Equatable, Sendable {
             return faults
         }
 
-        for ctr in containers where isFaultedState(ctr.state) {
+        for ctr in containers {
+            guard let cause = containerCauseText(state: ctr.state) else { continue }
             let target = SwitchboardResourceID.container(ctr.id)
             faults.append(SwitchboardFault(
                 id: "ctr-\(ctr.id)",
                 target: target,
                 code: "CTR",
                 name: ctr.name,
-                reason: "state unknown",
+                reason: cause,
                 primaryLabel: "Logs",
                 primaryAction: .focusLogs(target),
                 secondaryLabel: "Inspect",
