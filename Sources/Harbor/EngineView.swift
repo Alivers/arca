@@ -588,6 +588,8 @@ struct SettingsView: View {
                 }
             }
 
+            DockerHelperSection()
+
             SBFormSection(
                 title: "Apple Container CLI",
                 footer: "Every action runs this executable directly with argv arrays, never through a shell."
@@ -671,5 +673,66 @@ private struct PathField: View {
         let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
         if FileManager.default.fileExists(atPath: parent.path) { panel.directoryURL = parent }
         if panel.runModal() == .OK, let url = panel.url { path = url.path }
+    }
+}
+
+/// Settings → Terminal: the optional `docker` command that builds, pushes and tags with Apple Container.
+private struct DockerHelperSection: View {
+    @Environment(Store.self) private var store
+    @ViewState<String?> private var installed: String? = DockerHelperLink.installed
+    @ViewState<String?> private var problem: String? = nil
+
+    var body: some View {
+        SBFormSection(
+            title: "Terminal",
+            footer: "Turns docker build (and buildx build), docker push and docker tag into container commands, so images built from habit land in Apple Container. Other docker commands go to Docker when it is installed. Harbor never replaces another docker; while the link is in /opt/homebrew/bin, `brew install docker` can't link its own, so remove this first."
+        ) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("docker build uses Apple Container").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Text(status).font(SBFont.secondary).foregroundStyle(problem == nil ? Color.sbInk2 : Color.sbWarn)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                if installed == nil {
+                    Button("Install") { change(install: true) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .disabled(!DockerHelperLink.helperExists || DockerHelperLink.target == nil)
+                } else {
+                    if let installed, DockerHelperLink.isStale(installed) {
+                        Button("Reinstall") { change(install: true) }
+                            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                            .disabled(!DockerHelperLink.helperExists)
+                    }
+                    Button("Remove") { change(install: false) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                }
+            }
+        }
+    }
+
+    private var status: String {
+        if let problem { return problem }
+        if let installed, DockerHelperLink.isStale(installed) {
+            return "\(installed) points at a Harbor.app that moved or is gone. Reinstall links it to this one."
+        }
+        if let installed {
+            return "Installed at \(installed)" + (DockerHelperLink.needsPathNote(for: installed)
+                ? ". Add \((installed as NSString).deletingLastPathComponent) to PATH, before any other docker." : ".")
+        }
+        if !DockerHelperLink.helperExists { return "Not part of this Harbor build." }
+        guard let target = DockerHelperLink.target else { return "Not installed: another docker already sits in every folder Harbor would use." }
+        return "Not installed. Install links docker at \(target)."
+    }
+
+    private func change(install: Bool) {
+        do {
+            if install { _ = try DockerHelperLink.install() } else { try DockerHelperLink.remove() }
+            problem = nil
+            store.showToast(install ? "docker build now uses Apple Container" : "Removed Harbor's docker command")
+        } catch {
+            problem = error.localizedDescription
+        }
+        installed = DockerHelperLink.installed
     }
 }

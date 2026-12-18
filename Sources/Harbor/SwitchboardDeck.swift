@@ -1864,10 +1864,7 @@ private struct CreateDeckContent: View {
     }
 
     private var buildDraft: SwitchboardBuildDraft {
-        SwitchboardBuildDraft(
-            tag: store.buildDraftTag,
-            context: store.buildDraftContext
-        )
+        SwitchboardBuildDraft(folder: store.buildDraftFolder, command: store.buildDraftCommand)
     }
 
     private var validationProblem: String? {
@@ -1879,7 +1876,7 @@ private struct CreateDeckContent: View {
             let ref = store.pullDraftRef.trimmingCharacters(in: .whitespacesAndNewlines)
             return ImageReference.isValid(ref) ? nil : "Enter an OCI image reference, e.g. alpine:3.21."
         case .build:
-            return buildDraft.buildOptions().problem
+            return buildDraft.problem
         }
     }
 
@@ -1918,7 +1915,7 @@ private struct CreateDeckContent: View {
                     switch store.createSubMode {
                     case .run: store.present(.run(runDraft.runOptions()))
                     case .pull: store.present(.pull)
-                    case .build: store.present(.build(buildDraft.buildOptions()))
+                    case .build: store.present(.build(buildDraft.buildOptions() ?? BuildOptions(context: buildDraft.resolvedFolder)))
                     }
                 }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
@@ -1970,7 +1967,7 @@ private struct CreateDeckContent: View {
                                         .lineLimit(2)
                                 }
                                 Spacer(minLength: 4)
-                                Button(store.createSubMode.rawValue) { submit() }
+                                Button(submitTitle) { submit() }
                                     .buttonStyle(SBButtonStyle(tone: .primary))
                                     .disabled(validationProblem != nil)
                             }
@@ -2113,26 +2110,68 @@ private struct CreateDeckContent: View {
 
     private func buildFormFields() -> some View {
         @Bindable var bindable = store
-        return HStack(spacing: 10) {
-            deckField(label: "Image tag") {
-                TextField("Image tag", text: $bindable.buildDraftTag, prompt: Text("local/app:dev").foregroundStyle(Color.sbPlaceholder))
-                    .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+        let notes = buildDraft.notes
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                deckField(label: "Project folder") {
+                    HStack(spacing: 6) {
+                        TextField("Project folder", text: $bindable.buildDraftFolder, prompt: Text("~/code/app").foregroundStyle(Color.sbPlaceholder))
+                            .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                        Button("Choose…") { chooseBuildFolder() }
+                            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    }
+                }
+                if !store.recentBuilds.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Recent").font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                        Menu {
+                            ForEach(store.recentBuilds) { recent in
+                                Button("\(recent.tag) · \(URL(fileURLWithPath: recent.options.context).lastPathComponent)") {
+                                    store.buildDraftFolder = recent.options.context
+                                    store.buildDraftCommand = BuildCommandLine.render(recent.options, folder: recent.options.context)
+                                }
+                            }
+                        } label: {
+                            Text(store.recentBuilds[0].tag).font(SBFont.monoSmall).foregroundStyle(Color.sbInk).lineLimit(1)
+                        }
+                        .menuStyle(.button).buttonStyle(.plain).fixedSize()
+                        .padding(.horizontal, 8).frame(height: 27)
+                        .background(Color.sbControlFill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .help("Load a build Harbor ran before. ⌘K rebuild runs the newest one again.")
+                    }
+                    .frame(maxWidth: 200, alignment: .leading)
+                }
             }
-            deckField(label: "Build context directory") {
-                HStack(spacing: 6) {
-                    TextField("Context directory", text: $bindable.buildDraftContext, prompt: Text("/path/to/context").foregroundStyle(Color.sbPlaceholder))
-                        .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
-                    Button("Choose…") {
-                        let panel = NSOpenPanel()
-                        panel.canChooseDirectories = true; panel.canChooseFiles = false
-                        if panel.runModal() == .OK, let url = panel.url {
-                            store.buildDraftContext = url.path
+            deckField(label: "Build command (docker build, buildx build or container build; paths are relative to the folder)") {
+                TextField("Build command", text: $bindable.buildDraftCommand,
+                          prompt: Text(buildDraft.resolvedFolder.isEmpty ? "docker build -t app:dev ." : SwitchboardBuildDraft.defaultCommand(for: buildDraft.resolvedFolder))
+                            .foregroundStyle(Color.sbPlaceholder))
+                    .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                    .onSubmit { if validationProblem == nil { submit() } }
+            }
+            if !notes.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(notes, id: \.self) { note in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            SBStatusGlyph(status: .warn, size: 8, decorative: true)
+                            Text(note).font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 }
             }
         }
+    }
+
+    private func chooseBuildFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose the project folder"
+        panel.canChooseDirectories = true; panel.canChooseFiles = false
+        if !buildDraft.resolvedFolder.isEmpty { panel.directoryURL = URL(fileURLWithPath: buildDraft.resolvedFolder) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        store.buildDraftFolder = url.path
+        // A new project gets its own default tag rather than the previous project's command.
+        store.buildDraftCommand = ""
     }
 
     private func deckField<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
@@ -2156,8 +2195,17 @@ private struct CreateDeckContent: View {
             let mem = store.runDraftMemory.trimmingCharacters(in: .whitespaces)
             return "Attaches to \(store.runDraftNetwork) · \(cpus.isEmpty ? "2" : cpus) CPU / \(mem.isEmpty ? "512m" : mem)"
         case .pull: return "Adds OCI image to Column 03"
-        case .build: return "Builds via BuildKit (arm64)"
+        case .build:
+            guard let options = buildDraft.buildOptions() else { return "Builds via BuildKit" }
+            if let reason = options.terminalReason() { return reason + " Builds in Terminal." }
+            let platforms = options.platform.isEmpty ? "arm64" : options.platform.replacingOccurrences(of: "linux/", with: "")
+            return "Builds via BuildKit (\(platforms))" + (options.push ? ", then pushes" : "")
         }
+    }
+
+    private var submitTitle: String {
+        if store.createSubMode == .build, buildDraft.buildOptions()?.terminalReason() != nil { return "Build in Terminal ↗" }
+        return store.createSubMode.rawValue
     }
 
     private func submit() {
@@ -2178,7 +2226,8 @@ private struct CreateDeckContent: View {
             store.deckMode = .resource
         case .build:
             do {
-                try store.build(buildDraft.buildOptions())
+                guard let options = buildDraft.buildOptions() else { return }
+                try store.build(options, folder: buildDraft.resolvedFolder)
                 store.deckMode = .resource
             } catch {
                 store.report("Build image", error)

@@ -186,6 +186,8 @@ enum Preference {
     static let lastUpdateCheck = "lastUpdateCheck"
     static let latestRelease = "latestRelease"
     static let lastVisit = "lastVisitDate"
+    static let buildFolder = "buildFolder"
+    static let recentBuilds = "recentBuilds"
     static func enabled(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 }
 
@@ -290,8 +292,16 @@ struct SlowRefreshScope: OptionSet {
     var runDraftMemory = "512m"
     var runDraftEnv = ""
     var pullDraftRef = ""
-    var buildDraftTag = ""
-    var buildDraftContext = ""
+    /// New → Build: the project folder relative paths resolve in, and the command as the user types it.
+    var buildDraftFolder = UserDefaults.standard.string(forKey: Preference.buildFolder) ?? "" {
+        didSet { UserDefaults.standard.set(buildDraftFolder, forKey: Preference.buildFolder) }
+    }
+    var buildDraftCommand = ""
+    /// Builds that ran, newest first, for `rebuild` in ⌘K and the Build panel's Recent menu.
+    private(set) var recentBuilds: [RecentBuild] = UserDefaults.standard.data(forKey: Preference.recentBuilds)
+        .flatMap { try? JSONDecoder().decode([RecentBuild].self, from: $0) } ?? [] {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(recentBuilds), forKey: Preference.recentBuilds) }
+    }
 
     // Per-resource inline Exec console history (kept across tab switches)
     private(set) var execHistory: [SwitchboardResourceID: [ExecHistoryEntry]] = [:]
@@ -458,7 +468,8 @@ struct SlowRefreshScope: OptionSet {
     }
 
     var commandContext: SwitchboardCommandParser.Context {
-        SwitchboardCommandParser.Context(containers: containers, clusters: clusters, machines: machines)
+        SwitchboardCommandParser.Context(containers: containers, clusters: clusters, machines: machines,
+                                         buildFolder: buildDraftFolder, recentBuilds: recentBuilds)
     }
 
     var parsedCommand: SwitchboardCommandParser.Parsed? {
@@ -1432,11 +1443,39 @@ struct SlowRefreshScope: OptionSet {
     /// a builder that differs, so builds started without their own debug choice keep it on.
     var builderDebugRunning: Bool { builderStatus?.running == true && builderStatus?.debug == true }
     /// `keepBuilderDebug` adds `--debug` while `builderDebugRunning`; the Build form passes false, since its switch decides.
-    func build(_ options: BuildOptions, keepBuilderDebug: Bool = true) throws {
+    /// With `push`, each tag is pushed once the build succeeds. A build that needs the user's shell (environment
+    /// secrets, an SSH agent Harbor can't see) opens in Terminal instead, in `folder`.
+    func build(_ options: BuildOptions, folder: String? = nil, keepBuilderDebug: Bool = true) throws {
         var options = options
+        options.progress = "plain"
         if keepBuilderDebug && builderDebugRunning { options.debug = true }
         let arguments = try options.arguments()
-        perform("Build \(BuildOptions.entries(options.tags).first ?? "image")", command: config.nativeCommand(arguments), subject: "build " + options.context, timeout: 3600, target: .builder)
+        recentBuilds = RecentBuild.remember(options, in: recentBuilds)
+        if let folder, !folder.isEmpty { buildDraftFolder = folder }
+        if options.terminalReason() != nil {
+            options.progress = "auto"
+            var command = config.nativeCommand(options.commandArguments())
+            command.directory = folder.flatMap { $0.isEmpty ? nil : $0 } ?? options.context
+            openInTerminal(command, title: "Build in Terminal")
+            if options.push { showToast("Terminal runs the build; push the image from Column 03 once it's done") }
+            return
+        }
+        let tag = BuildOptions.entries(options.tags).first ?? "image"
+        let pushes = options.pushArguments()
+        run(options.push ? "Build and push \(tag)" : "Build \(tag)", subject: "build " + options.context,
+            cliPreview: SwitchboardCommandParser.buildPreview(options), target: .builder) { [self] job in
+            try await stream(config.nativeCommand(arguments), into: job, timeout: 3600)
+            for push in pushes {
+                job.note("$ container " + push.map(Command.quote).joined(separator: " "))
+                try await stream(config.nativeCommand(push), into: job, timeout: 3600)
+            }
+        }
+    }
+    /// Fills New → Build and shows it.
+    func openBuild(folder: String? = nil, command: String = "") {
+        if let folder, !folder.isEmpty { buildDraftFolder = folder }
+        buildDraftCommand = command
+        openCreate(mode: .build)
     }
     func tag(_ image: ImageRow, as target: String) {
         perform("Tag \(target)", command: config.nativeCommand(["image", "tag", image.reference, target]), subject: "image " + target, target: .image(target))
@@ -1592,23 +1631,13 @@ struct SlowRefreshScope: OptionSet {
             }
         case .pullImage(let ref):
             pull(ref)
-        case .buildImage(let tag, let ctx):
-            let resolvedCtx = (ctx as NSString).expandingTildeInPath
-            var opts = BuildOptions(context: resolvedCtx)
-            opts.tags = [tag]
-            // A relative context such as `.` would resolve against the app's own working directory (usually `/`), not a
-            // project folder, so only an absolute folder builds directly; anything else opens the Build form.
-            if resolvedCtx.hasPrefix("/"), opts.problem == nil {
-                do {
-                    try build(opts)
-                } catch {
-                    report("Build \(tag)", error)
-                    showToast(error.localizedDescription)
-                }
-            } else {
-                buildDraftTag = tag; buildDraftContext = resolvedCtx.hasPrefix("/") ? resolvedCtx : ""
-                openCreate(mode: .build)
+        case .build(let options):
+            do { try build(options) } catch {
+                report("Build \(BuildOptions.entries(options.tags).first ?? "image")", error)
+                showToast(error.localizedDescription)
             }
+        case .openBuild(let folder, let command):
+            openBuild(folder: folder, command: command)
         case .startContainer(let id):
             if let c = containers.first(where: { $0.id == id }) { start(c) }
         case .stopContainer(let id):
@@ -1704,7 +1733,13 @@ struct SlowRefreshScope: OptionSet {
         }
         archives.forEach { loadImages(from: $0) }
         if !archives.isEmpty { col3Collapsed = false }
-        if let first = builds.first { present(.build(BuildOptions(dropped: first.path))) }
+        if let first = builds.first {
+            // A dropped folder is the project; a dropped Dockerfile builds its folder with that file.
+            let options = BuildOptions(dropped: first.path)
+            var command = "docker build -t " + BuildOptions.suggestedTag(for: options.context)
+            if !options.dockerfile.isEmpty { command += " -f " + Command.quote(URL(fileURLWithPath: options.dockerfile).lastPathComponent) }
+            openBuild(folder: options.context, command: command + " .")
+        }
         return !(archives.isEmpty && builds.isEmpty)
     }
 

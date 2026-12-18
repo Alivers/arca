@@ -1048,6 +1048,8 @@ enum CommandDropdownSearch {
             ("run nginx on 8080:80", "container run --detach --name nginx-8080 --publish 8080:80 nginx"),
             ("logs \(firstCtr)", "container logs -f \(firstCtr)"),
             ("pull alpine:latest", "container image pull alpine:latest"),
+            store.recentBuilds.first.map { ("rebuild \($0.tag)", SwitchboardCommandParser.buildPreview($0.options)) }
+                ?? ("docker build -t app:dev .", "container build --tag app:dev <project folder>"),
             ("shell \(firstCtr)", "container exec -it \(firstCtr) /bin/sh"),
             ("label:env=prod", "container list --all --label env=prod"),
             ("system df", "container system df"),
