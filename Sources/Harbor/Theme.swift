@@ -6,11 +6,11 @@ import AppKit
 // WCAG contrast verified in both dark and light appearances:
 //   - Dark: all text tokens (sbInk #FFFFFF, sbInk2 #B5BBC4, sbPlaceholder #8A919C, sbAccent #5CAFFF, sbOk #22D37F,
 //     sbWarn #FFD23F, sbBad #FF5C6C) clear >= 4.6:1 against every surface (canvas, well, surface, hover, selected,
-//     control fill/hover, soft fills); sbOnFill #02101E on sbFill #3B9EFF clears 6.87:1.
+//     control fill/hover, segment track/active, soft fills); sbOnFill #02101E on sbFill #3B9EFF clears 6.87:1.
 //   - Light: all text tokens (sbInk #0A0C10, sbInk2 #464E5A, sbPlaceholder #5F6773, sbAccent #005AD4, sbOk #0B7538,
 //     sbWarn #8C5B00, sbBad #C51D35) clear >= 4.6:1 against every surface including well, selected, control hover,
-//     and soft tints. The status inks are a shade darker than the #0E8A43/#8F5E00/#D1243B starting values, which fell
-//     to 3.6-4.5:1 on control hover. sbOnFill #FFFFFF on sbFill #0062E6 clears 5.40:1.
+//     segment track/active, and soft tints. The status inks are a shade darker than the #0E8A43/#8F5E00/#D1243B
+//     starting values, which fell to 3.6-4.5:1 on control hover. sbOnFill #FFFFFF on sbFill #0062E6 clears 5.40:1.
 //   - Red and yellow never decorate: no red/yellow row backgrounds, left bars, or buttons — only the small status glyph
 //     (triangle / diamond) and state text.
 
@@ -23,6 +23,11 @@ extension Color {
     static let sbSelected = Color(light: 0x0062E6, lightAlpha: 0.10, dark: 0x3B9EFF, darkAlpha: 0.15)
     static let sbControlFill = Color(light: 0xEFF1F4, dark: 0x1C1D21)
     static let sbControlHover = Color(light: 0xE4E7EC, dark: 0x26282D)
+    // Recessed segmented track below sbWell/sbSurface (#0C0D0F dark / #E8EBF0 light; sbInk2 10.06:1 / 7.04:1,
+    // sbInk 19.44:1 / 16.38:1) and elevated active thumb (#26282D dark / #FFFFFF light; sbInk 14.75:1 / 19.57:1,
+    // all text/status inks >= 4.64:1; thumb lifts 1.32:1 dark / 1.20:1 light above track).
+    static let sbSegmentTrack = Color(light: 0xE8EBF0, dark: 0x0C0D0F)
+    static let sbSegmentActive = Color(light: 0xFFFFFF, dark: 0x26282D)
 
     // MARK: Structural Lines (calm hairlines, rails, and borders)
     static let sbHairline = Color(light: 0x000000, lightAlpha: 0.08, dark: 0xFFFFFF, darkAlpha: 0.08)
@@ -450,6 +455,7 @@ struct SBSegmentButton: View {
     @ViewState<Bool> private var hovering = false
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
         Button(action: action) {
             Text(label)
                 .font(SBFont.buttonCompact)
@@ -457,9 +463,14 @@ struct SBSegmentButton: View {
                 .padding(.horizontal, 8)
                 .frame(height: 22)
                 .background(
-                    active ? Color.sbSurface : (hovering ? Color.sbControlFill : Color.clear),
-                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    active ? Color.sbSegmentActive : (hovering ? Color.sbHover : Color.clear),
+                    in: shape
                 )
+                .overlay {
+                    if active {
+                        shape.strokeBorder(Color.sbBorder, lineWidth: 1)
+                    }
+                }
                 .shadow(color: active ? Color.sbControlShadow : .clear, radius: 1, y: 0.5)
                 .contentShape(.rect)
         }
@@ -497,14 +508,16 @@ struct SBPillButton<Label: View>: View {
 /// Borderless compact kind code used in Deck header, pinned Deck tabs, Trace bar, Host popover, and ⌘K results.
 struct SBTag: View {
     let text: String
+    var fill: Color = .sbControlFill
+    var foreground: Color = .sbInk2
     var body: some View {
         Text(text)
             .font(SBFont.tag)
             .tracking(0.35)
-            .foregroundStyle(Color.sbInk2)
+            .foregroundStyle(foreground)
             .padding(.horizontal, 5)
             .frame(height: 16)
-            .background(Color.sbControlFill, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+            .background(fill, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
             .fixedSize()
     }
 }
@@ -598,11 +611,15 @@ enum SBHighlightState: Equatable {
 }
 
 extension View {
-    /// Borderless segmented control track matching the Switchboard calm grammar.
+    /// Recessed segmented control track matching the Switchboard calm grammar.
     func sbSegmentedTrack() -> some View {
-        self
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        return self
             .padding(2)
-            .background(Color.sbControlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(Color.sbSegmentTrack, in: shape)
+            .overlay {
+                shape.strokeBorder(Color.sbHairline, lineWidth: 1)
+            }
     }
 
     /// Calm box-free row surface for Columns 01, 02, and 03.
