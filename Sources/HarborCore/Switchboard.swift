@@ -169,7 +169,7 @@ public struct VolumeRecord: Identifiable, Hashable, Sendable {
         return driver.isEmpty ? "local" : driver
     }
 
-    /// Column 03 section heading derived from the volume drivers reported by `container volume list`.
+    /// Volumes section heading derived from the volume drivers reported by `container volume list`.
     /// Uses `VOLUMES · <DRIVER>` when all volumes share one driver (e.g. `VOLUMES · LOCAL`), or `VOLUMES` if empty/mixed.
     public static func sectionHeader(for volumes: [VolumeRecord]) -> String {
         let drivers = Set(volumes.map { $0.driver.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
@@ -918,9 +918,9 @@ public enum SwitchboardTrace {
         )
     }
 
-    /// Returns the Column 03 volume and image IDs directly related to a selected container.
-    /// Used to softly tint related Column 03 rows on container selection even when Signal Trace is off.
-    public static func relatedColumn03IDs(
+    /// Returns the Volumes & Images (Column 02) resource IDs directly related to a selected container.
+    /// Used to softly tint related storage rows on container selection even when Signal Trace is off.
+    public static func relatedStorageIDs(
         for target: SwitchboardResourceID,
         containers: [ContainerRow],
         images: [ImageRow]
@@ -2062,5 +2062,116 @@ public enum SwitchboardTraceBarLayout {
             count += 1
         }
         return count
+    }
+}
+
+/// Content-based identity for the three Switchboard columns (left-to-right: 01 containers, 02 storage, 03 clusters).
+public enum SwitchboardColumn: CaseIterable, Equatable, Hashable, Sendable {
+    case containers
+    case storage
+    case clusters
+}
+
+/// Pure collapse state, toggle rules, and fluid width allocation for the three Switchboard columns.
+public struct SwitchboardColumnLayout: Equatable, Sendable {
+    public private(set) var containersCollapsed: Bool
+    public private(set) var storageCollapsed: Bool
+    public private(set) var clustersCollapsed: Bool
+
+    public init(containersCollapsed: Bool = false, storageCollapsed: Bool = false, clustersCollapsed: Bool = false) {
+        if containersCollapsed && storageCollapsed && clustersCollapsed {
+            self.containersCollapsed = false
+            self.storageCollapsed = true
+            self.clustersCollapsed = true
+        } else {
+            self.containersCollapsed = containersCollapsed
+            self.storageCollapsed = storageCollapsed
+            self.clustersCollapsed = clustersCollapsed
+        }
+    }
+
+    public func isCollapsed(_ column: SwitchboardColumn) -> Bool {
+        switch column {
+        case .containers: containersCollapsed
+        case .storage: storageCollapsed
+        case .clusters: clustersCollapsed
+        }
+    }
+
+    /// Toggles `column` while keeping at least one column open.
+    /// Returns `false` when collapsing would close the last open column.
+    @discardableResult
+    public mutating func toggle(_ column: SwitchboardColumn) -> Bool {
+        setCollapsed(!isCollapsed(column), for: column)
+    }
+
+    /// Sets `column`'s collapsed state while keeping at least one column open.
+    /// Returns `false` when collapsing would close the last open column.
+    @discardableResult
+    public mutating func setCollapsed(_ collapsed: Bool, for column: SwitchboardColumn) -> Bool {
+        var next = self
+        switch column {
+        case .containers: next.containersCollapsed = collapsed
+        case .storage: next.storageCollapsed = collapsed
+        case .clusters: next.clustersCollapsed = collapsed
+        }
+        if next.containersCollapsed && next.storageCollapsed && next.clustersCollapsed {
+            return false
+        }
+        self = next
+        return true
+    }
+
+    public struct Widths: Equatable, Sendable {
+        public var containers: Double
+        public var storage: Double
+        public var clusters: Double
+
+        public init(containers: Double, storage: Double, clusters: Double) {
+            self.containers = containers
+            self.storage = storage
+            self.clusters = clusters
+        }
+    }
+
+    /// Computes horizontal column widths (01 containers, 02 storage, 03 clusters).
+    /// Volumes & Images (storage) is never the narrowest column at 1440×900 (and not cramped at 1280×800),
+    /// and absorbs the freed width when Clusters & VMs collapses.
+    public func widths(
+        totalWidth: Double,
+        railWidth: Double = 38,
+        columnGutter: Double = 16,
+        outerPadding: Double = 12
+    ) -> Widths {
+        let chrome = outerPadding * 2 + columnGutter * 2
+        let w = max(totalWidth - chrome, 600)
+        let r = railWidth
+        switch (containersCollapsed, storageCollapsed, clustersCollapsed) {
+        case (false, false, true):
+            // Clusters & VMs collapsed: Volumes & Images takes the freed width.
+            let containers = max(440, floor(w * 0.44))
+            let storage = max(320, w - containers - r)
+            return Widths(containers: containers, storage: storage, clusters: r)
+        case (true, false, false):
+            let avail = w - r
+            let clusters = floor(avail * 0.44)
+            return Widths(containers: r, storage: avail - clusters, clusters: clusters)
+        case (false, true, false):
+            let avail = w - r
+            let containers = floor(avail * 0.62)
+            return Widths(containers: containers, storage: r, clusters: avail - containers)
+        case (false, true, true):
+            return Widths(containers: w - 2 * r, storage: r, clusters: r)
+        case (true, false, true):
+            return Widths(containers: r, storage: w - 2 * r, clusters: r)
+        case (true, true, false):
+            return Widths(containers: r, storage: r, clusters: w - 2 * r)
+        default:
+            // All three open (all-collapsed is prevented by init/toggle/setCollapsed).
+            let containers = max(440, floor(w * 0.43))
+            let clusters = max(270, floor(w * 0.27))
+            let storage = max(300, w - containers - clusters)
+            return Widths(containers: containers, storage: storage, clusters: clusters)
+        }
     }
 }

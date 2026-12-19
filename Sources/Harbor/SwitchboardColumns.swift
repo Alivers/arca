@@ -13,43 +13,48 @@ struct SwitchboardColumnsView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let widths = computeColumnWidths(total: geo.size.width)
+            let widths = store.columnLayout.widths(
+                totalWidth: Double(geo.size.width),
+                railWidth: Double(railWidth),
+                columnGutter: Double(columnGutter),
+                outerPadding: Double(outerPadding)
+            )
             ZStack(alignment: .bottomTrailing) {
                 HStack(spacing: columnGutter) {
-                    if store.col1Collapsed {
+                    if store.containersCollapsed {
                         CollapsedColumnRail(
                             label: "01 · Containers (\(store.containers.count))",
                             expandGlyph: "»",
                             hasFault: store.containers.contains { SwitchboardFault.containerCauseText(state: $0.state) != nil }
-                        ) { store.toggleColumn(1) }
+                        ) { store.toggleColumn(.containers) }
                             .frame(width: railWidth)
                     } else {
-                        Column01NetworksContainers()
-                            .frame(width: widths.c1)
+                        NetworksContainersColumn()
+                            .frame(width: widths.containers)
                     }
 
-                    if store.col2Collapsed {
+                    if store.storageCollapsed {
                         CollapsedColumnRail(
-                            label: "02 · Clusters & VMs",
+                            label: "02 · Volumes & Images",
                             expandGlyph: "»",
-                            hasFault: store.clusters.contains { $0.state == .degraded }
-                        ) { store.toggleColumn(2) }
+                            hasFault: false
+                        ) { store.toggleColumn(.storage) }
                             .frame(width: railWidth)
                     } else {
-                        Column02ClustersMachines()
-                            .frame(width: widths.c2)
+                        VolumesImagesColumn()
+                            .frame(width: widths.storage)
                     }
 
-                    if store.col3Collapsed {
+                    if store.clustersCollapsed {
                         CollapsedColumnRail(
-                            label: "03 · Volumes & Images",
+                            label: "03 · Clusters & VMs",
                             expandGlyph: "«",
-                            hasFault: false
-                        ) { store.toggleColumn(3) }
+                            hasFault: store.clusters.contains { $0.state == .degraded }
+                        ) { store.toggleColumn(.clusters) }
                             .frame(width: railWidth)
                     } else {
-                        Column03VolumesImages()
-                            .frame(width: widths.c3)
+                        ClustersMachinesColumn()
+                            .frame(width: widths.clusters)
                     }
                 }
                 .padding(.horizontal, outerPadding)
@@ -88,41 +93,6 @@ struct SwitchboardColumnsView: View {
                     .accessibilityIdentifier("switchboard.toast")
                 }
             }
-        }
-    }
-
-    /// Column 03 is generously wider than Column 02 at 1440 (and 1280), and absorbs all freed width when Column 02 collapses.
-    private func computeColumnWidths(total: CGFloat) -> (c1: CGFloat, c2: CGFloat, c3: CGFloat) {
-        let chrome = outerPadding * 2 + columnGutter * 2
-        let w = max(total - chrome, 600)
-        let r = railWidth
-        switch (store.col1Collapsed, store.col2Collapsed, store.col3Collapsed) {
-        case (false, false, false):
-            let c1 = max(440, floor(w * 0.43))
-            let c2 = max(270, floor(w * 0.27))
-            let c3 = max(300, w - c1 - c2)
-            return (c1, c2, c3)
-        case (false, true, false):
-            // Column 02 collapsed: Column 03 takes the freed width!
-            let c1 = max(440, floor(w * 0.44))
-            let c3 = max(320, w - c1 - r)
-            return (c1, r, c3)
-        case (true, false, false):
-            let avail = w - r
-            let c2 = floor(avail * 0.44)
-            return (r, c2, avail - c2)
-        case (false, false, true):
-            let avail = w - r
-            let c1 = floor(avail * 0.62)
-            return (c1, avail - c1, r)
-        case (false, true, true):
-            return (w - 2 * r, r, r)
-        case (true, false, true):
-            return (r, w - 2 * r, r)
-        case (true, true, false):
-            return (r, r, w - 2 * r)
-        case (true, true, true):
-            return (w / 3, w / 3, w / 3)
         }
     }
 }
@@ -221,7 +191,7 @@ extension Store {
         }
 
         let dimmed: Bool = if filterByQuery { !qHit } else if trace != nil { !isTraced } else { false }
-        let isRelated = trace == nil && !filterByQuery && relatedSelectedColumn03.contains(id)
+        let isRelated = trace == nil && !filterByQuery && relatedSelectedStorage.contains(id)
 
         let isTraceOrigin = trace?.origin == id
         let highlight: SBHighlightState = if isFocused && isTraceOrigin {
@@ -241,7 +211,7 @@ extension Store {
 
 // MARK: - Column 01: Networks & Containers
 
-private struct Column01NetworksContainers: View {
+private struct NetworksContainersColumn: View {
     @Environment(Store.self) private var store
 
     var body: some View {
@@ -255,7 +225,7 @@ private struct Column01NetworksContainers: View {
                 meta: "\(upCount)/\(totalCount) running",
                 collapseHelp: "Collapse Networks & Containers"
             ) {
-                store.toggleColumn(1)
+                store.toggleColumn(.containers)
             } leadingExtra: {
                 HStack(spacing: 2) {
                     SBSegmentButton(label: "All \(totalCount)", active: store.containerFilter == .all) { store.containerFilter = .all }
@@ -690,19 +660,19 @@ private struct ContainerRowCard: View {
     }
 }
 
-// MARK: - Column 02: Clusters & Linux Machines
+// MARK: - Column 03: Clusters & Linux Machines
 
-private struct Column02ClustersMachines: View {
+private struct ClustersMachinesColumn: View {
     @Environment(Store.self) private var store
 
     var body: some View {
         VStack(spacing: 0) {
             ColumnHeaderBar(
-                title: "02 · Clusters & VMs",
+                title: "03 · Clusters & VMs",
                 meta: "\(store.runningClusterNodes)/\(store.totalClusterNodes) k8s · \(store.runningMachinesCount)/\(store.machines.count) VM",
                 collapseHelp: "Collapse Clusters & VMs"
             ) {
-                store.toggleColumn(2)
+                store.toggleColumn(.clusters)
             } leadingExtra: {
                 EmptyView()
             }
@@ -808,7 +778,7 @@ private struct Column02ClustersMachines: View {
             }
             .scrollIndicators(.automatic)
         }
-        .accessibilityIdentifier("switchboard.col2")
+        .accessibilityIdentifier("switchboard.col3")
     }
 }
 
@@ -1136,9 +1106,9 @@ private struct MachineRowCard: View {
     }
 }
 
-// MARK: - Column 03: Volumes & Images (All 4 Column 03 Improvements Applied)
+// MARK: - Column 02: Volumes & Images
 
-private struct Column03VolumesImages: View {
+private struct VolumesImagesColumn: View {
     @Environment(Store.self) private var store
 
     var body: some View {
@@ -1149,11 +1119,11 @@ private struct Column03VolumesImages: View {
 
         VStack(spacing: 0) {
             ColumnHeaderBar(
-                title: "03 · Volumes & Images",
+                title: "02 · Volumes & Images",
                 meta: "\(volSummaries.count) vol · \(store.images.count) img",
                 collapseHelp: "Collapse Volumes & Images"
             ) {
-                store.toggleColumn(3)
+                store.toggleColumn(.storage)
             } leadingExtra: {
                 EmptyView()
             }
@@ -1321,7 +1291,7 @@ private struct Column03VolumesImages: View {
             }
             .scrollIndicators(.automatic)
         }
-        .accessibilityIdentifier("switchboard.col3")
+        .accessibilityIdentifier("switchboard.col2")
     }
 
     private func confirmPruneUnusedImages() {

@@ -90,7 +90,7 @@ struct SwitchboardHeader: View {
                 if hasContainerFault {
                     Divider()
                     Button("Show issues in Column 01") {
-                        store.col1Collapsed = false
+                        store.setColumn(.containers, collapsed: false)
                         store.containerFilter = .issues
                     }
                 }

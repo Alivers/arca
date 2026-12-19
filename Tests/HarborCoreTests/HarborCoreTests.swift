@@ -1368,7 +1368,7 @@ final class HarborCoreTests {
         XCTAssertNil(SwitchboardFault.containerCauseText(state: "stopped"))
         XCTAssertNil(SwitchboardFault.containerCauseText(state: "running"))
 
-        // Column 03 related volumes & images for a selected container
+        // Storage (Column 02) related volumes & images for a selected container
         var details = ContainerDetails()
         details.mounts = [
             .init(kind: "volume", source: "pgdata", destination: "/var/lib/postgresql/data", readOnly: false),
@@ -1376,9 +1376,84 @@ final class HarborCoreTests {
         ]
         let pg = ContainerRow(id: "postgres", name: "postgres", image: "postgres:17", state: "running", status: "", ports: "", details: details)
         let img = ImageRow(reference: "docker.io/library/postgres:17", repository: "docker.io/library/postgres", tag: "17", digest: "sha256:abc", size: "438M")
-        let related = SwitchboardTrace.relatedColumn03IDs(for: .container("postgres"), containers: [pg], images: [img])
+        let related = SwitchboardTrace.relatedStorageIDs(for: .container("postgres"), containers: [pg], images: [img])
         XCTAssertEqual(related, [.volume("pgdata"), .image("docker.io/library/postgres:17")])
-        XCTAssertTrue(SwitchboardTrace.relatedColumn03IDs(for: .volume("pgdata"), containers: [pg], images: [img]).isEmpty)
+        XCTAssertTrue(SwitchboardTrace.relatedStorageIDs(for: .volume("pgdata"), containers: [pg], images: [img]).isEmpty)
+    }
+
+    func testSwitchboardColumnLayout() {
+        // Default launch state keeps all three columns open; launch-collapsed Clusters & VMs starts with clusters collapsed only.
+        let defaultLayout = SwitchboardColumnLayout()
+        XCTAssertFalse(defaultLayout.containersCollapsed)
+        XCTAssertFalse(defaultLayout.storageCollapsed)
+        XCTAssertFalse(defaultLayout.clustersCollapsed)
+
+        let launchCollapsed = SwitchboardColumnLayout(clustersCollapsed: true)
+        XCTAssertFalse(launchCollapsed.containersCollapsed)
+        XCTAssertFalse(launchCollapsed.storageCollapsed)
+        XCTAssertTrue(launchCollapsed.clustersCollapsed)
+
+        // Initializing with all three collapsed still keeps at least one column open.
+        let clamped = SwitchboardColumnLayout(containersCollapsed: true, storageCollapsed: true, clustersCollapsed: true)
+        XCTAssertFalse(clamped.containersCollapsed && clamped.storageCollapsed && clamped.clustersCollapsed)
+
+        // Toggle & setCollapsed enforce "keep at least one column open".
+        var layout = SwitchboardColumnLayout()
+        XCTAssertTrue(layout.toggle(.containers))
+        XCTAssertTrue(layout.containersCollapsed)
+        XCTAssertTrue(layout.toggle(.storage))
+        XCTAssertTrue(layout.storageCollapsed)
+        XCTAssertFalse(layout.toggle(.clusters))
+        XCTAssertFalse(layout.clustersCollapsed)
+        XCTAssertFalse(layout.setCollapsed(true, for: .clusters))
+        XCTAssertFalse(layout.clustersCollapsed)
+        XCTAssertTrue(layout.setCollapsed(false, for: .storage))
+        XCTAssertFalse(layout.storageCollapsed)
+        XCTAssertTrue(layout.setCollapsed(true, for: .clusters))
+        XCTAssertTrue(layout.clustersCollapsed)
+
+        // Width allocation across 1120 (min), 1280, and 1440 for every valid collapse combination.
+        let validCombinations: [(Bool, Bool, Bool)] = [
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+            (false, true, true),
+            (true, false, true),
+            (true, true, false)
+        ]
+        for width in [1120.0, 1280.0, 1440.0] {
+            let contentWidth = width - 56
+            let open = SwitchboardColumnLayout().widths(totalWidth: width)
+            XCTAssertGreaterThan(open.storage, open.clusters)
+            XCTAssertGreaterThan(open.containers, open.storage)
+            XCTAssertTrue(open.storage >= 300)
+
+            let noClusters = SwitchboardColumnLayout(clustersCollapsed: true).widths(totalWidth: width)
+            XCTAssertGreaterThan(noClusters.storage, open.storage + 200)
+
+            let noContainers = SwitchboardColumnLayout(containersCollapsed: true).widths(totalWidth: width)
+            XCTAssertGreaterThan(noContainers.storage, noContainers.clusters)
+
+            let noStorage = SwitchboardColumnLayout(storageCollapsed: true).widths(totalWidth: width)
+            XCTAssertGreaterThan(noStorage.containers, noStorage.clusters)
+
+            for (c1, c2, c3) in validCombinations {
+                let w = SwitchboardColumnLayout(containersCollapsed: c1, storageCollapsed: c2, clustersCollapsed: c3).widths(totalWidth: width)
+                XCTAssertEqual(w.containers + w.storage + w.clusters, contentWidth)
+                if c1 { XCTAssertEqual(w.containers, 38) } else { XCTAssertGreaterThan(w.containers, 38) }
+                if c2 { XCTAssertEqual(w.storage, 38) } else { XCTAssertGreaterThan(w.storage, 38) }
+                if c3 { XCTAssertEqual(w.clusters, 38) } else { XCTAssertGreaterThan(w.clusters, 38) }
+            }
+
+            // Single open column takes the full remaining width minus both rails.
+            let onlyContainers = SwitchboardColumnLayout(containersCollapsed: false, storageCollapsed: true, clustersCollapsed: true).widths(totalWidth: width)
+            XCTAssertEqual(onlyContainers.containers, contentWidth - 76)
+            let onlyStorage = SwitchboardColumnLayout(containersCollapsed: true, storageCollapsed: false, clustersCollapsed: true).widths(totalWidth: width)
+            XCTAssertEqual(onlyStorage.storage, contentWidth - 76)
+            let onlyClusters = SwitchboardColumnLayout(containersCollapsed: true, storageCollapsed: true, clustersCollapsed: false).widths(totalWidth: width)
+            XCTAssertEqual(onlyClusters.clusters, contentWidth - 76)
+        }
     }
 
     func testInspectSearchAndJSONPath() {
@@ -1487,9 +1562,10 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testSwitchboardOfflineResetPollTiersAndDropdownSelection()
         try suite.testSwitchboardFollowUpHelpers()
         try suite.testSwitchboardCrispHelpers()
+        suite.testSwitchboardColumnLayout()
         try suite.testDockerBuildCommandLines()
         try suite.testDockerCommandRoutes()
         suite.testInspectSearchAndJSONPath()
-        print("PASS: 44 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container Column 03 relation set), docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths")
+        print("PASS: 45 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths")
     }
 }

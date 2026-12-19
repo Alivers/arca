@@ -68,9 +68,9 @@ struct HarborCommands: Commands {
             Button("Refresh") { Task { await store.refresh(slowScope: .all) } }.keyboardShortcut("r")
         }
         CommandMenu("Switchboard") {
-            Button("Toggle column 01 · Networks & containers") { store.toggleColumn(1) }.keyboardShortcut("1")
-            Button("Toggle column 02 · Clusters & VMs") { store.toggleColumn(2) }.keyboardShortcut("2")
-            Button("Toggle column 03 · Volumes & images") { store.toggleColumn(3) }.keyboardShortcut("3")
+            Button("Toggle column 01 · Networks & containers") { store.toggleColumn(.containers) }.keyboardShortcut("1")
+            Button("Toggle column 02 · Volumes & images") { store.toggleColumn(.storage) }.keyboardShortcut("2")
+            Button("Toggle column 03 · Clusters & VMs") { store.toggleColumn(.clusters) }.keyboardShortcut("3")
             Divider()
             Button("Changes since last visit") { store.openUtility(.changes) }.keyboardShortcut("4")
             Button("Disk usage & cleanup") { store.openUtility(.disk) }.keyboardShortcut("5")
