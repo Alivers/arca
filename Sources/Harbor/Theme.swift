@@ -668,7 +668,7 @@ struct SBMicroChip<Label: View>: View {
 
 // MARK: - Liquid Glass Surface Modifiers (Centralized in Theme.swift)
 
-private struct SBGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
+private struct SBGlassSurfaceModifier<S: Shape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     let shape: S
@@ -685,8 +685,9 @@ private struct SBGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
             content
                 .background(fallbackFill, in: shape)
                 .overlay {
-                    shape.strokeBorder(contrast == .increased ? Color.sbWire : fallbackStroke, lineWidth: 1)
+                    shape.stroke(contrast == .increased ? Color.sbWire : fallbackStroke, lineWidth: 1)
                 }
+                .clipShape(shape)
         } else {
             let base: Glass = {
                 var g = Glass.regular
@@ -698,9 +699,24 @@ private struct SBGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
                 .glassEffect(base, in: shape)
                 .overlay {
                     if contrast == .increased {
-                        shape.strokeBorder(Color.sbWire, lineWidth: 1)
+                        shape.stroke(Color.sbWire, lineWidth: 1)
                     }
                 }
+        }
+    }
+}
+
+private struct SBChromeMaterialModifier: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let fallback: Color
+
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content.background(fallback)
+        } else {
+            content
+                .background(fallback.opacity(0.64))
+                .background(.bar)
         }
     }
 }
@@ -716,7 +732,7 @@ enum SBHighlightState: Equatable {
 extension View {
     /// Applies macOS 27 Liquid Glass on floating/overlay chrome while falling back cleanly to Crisp opaque
     /// surfaces whenever Reduce Transparency is enabled and reinforcing borders under Increase Contrast.
-    func sbGlassSurface<S: InsettableShape>(
+    func sbGlassSurface<S: Shape>(
         in shape: S,
         tint: Color? = nil,
         interactive: Bool = false,
@@ -732,18 +748,26 @@ extension View {
         ))
     }
 
-    /// Recessed segmented control track matching the Switchboard calm grammar.
+    /// Vibrant macOS chrome material composited softly with Crisp palette tokens, falling back to an
+    /// opaque neutral surface whenever Reduce Transparency is enabled.
+    func sbChromeMaterial(fallback: Color = .sbWell) -> some View {
+        modifier(SBChromeMaterialModifier(fallback: fallback))
+    }
+
+    /// Recessed segmented control track matching the Switchboard calm grammar with concentric corners.
     func sbSegmentedTrack() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(7)), isUniform: true)
         return self
             .padding(2)
             .background(Color.sbSegmentTrack, in: shape)
             .overlay {
-                shape.strokeBorder(Color.sbHairline, lineWidth: 1)
+                shape.stroke(Color.sbHairline, lineWidth: 1)
             }
+            .clipShape(shape)
+            .containerShape(.rect(cornerRadius: 7))
     }
 
-    /// Calm box-free row surface for Columns 01, 02, and 03.
+    /// Calm box-free row surface for Columns 01, 02, and 03 with concentric corner geometry.
     /// - Resting: transparent (separated from siblings by spacing and faint hairlines).
     /// - Hover and selection: background fill only (no heavy outline, no red fault fill or left bar).
     /// - Related Column 02 volume/image for a selected container: soft accent fill only.
@@ -755,7 +779,7 @@ extension View {
         hovering: Bool,
         verticalPadding: CGFloat = 5
     ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(6)), isUniform: true)
         let bg: Color = if highlight == .tracedOrigin {
             .sbAccentSelected
         } else if highlight == .traced || highlight == .related {
@@ -797,13 +821,13 @@ extension View {
             .clipShape(shape)
             .overlay {
                 if dashedUnused {
-                    shape.strokeBorder(dashedColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    shape.stroke(dashedColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 }
             }
     }
 
     /// Makes the full bounds of a row (including padding and gaps) tappable while inner Buttons take precedence.
-    func sbRowTap(cornerRadius: CGFloat = 4, _ action: @escaping () -> Void) -> some View {
+    func sbRowTap(cornerRadius: CGFloat = 6, _ action: @escaping () -> Void) -> some View {
         self
             .contentShape(.rect(cornerRadius: cornerRadius))
             .onTapGesture(perform: action)
@@ -811,7 +835,7 @@ extension View {
 
     /// Calm host tile in the Host Fabric popover (soft well fill; thin accent bar when highlighted).
     func sbHostTile(kind: SBIconKind, highlighted: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
         return self
             .padding(.horizontal, 10).padding(.vertical, 8)
             .background(highlighted ? Color.sbAccentSoft : Color.sbWell, in: shape)
@@ -821,6 +845,7 @@ extension View {
                 }
             }
             .clipShape(shape)
+            .containerShape(.rect(cornerRadius: 8))
     }
 }
 

@@ -241,7 +241,7 @@ struct OutputPanel: View {
     var showLineChrome: Bool? = nil
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(6)), isUniform: true)
         LogTextView(text: text, source: source, followsEnd: followsEnd, showLineChrome: showLineChrome)
             .overlay {
                 if text.isEmpty {
@@ -251,7 +251,8 @@ struct OutputPanel: View {
                 }
             }
             .background(Color.sbWell, in: shape)
-            .overlay { shape.strokeBorder(Color.sbBorder, lineWidth: 1).allowsHitTesting(false) }
+            .overlay { shape.stroke(Color.sbBorder, lineWidth: 1).allowsHitTesting(false) }
+            .clipShape(shape)
     }
 }
 
@@ -292,6 +293,7 @@ struct SBFormSection<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
         VStack(alignment: .leading, spacing: 6) {
             SBSectionHeader(title)
                 .padding(.horizontal, 2)
@@ -300,11 +302,12 @@ struct SBFormSection<Content: View>: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(Color.sbWell, in: shape)
             .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(Color.sbHairline, lineWidth: 1)
+                shape.stroke(Color.sbHairline, lineWidth: 1)
             }
+            .clipShape(shape)
+            .containerShape(.rect(cornerRadius: 8))
             if let footer, !footer.isEmpty {
                 Text(footer)
                     .font(SBFont.secondary)
@@ -348,6 +351,7 @@ struct SBFormTextField: View {
     }
 
     var body: some View {
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(5)), isUniform: true)
         TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(Color.sbPlaceholder))
             .textFieldStyle(.plain)
             .font(monospaced ? SBFont.mono : SBFont.body)
@@ -355,10 +359,10 @@ struct SBFormTextField: View {
             .padding(.horizontal, 8)
             .frame(height: 27)
             .frame(maxWidth: .infinity)
-            .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .background(Color.sbSurface, in: shape)
             .overlay {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(Color.sbBorder, lineWidth: 1)
+                shape.stroke(Color.sbBorder, lineWidth: 1)
             }
+            .clipShape(shape)
     }
 }

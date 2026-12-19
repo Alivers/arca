@@ -41,7 +41,7 @@ struct WorkbenchDeckView: View {
         }
         .frame(height: deckHeightPx)
         .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: store.deckHeight)
-        .background(Color.sbWell)
+        .sbChromeMaterial(fallback: .sbWell)
         .overlay(alignment: .top) {
             if store.activeTrace == nil {
                 Rectangle().fill(Color.sbDivider).frame(height: 1)
@@ -130,11 +130,9 @@ struct WorkbenchDeckView: View {
         }
         .padding(.trailing, 12)
         .frame(height: 34)
-        .background {
-            Color.sbWell
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(Color.sbDivider).frame(height: 1)
-                }
+        .sbChromeMaterial(fallback: .sbWell)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.sbDivider).frame(height: 1)
         }
         .onChange(of: store.pinnedTabs) { _, newTabs in
             if let hovered = hoveredTabID, !newTabs.contains(hovered) {
@@ -2030,7 +2028,7 @@ private struct DiskDeckContent: View {
         buttonLabel: String,
         action: @escaping () -> Void
     ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text(title).font(SBFont.bodySemibold).foregroundStyle(Color.sbInk).lineLimit(1)
@@ -2071,11 +2069,13 @@ private struct DiskDeckContent: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Color.sbSurface, in: shape)
         .overlay {
-            shape.strokeBorder(
+            shape.stroke(
                 hasReclaimable ? Color.sbBorder : Color.sbHairline,
                 style: hasReclaimable ? StrokeStyle(lineWidth: 1, dash: [4, 3]) : StrokeStyle(lineWidth: 1)
             )
         }
+        .clipShape(shape)
+        .containerShape(.rect(cornerRadius: 8))
     }
 }
 
@@ -2209,10 +2209,13 @@ private struct CreateDeckContent: View {
                         }
                         .padding(11)
                         .frame(width: previewW, alignment: .leading)
-                        .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(Color.sbWell, in: ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.sbHairline, lineWidth: 1)
+                            ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
+                                .stroke(Color.sbHairline, lineWidth: 1)
                         }
+                        .clipShape(ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true))
+                        .containerShape(.rect(cornerRadius: 8))
                     }
                     .padding(.horizontal, 14).padding(.vertical, 10)
                 }

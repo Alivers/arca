@@ -127,8 +127,13 @@ private struct CollapsedColumnRail: View {
         }
         .padding(.top, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .sbGlassSurface(in: RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, fallbackFill: .sbWell, fallbackStroke: .sbHairline)
-        .sbRowTap(cornerRadius: 8, onExpand)
+        .sbGlassSurface(
+            in: ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true),
+            interactive: true,
+            fallbackFill: .sbWell,
+            fallbackStroke: .sbHairline
+        )
+        .sbRowTap(cornerRadius: 10, onExpand)
         .padding(.vertical, 6)
     }
 }
@@ -713,7 +718,8 @@ private struct ClustersMachinesColumn: View {
                                     .disabled(!store.engine.isRunning)
                             }
                             .padding(10)
-                            .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .background(Color.sbWell, in: ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true))
+                            .containerShape(.rect(cornerRadius: 8))
                         } else {
                             VStack(alignment: .leading, spacing: 12) {
                                 ForEach(store.clusters) { cluster in
@@ -762,7 +768,8 @@ private struct ClustersMachinesColumn: View {
                                 }
                             }
                             .padding(10)
-                            .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .background(Color.sbWell, in: ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true))
+                            .containerShape(.rect(cornerRadius: 8))
                         } else {
                             VStack(spacing: 2) {
                                 ForEach(Array(store.machines.enumerated()), id: \.element.id) { idx, vm in
