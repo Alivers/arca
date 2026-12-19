@@ -1237,23 +1237,22 @@ struct AppearanceSegmentedControl: View {
     }
 
     var body: some View {
-        let content = GlassEffectContainer(spacing: 2) {
-            HStack(spacing: 2) {
-                ForEach(AppAppearance.allCases) { mode in
-                    AppearanceSegmentItem(mode: mode, active: current == mode, compact: compact, inToolbar: inToolbar, namespace: appearanceNS) {
-                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0.02)) {
-                            appearanceRaw = mode.rawValue
-                            mode.apply()
-                        }
+        let row = HStack(spacing: 2) {
+            ForEach(AppAppearance.allCases) { mode in
+                AppearanceSegmentItem(mode: mode, active: current == mode, compact: compact, inToolbar: inToolbar, namespace: appearanceNS) {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0.02)) {
+                        appearanceRaw = mode.rawValue
+                        mode.apply()
                     }
                 }
             }
         }
         Group {
             if inToolbar {
-                content
+                row
             } else {
-                content.sbSegmentedTrack()
+                GlassEffectContainer(spacing: 2) { row }
+                    .sbSegmentedTrack()
             }
         }
         .fixedSize()
@@ -1271,7 +1270,6 @@ private struct AppearanceSegmentItem: View {
     let namespace: Namespace.ID
     let action: () -> Void
     @ViewState<Bool> private var hovering = false
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let cornerRadius: CGFloat = inToolbar ? 10 : 4.5
@@ -1291,25 +1289,14 @@ private struct AppearanceSegmentItem: View {
             .foregroundStyle(active || hovering ? Color.sbInk : Color.sbInk2)
             .padding(.horizontal, compact ? 6 : 8)
             .frame(height: compact ? 20 : 22)
-            .background {
-                if active {
-                    if !reduceTransparency && !SnapshotMode.usesOpaqueFallback {
-                        shape
-                            .fill(Color.clear)
-                            .glassEffect(.regular.interactive(), in: shape)
-                            .glassEffectID("sb.appearance.active", in: namespace)
-                            .matchedGeometryEffect(id: "sb.appearance.active", in: namespace)
-                    } else {
-                        shape
-                            .fill(Color.sbSegmentActive)
-                            .overlay { shape.strokeBorder(Color.sbBorder, lineWidth: 1) }
-                            .shadow(color: Color.sbControlShadow, radius: 1, y: 0.5)
-                            .matchedGeometryEffect(id: "sb.appearance.active", in: namespace)
-                    }
-                } else if hovering {
-                    shape.fill(Color.sbHover)
-                }
-            }
+            .modifier(SBSegmentThumbModifier(
+                active: active,
+                hovering: hovering,
+                inToolbar: inToolbar,
+                shape: shape,
+                namespace: namespace,
+                id: "sb.appearance.active"
+            ))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

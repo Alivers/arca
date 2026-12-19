@@ -410,13 +410,70 @@ struct SBSegmentedGroup<Content: View>: View {
     }
 }
 
+/// Applies a Liquid Glass or Crisp opaque active thumb directly onto a segmented control label so the
+/// label is always composited above the glass surface in active and inactive windows, Light and Dark modes,
+/// Reduce Transparency, and Increase Contrast.
+struct SBSegmentThumbModifier<S: Shape>: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let active: Bool
+    let hovering: Bool
+    var inToolbar: Bool = false
+    let shape: S
+    let namespace: Namespace.ID?
+    let id: String
+
+    func body(content: Content) -> some View {
+        let useGlass = active && !inToolbar && !reduceTransparency && !SnapshotMode.usesOpaqueFallback
+        if useGlass {
+            let glass = Glass.regular.tint(Color.sbSegmentActive.opacity(0.45)).interactive()
+            if let namespace {
+                content
+                    .glassEffect(glass, in: shape)
+                    .glassEffectID(id, in: namespace)
+                    .overlay {
+                        if contrast == .increased {
+                            shape.stroke(Color.sbWire, lineWidth: 1)
+                        }
+                    }
+            } else {
+                content
+                    .glassEffect(glass, in: shape)
+                    .overlay {
+                        if contrast == .increased {
+                            shape.stroke(Color.sbWire, lineWidth: 1)
+                        }
+                    }
+            }
+        } else {
+            content
+                .background {
+                    if active {
+                        let thumb = shape
+                            .fill(Color.sbSegmentActive)
+                            .overlay {
+                                shape.stroke(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1)
+                            }
+                            .shadow(color: Color.sbControlShadow, radius: 1, y: 0.5)
+                        if let namespace {
+                            thumb.matchedGeometryEffect(id: id, in: namespace)
+                        } else {
+                            thumb
+                        }
+                    } else if hovering {
+                        shape.fill(Color.sbHover)
+                    }
+                }
+        }
+    }
+}
+
 struct SBSegmentButton: View {
     let label: String
     let active: Bool
     let action: () -> Void
     @ViewState<Bool> private var hovering = false
     @Environment(\.sbSegmentNamespace) private var namespace
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -431,45 +488,18 @@ struct SBSegmentButton: View {
                 .foregroundStyle(active || hovering ? Color.sbInk : Color.sbInk2)
                 .padding(.horizontal, 8)
                 .frame(height: 22)
-                .background {
-                    if active {
-                        activeThumb(shape: shape)
-                    } else if hovering {
-                        shape.fill(Color.sbHover)
-                    }
-                }
+                .modifier(SBSegmentThumbModifier(
+                    active: active,
+                    hovering: hovering,
+                    shape: shape,
+                    namespace: namespace,
+                    id: "sb.segment.active"
+                ))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .accessibilityAddTraits(active ? .isSelected : [])
-    }
-
-    @ViewBuilder
-    private func activeThumb(shape: RoundedRectangle) -> some View {
-        let useGlass = !reduceTransparency && !SnapshotMode.usesOpaqueFallback
-        if useGlass {
-            let thumb = shape
-                .fill(Color.clear)
-                .glassEffect(.regular.interactive(), in: shape)
-            if let namespace {
-                thumb
-                    .glassEffectID("sb.segment.active", in: namespace)
-                    .matchedGeometryEffect(id: "sb.segment.active", in: namespace)
-            } else {
-                thumb
-            }
-        } else {
-            let thumb = shape
-                .fill(Color.sbSegmentActive)
-                .overlay { shape.strokeBorder(Color.sbBorder, lineWidth: 1) }
-                .shadow(color: Color.sbControlShadow, radius: 1, y: 0.5)
-            if let namespace {
-                thumb.matchedGeometryEffect(id: "sb.segment.active", in: namespace)
-            } else {
-                thumb
-            }
-        }
     }
 }
 
