@@ -130,7 +130,7 @@ struct WorkbenchDeckView: View {
         }
         .padding(.trailing, 12)
         .frame(height: 34)
-        .sbChromeMaterial(fallback: .sbWell)
+        // The whole Deck already sits on `sbChromeMaterial`; a second layer here would tint the tab bar differently.
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.sbDivider).frame(height: 1)
         }
@@ -189,6 +189,7 @@ private struct PinnedTabItem: View {
             }
             .buttonStyle(.plain)
             .focused($tabFocused)
+            .focusEffectDisabled()
             .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             if showClose {
@@ -208,6 +209,7 @@ private struct PinnedTabItem: View {
                 }
                 .buttonStyle(.plain)
                 .focused($closeFocused)
+                .focusEffectDisabled()
                 .onHover { closeHovering = $0 }
                 .padding(.trailing, 6)
                 .accessibilityLabel("Close \(title) tab")

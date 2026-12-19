@@ -370,6 +370,8 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var refreshQueued = false
     @ObservationIgnored private var seededInitialSelection = false
     @ObservationIgnored var versionPath = ""
+    /// The Switchboard window (set by `RootView`); Find only acts while it or one of its sheets is key.
+    @ObservationIgnored weak var mainWindow: NSWindow?
     @ObservationIgnored var lastUpdateCheck = UserDefaults.standard.object(forKey: Preference.lastUpdateCheck) as? Date ?? .distantPast
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var toastToken = 0
@@ -798,9 +800,9 @@ struct SlowRefreshScope: OptionSet {
     }
 
     /// ⌘F / ⌘G / ⇧⌘G go to the Deck's Inspect search or log filter while one shows, else to the system find bar of
-    /// a focused output text view (job output), else ⌘F focuses ⌘K. Ignored while the Settings window is key.
+    /// a focused output text view (job output), else ⌘F focuses ⌘K. Ignored while another window (Settings) is key.
     func find(_ command: FindCommand) {
-        if NSApp.keyWindow?.identifier?.rawValue == "com_apple_SwiftUI_Settings_window" { return }
+        if let main = mainWindow, let key = NSApp.keyWindow, key !== main, key.sheetParent !== main { return }
         let tabs = activeTarget.supportedDeckTabs
         let subTab = tabs.contains(deckSubTab) ? deckSubTab : (tabs.first ?? .overview)
         if sheet == nil, deckMode == .resource, subTab == .inspect || subTab == .logsExec {

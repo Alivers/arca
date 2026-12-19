@@ -366,6 +366,7 @@ private struct NetworkRailSection: View {
                 }
                 .buttonStyle(.plain)
                 .focused($headerFocused)
+                .focusEffectDisabled()
 
                 Button("+ Run") {
                     store.openCreate(mode: .run, network: network.name)
@@ -502,6 +503,7 @@ private struct ContainerRowCard: View {
                 }
                 .buttonStyle(.plain)
                 .focused($rowFocused)
+                .focusEffectDisabled()
 
                 if container.running, let hist = store.liveMetrics[container.id]?.history, hist.count >= 2 {
                     SBSparkline(points: hist, color: .sbOk)
@@ -844,6 +846,7 @@ private struct ClusterCardView: View {
                     }
                     .buttonStyle(.plain)
                     .focused($rowFocused)
+                    .focusEffectDisabled()
 
                     if hovering || rowFocused || vis.isSelected {
                         Button("Delete") {
@@ -965,6 +968,7 @@ private struct ClusterNodeRow: View {
                 }
                 .buttonStyle(.plain)
                 .focused($rowFocused)
+                .focusEffectDisabled()
 
                 if showSecondary && node.running {
                     Button("Shell") { store.openNodeShell(node.name) }
@@ -1052,6 +1056,7 @@ private struct MachineRowCard: View {
                 }
                 .buttonStyle(.plain)
                 .focused($rowFocused)
+                .focusEffectDisabled()
 
                 if showSecondary {
                     Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
@@ -1369,6 +1374,7 @@ private struct VolumePillRow: View {
             }
             .buttonStyle(.plain)
             .focused($rowFocused)
+            .focusEffectDisabled()
 
             if !summary.isMounted {
                 Button(busy ? "…" : "Delete") {
@@ -1457,6 +1463,7 @@ private struct ImageCompactCard: View {
             }
             .buttonStyle(.plain)
             .focused($rowFocused)
+            .focusEffectDisabled()
 
             if showSecondary && !entry.usedByCluster {
                 Button("Run") { store.openCreate(mode: .run, image: img.reference) }
@@ -1534,6 +1541,7 @@ private struct UnusedImagesGroupRow: View {
                 }
                 .buttonStyle(.plain)
                 .focused($rowFocused)
+                .focusEffectDisabled()
 
                 let pruneBusy = store.isBusy("prune-images") || store.isBusy("prune-all")
                 Button("Prune", action: onPrune)
@@ -1597,6 +1605,7 @@ private struct UnusedImageItemRow: View {
                 }
                 .buttonStyle(.plain)
                 .focused($rowFocused)
+                .focusEffectDisabled()
 
                 if showSecondary {
                     Button("Run") { store.openCreate(mode: .run, image: image.reference) }

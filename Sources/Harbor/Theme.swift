@@ -91,8 +91,8 @@ extension NSColor {
     static let sbFindCurrentNS = sbDynamic(light: 0x0062E6, lightAlpha: 0.38, dark: 0x3B9EFF, darkAlpha: 0.50)
 }
 
-// MARK: - Typography Scale (Semantic macOS text styles: 13 pt .body, 12 pt .callout, 11 pt .subheadline, 10 pt .caption)
-// Preserves Harbor's compact default density while participating in macOS Dynamic Type scaling.
+// MARK: - Typography Scale (macOS text styles: 13 pt .body, 12 pt .callout, 11 pt .subheadline; fixed 11.5 / 10.5 pt where
+// Harbor's compact density sits between two styles: buttons, the default monospace, and kind tags)
 
 enum SBFont {
     static let wordmark = Font.system(.body, weight: .semibold)
@@ -103,16 +103,16 @@ enum SBFont {
     static let body = Font.system(.callout, weight: .regular)
     static let bodyMedium = Font.system(.callout, weight: .medium)
     static let bodySemibold = Font.system(.callout, weight: .semibold)
-    static let button = Font.system(.callout, weight: .medium)
+    static let button = Font.system(size: 11.5, weight: .medium)
     static let buttonCompact = Font.system(.subheadline, weight: .medium)
-    static let mono = Font.system(.subheadline, design: .monospaced, weight: .regular).monospacedDigit()
-    static let monoMedium = Font.system(.subheadline, design: .monospaced, weight: .medium).monospacedDigit()
+    static let mono = Font.system(size: 11.5, weight: .regular, design: .monospaced).monospacedDigit()
+    static let monoMedium = Font.system(size: 11.5, weight: .medium, design: .monospaced).monospacedDigit()
     static let monoSmall = Font.system(.subheadline, design: .monospaced, weight: .regular).monospacedDigit()
     static let monoSmallMedium = Font.system(.subheadline, design: .monospaced, weight: .medium).monospacedDigit()
     static let secondary = Font.system(.subheadline, weight: .regular)
     static let secondaryMedium = Font.system(.subheadline, weight: .medium)
     static let sectionTitle = Font.system(.subheadline, weight: .semibold)
-    static let tag = Font.system(.caption, weight: .semibold)
+    static let tag = Font.system(size: 10.5, weight: .semibold)
 }
 
 /// Unified uppercase sans style (11 pt semibold, 0.06em tracking) for every column and section header across Switchboard.
@@ -514,6 +514,7 @@ struct SBSegmentButton: View {
         }
         .buttonStyle(.plain)
         .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -545,6 +546,7 @@ struct SBPillButton<Label: View>: View {
         }
         .buttonStyle(.plain)
         .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -609,6 +611,7 @@ struct SBInlineMetaLink: View {
                 }
                 .buttonStyle(.plain)
                 .focused($isFocused)
+                .focusEffectDisabled()
                 .onHover { hovering = $0 }
             } else {
                 Text(text)
@@ -657,6 +660,7 @@ struct SBMicroChip<Label: View>: View {
         }
         .buttonStyle(.plain)
         .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
     }
 }
@@ -841,6 +845,7 @@ enum SBHighlightState: Equatable {
 
 extension View {
     /// Draws a visible keyboard focus ring matching the Crisp blue accent (thicker under Increase Contrast).
+    /// Pair it with `.focusEffectDisabled()` on the focusable view so the system does not draw a second ring.
     func sbFocusRing<S: Shape>(_ focused: Bool, in shape: S) -> some View {
         modifier(SBFocusRingModifier(focused: focused, shape: shape))
     }

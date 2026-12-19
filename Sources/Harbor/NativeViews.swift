@@ -80,6 +80,7 @@ struct OperationTile: View {
         }
         .buttonStyle(.plain)
         .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
     }
 }
@@ -208,6 +209,7 @@ private struct CatalogRow: View {
         }
         .buttonStyle(.plain)
         .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
     }
 }

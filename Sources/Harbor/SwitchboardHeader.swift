@@ -375,6 +375,7 @@ private struct HeaderChangesButton: View {
         }
         .buttonStyle(.plain)
         .focused($isFocused)
+        .focusEffectDisabled()
         .fixedSize()
         .help("Changes and jobs since your last visit")
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -409,6 +410,7 @@ private struct HeaderDiskButton: View {
         }
         .buttonStyle(.plain)
         .focused($isFocused)
+        .focusEffectDisabled()
         .fixedSize()
         .help("Open disk usage and safe cleanup (container system df)")
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -416,12 +418,22 @@ private struct HeaderDiskButton: View {
     }
 }
 
+/// A click on a transient popover's anchor while it is open first closes the popover (mouse-down outside it) and
+/// then reaches the anchor's button; without this check the button's toggle would open it again at once.
+enum PopoverAnchor {
+    static func justClosed(isOpen: Bool, closedAt: Date) -> Bool {
+        !isOpen && Date.now.timeIntervalSince(closedAt) < 0.35
+    }
+}
+
 private struct HeaderLegendButton: View {
     @Environment(Store.self) private var store
+    @ViewState<Date> private var closedAt: Date = .distantPast
 
     var body: some View {
         @Bindable var bindable = store
         Button {
+            guard !PopoverAnchor.justClosed(isOpen: store.legendPopoverOpen, closedAt: closedAt) else { return }
             store.legendPopoverOpen.toggle()
         } label: {
             Image(systemName: "questionmark.circle")
@@ -432,6 +444,9 @@ private struct HeaderLegendButton: View {
         .popover(isPresented: $bindable.legendPopoverOpen, arrowEdge: .bottom) {
             LegendPopover()
                 .environment(store)
+        }
+        .onChange(of: store.legendPopoverOpen) { wasOpen, isOpen in
+            if wasOpen && !isOpen { closedAt = .now }
         }
         .help("Visual legend and status key")
         .accessibilityLabel("Visual legend")
@@ -465,6 +480,7 @@ private struct HeaderNewButton: View {
 
 private struct HostSegmentedBar: View {
     @Environment(Store.self) private var store
+    @ViewState<Date> private var hostClosedAt: Date = .distantPast
 
     var body: some View {
         @Bindable var bindable = store
@@ -498,6 +514,7 @@ private struct HostSegmentedBar: View {
             divider
             HostSegmentButton(active: store.hostPopoverOpen, horizontalPadding: 6) {
                 store.commandStartersOpen = false
+                guard !PopoverAnchor.justClosed(isOpen: store.hostPopoverOpen, closedAt: hostClosedAt) else { return }
                 store.hostPopoverOpen.toggle()
             } label: {
                 Image(systemName: store.hostPopoverOpen ? "chevron.up" : "chevron.down")
@@ -512,6 +529,9 @@ private struct HostSegmentedBar: View {
         .popover(isPresented: $bindable.hostPopoverOpen, arrowEdge: .bottom) {
             HostFabricPopover()
                 .environment(store)
+        }
+        .onChange(of: store.hostPopoverOpen) { wasOpen, isOpen in
+            if wasOpen && !isOpen { hostClosedAt = .now }
         }
     }
 
@@ -550,6 +570,7 @@ private struct HostSegmentButton<Label: View>: View {
         }
         .buttonStyle(.plain)
         .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
     }
 }
@@ -1417,6 +1438,7 @@ private struct AppearanceSegmentItem: View {
         }
         .buttonStyle(.plain)
         .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
         .help("Appearance: \(mode.label)")
         .accessibilityLabel(mode.label)

@@ -58,6 +58,7 @@ struct RootView: View {
         }
         .foregroundStyle(Color.sbInk)
         .background(Color.sbCanvas)
+        .background(MainWindowReader { store.mainWindow = $0 })
         .toolbar { SwitchboardToolbar() }
         .sheet(item: $bindable.sheet) { route in
             SwitchboardSheetContent(route: route)
@@ -148,6 +149,32 @@ private struct SwitchboardSheetContent: View {
     }
 }
 
+// MARK: - Main Window Reference
+
+/// Reports the NSWindow hosting the Switchboard, so window-specific commands (Find) can tell it apart from Settings.
+private struct MainWindowReader: NSViewRepresentable {
+    let onWindow: @MainActor (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> WindowReaderView {
+        let view = WindowReaderView()
+        view.onWindow = onWindow
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowReaderView, context: Context) {
+        nsView.onWindow = onWindow
+    }
+
+    final class WindowReaderView: NSView {
+        var onWindow: (@MainActor (NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindow?(window)
+        }
+    }
+}
+
 // MARK: - Native macOS Confirmation Alert
 
 private struct ConfirmationAlertModifier: ViewModifier {
@@ -155,9 +182,14 @@ private struct ConfirmationAlertModifier: ViewModifier {
     let active: Bool
 
     func body(content: Content) -> some View {
+        // Only clear the request this alert was shown for, so a follow-up confirmation raised by the
+        // action survives SwiftUI writing `false` back after the button runs.
+        let shownID = store.confirmation?.id
         let isPresented = Binding<Bool>(
             get: { active && store.confirmation != nil },
-            set: { if !$0 { store.dismissConfirmation() } }
+            set: { presented in
+                if !presented, let shownID, store.confirmation?.id == shownID { store.dismissConfirmation() }
+            }
         )
         content.alert(
             store.confirmation?.title ?? "",
@@ -165,7 +197,8 @@ private struct ConfirmationAlertModifier: ViewModifier {
             presenting: store.confirmation
         ) { request in
             Button("Cancel", role: .cancel) { store.dismissConfirmation() }
-            Button(request.confirmTitle, role: request.destructive ? .destructive : nil) {
+            // No `.destructive` role: AppKit would draw it in red, and Harbor keeps destructive confirms neutral.
+            Button(request.confirmTitle) {
                 let run = request.action
                 store.dismissConfirmation()
                 run()
