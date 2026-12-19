@@ -1226,6 +1226,7 @@ private struct AppearanceSegmentItem: View {
     @ViewState<Bool> private var hovering = false
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
         Button(action: action) {
             HStack(spacing: compact ? 3 : 4) {
                 Image(systemName: mode.symbol)
@@ -1242,9 +1243,14 @@ private struct AppearanceSegmentItem: View {
             .padding(.horizontal, compact ? 6 : 8)
             .frame(height: compact ? 20 : 22)
             .background(
-                active ? Color.sbSurface : (hovering ? Color.sbControlHover : Color.clear),
-                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                active ? Color.sbSegmentActive : (hovering ? Color.sbHover : Color.clear),
+                in: shape
             )
+            .overlay {
+                if active {
+                    shape.strokeBorder(Color.sbBorder, lineWidth: 1)
+                }
+            }
             .shadow(color: active ? Color.sbControlShadow : .clear, radius: 1, y: 0.5)
             .contentShape(.rect)
         }
