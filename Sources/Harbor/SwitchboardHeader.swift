@@ -602,6 +602,7 @@ struct HostFabricPopover: View {
                 }
             }
             .sbHostTile(kind: .registry, highlighted: regHighlighted)
+            .sbRowTap(cornerRadius: 5) { store.focus(regTarget, forceTrace: true) }
 
             Rectangle().fill(Color.sbHairline).frame(height: 1)
 
@@ -664,6 +665,7 @@ struct HostFabricPopover: View {
                 .truncationMode(.middle)
         }
         .sbHostTile(kind: icon, highlighted: highlighted)
+        .sbRowTap(cornerRadius: 5) { store.focus(id, forceTrace: true) }
     }
 }
 
@@ -860,6 +862,16 @@ struct CommandDropdownOverlay: View {
 
     private func parsedCard(_ parsed: SwitchboardCommandParser.Parsed, selected: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        let activate: () -> Void = {
+            if parsed.action == .noClusters {
+                store.commandQuery = ""
+                store.commandStartersOpen = false
+                store.commandSelectedIndex = nil
+                store.present(.createCluster)
+            } else {
+                store.executeCommand(parsed)
+            }
+        }
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 if parsed.isWarning {
@@ -871,20 +883,8 @@ struct CommandDropdownOverlay: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
-                if parsed.action == .noClusters {
-                    Button(parsed.buttonLabel) {
-                        store.commandQuery = ""
-                        store.commandStartersOpen = false
-                        store.commandSelectedIndex = nil
-                        store.present(.createCluster)
-                    }
-                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                } else {
-                    Button(parsed.buttonLabel) {
-                        store.executeCommand(parsed)
-                    }
-                    .buttonStyle(SBButtonStyle(tone: parsed.requiresConfirmation ? .normal : .primary, compact: true))
-                }
+                Button(parsed.buttonLabel, action: activate)
+                    .buttonStyle(SBButtonStyle(tone: (parsed.action == .noClusters || parsed.requiresConfirmation) ? .normal : .primary, compact: true))
             }
             if !parsed.cliPreview.isEmpty {
                 SBCommandTokensView(tokens: SwitchboardCommandTokens.split(parsed.cliPreview))
@@ -896,6 +896,7 @@ struct CommandDropdownOverlay: View {
             Rectangle().fill(Color.sbAccent).frame(width: 3)
         }
         .clipShape(shape)
+        .sbRowTap(cornerRadius: 5, activate)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -996,6 +997,7 @@ struct CommandDropdownOverlay: View {
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
             }
         }
+        .sbRowTap { store.focus(hit.id, forceTrace: true) }
     }
 }
 

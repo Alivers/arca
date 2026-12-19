@@ -156,6 +156,7 @@ private struct CollapsedColumnRail: View {
         .padding(.top, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .sbRowTap(cornerRadius: 6, onExpand)
         .padding(.vertical, 6)
     }
 }
@@ -387,6 +388,7 @@ private struct NetworkRailSection: View {
             .padding(.horizontal, 2)
             .frame(minHeight: 24)
             .background(netTraced ? Color.sbAccentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .sbRowTap { store.traceNetwork(network.name) }
             .contextMenu {
                 Button("Trace network") { store.traceNetwork(network.name) }
                 Button("Inspect network") { store.focus(netID, subTab: .inspect, forceTrace: true) }
@@ -492,7 +494,7 @@ private struct ContainerRowCard: View {
             // Line 1: Status glyph + SF Pro 13 pt medium name + IP/state + sparkline + metrics + actions
             HStack(spacing: 6) {
                 Button {
-                    store.focus(id, toggleTraceIfSame: true)
+                    store.focus(id)
                 } label: {
                     HStack(spacing: 6) {
                         SBStatusGlyph(status: store.statusKind(for: id), size: 8.5)
@@ -568,7 +570,7 @@ private struct ContainerRowCard: View {
                                         .foregroundStyle(Color.sbInk2)
                                         .accessibilityHidden(true)
                                 }
-                                SBInlineMetaLink(text: item.label, truncation: item.truncation, action: item.action)
+                                SBInlineMetaLink(text: item.label, truncation: item.truncation, isLink: vis.isSelected, action: item.action)
                             }
                         }
                         .layoutPriority(1)
@@ -584,6 +586,7 @@ private struct ContainerRowCard: View {
             }
         }
         .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 6)
+        .sbRowTap { store.focus(id) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         .contextMenu {
@@ -828,7 +831,7 @@ private struct ClusterCardView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Button {
-                        store.focus(id, toggleTraceIfSame: true)
+                        store.focus(id)
                     } label: {
                         HStack(spacing: 6) {
                             SBStatusGlyph(status: store.statusKind(for: id), size: 8.5)
@@ -887,6 +890,7 @@ private struct ClusterCardView: View {
                 }
             }
             .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
+            .sbRowTap { store.focus(id) }
             .opacity(vis.opacity)
             .onHover { hovering = $0 }
             .contextMenu {
@@ -951,7 +955,7 @@ private struct ClusterNodeRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Button {
-                    store.focus(id, toggleTraceIfSame: true)
+                    store.focus(id)
                 } label: {
                     HStack(spacing: 6) {
                         SBStatusGlyph(status: store.statusKind(for: id), size: 8.5)
@@ -1009,6 +1013,7 @@ private struct ClusterNodeRow: View {
             }
         }
         .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
+        .sbRowTap { store.focus(id) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         // Cluster nodes ONLY allow logs, inspect, stats, and shell (never start/stop/restart/delete).
@@ -1040,7 +1045,7 @@ private struct MachineRowCard: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Button {
-                    store.focus(id, toggleTraceIfSame: true)
+                    store.focus(id)
                 } label: {
                     HStack(spacing: 6) {
                         SBStatusGlyph(status: store.statusKind(for: id), size: 8.5)
@@ -1108,6 +1113,7 @@ private struct MachineRowCard: View {
             }
         }
         .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
+        .sbRowTap { store.focus(id) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         .contextMenu {
@@ -1344,7 +1350,7 @@ private struct VolumePillRow: View {
 
         HStack(spacing: 6) {
             Button {
-                store.focus(id, subTab: .overview, toggleTraceIfSame: true)
+                store.focus(id, subTab: .overview)
             } label: {
                 HStack(spacing: 6) {
                     SBIcon(kind: .volume, size: 11.5, color: .sbInk2)
@@ -1391,6 +1397,7 @@ private struct VolumePillRow: View {
         }
         .frame(minHeight: 24)
         .sbListRow(dashedUnused: !summary.isMounted, highlight: vis.highlight, hovering: hovering, verticalPadding: 4)
+        .sbRowTap { store.focus(id, subTab: .overview) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         .help("\(vol.name) — \(summary.mountSummary)")
@@ -1432,7 +1439,7 @@ private struct ImageCompactCard: View {
 
         HStack(spacing: 6) {
             Button {
-                store.focus(id, subTab: .overview, toggleTraceIfSame: true)
+                store.focus(id, subTab: .overview)
             } label: {
                 HStack(spacing: 6) {
                     SBIcon(kind: .image, size: 11.5, color: .sbInk2)
@@ -1462,6 +1469,7 @@ private struct ImageCompactCard: View {
         }
         .frame(minHeight: 24)
         .sbListRow(dashedUnused: false, highlight: vis.highlight, hovering: hovering, verticalPadding: 4)
+        .sbRowTap { store.focus(id, subTab: .overview) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         .help("\(img.reference) — \(entry.usageDetail)")
@@ -1535,6 +1543,10 @@ private struct UnusedImagesGroupRow: View {
             }
             .frame(minHeight: 24)
             .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, verticalPadding: 4)
+            .sbRowTap {
+                store.unusedImagesExpanded.toggle()
+                store.focus(.unusedImages, subTab: .overview, noTrace: true)
+            }
             .opacity(vis.opacity)
             .onHover { hovering = $0 }
             .help(unused.map { store.displayName(for: .image($0.reference)) }.joined(separator: ", "))
@@ -1567,7 +1579,7 @@ private struct UnusedImageItemRow: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Button {
-                    store.focus(id, subTab: .overview, toggleTraceIfSame: true)
+                    store.focus(id, subTab: .overview)
                 } label: {
                     HStack(spacing: 6) {
                         SBIcon(kind: .image, size: 11.5, color: .sbInk2)
@@ -1599,6 +1611,7 @@ private struct UnusedImageItemRow: View {
             }
         }
         .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, verticalPadding: 4)
+        .sbRowTap { store.focus(id, subTab: .overview) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         .help(image.reference)
