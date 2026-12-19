@@ -625,7 +625,7 @@ extension View {
     /// Calm box-free row surface for Columns 01, 02, and 03.
     /// - Resting: transparent (separated from siblings by spacing and faint hairlines).
     /// - Hover and selection: background fill only (no heavy outline, no red fault fill or left bar).
-    /// - Related Column 03 volume/image for a selected container: soft accent fill only.
+    /// - Related Column 02 volume/image for a selected container: soft accent fill only.
     /// - Active trace: soft accent fill + thin accent left bar.
     /// - Unused volumes and unused images (`dashedUnused: true`): single calm dashed outline.
     func sbListRow(

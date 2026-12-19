@@ -191,6 +191,7 @@ enum Preference {
     static let menuBarExtra = "showMenuBarExtra"
     static let notifications = "notifyWhenInactive"
     static let updateCheck = "checkForUpdates"
+    static let collapseClustersAtLaunch = "collapseClustersAtLaunch"
     static let lastUpdateCheck = "lastUpdateCheck"
     static let latestRelease = "latestRelease"
     static let lastVisit = "lastVisitDate"
@@ -268,9 +269,13 @@ struct SlowRefreshScope: OptionSet {
     var toastMessage: String?
 
     // MARK: Switchboard Layout & Navigation State
-    var col1Collapsed = false
-    var col2Collapsed = false
-    var col3Collapsed = false
+    private(set) var columnLayout = SwitchboardColumnLayout(
+        // Ignore the launch preference while any snapshot hook runs so live and sample captures stay deterministic.
+        clustersCollapsed: SnapshotMode.outputDirectory == nil && UserDefaults.standard.bool(forKey: Preference.collapseClustersAtLaunch)
+    )
+    var containersCollapsed: Bool { columnLayout.containersCollapsed }
+    var storageCollapsed: Bool { columnLayout.storageCollapsed }
+    var clustersCollapsed: Bool { columnLayout.clustersCollapsed }
     var containerFilter: ContainerFilter = .all
     var foldedNetworks: Set<String> = []
     var volumesFolded = false
@@ -412,6 +417,7 @@ struct SlowRefreshScope: OptionSet {
         changes = sample.changes
         pinnedTabs = sample.pinnedTabs
         activeTarget = sample.activeTarget
+        columnLayout = SwitchboardColumnLayout()
         traceActive = false
         tracedTarget = nil
         deckMode = .resource
@@ -477,10 +483,10 @@ struct SlowRefreshScope: OptionSet {
         )
     }
 
-    /// Column 03 volumes and images related to the currently selected container (used for soft selection tint).
-    var relatedSelectedColumn03: Set<SwitchboardResourceID> {
+    /// Volumes & Images (Column 02) resources related to the currently selected container (used for soft selection tint).
+    var relatedSelectedStorage: Set<SwitchboardResourceID> {
         guard deckMode == .resource else { return [] }
-        return SwitchboardTrace.relatedColumn03IDs(for: activeTarget, containers: containers, images: images)
+        return SwitchboardTrace.relatedStorageIDs(for: activeTarget, containers: containers, images: images)
     }
 
     var commandContext: SwitchboardCommandParser.Context {
@@ -709,17 +715,33 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
-    func toggleColumn(_ col: Int) {
-        let c1 = col == 1 ? !col1Collapsed : col1Collapsed
-        let c2 = col == 2 ? !col2Collapsed : col2Collapsed
-        let c3 = col == 3 ? !col3Collapsed : col3Collapsed
-        if c1 && c2 && c3 {
+    func toggleColumn(_ column: SwitchboardColumn) {
+        guard columnLayout.toggle(column) else {
             showToast("Keep at least one column open")
             return
         }
-        col1Collapsed = c1; col2Collapsed = c2; col3Collapsed = c3
-        if col == 2 && !col2Collapsed { Task { await refreshSlow([.machines, .clusterNodes]) } }
-        if col == 3 && !col3Collapsed { Task { await refreshSlow(.df) } }
+        refreshIfExpanded(column)
+    }
+
+    func setColumn(_ column: SwitchboardColumn, collapsed: Bool) {
+        guard columnLayout.isCollapsed(column) != collapsed else { return }
+        guard columnLayout.setCollapsed(collapsed, for: column) else {
+            showToast("Keep at least one column open")
+            return
+        }
+        refreshIfExpanded(column)
+    }
+
+    private func refreshIfExpanded(_ column: SwitchboardColumn) {
+        guard !columnLayout.isCollapsed(column) else { return }
+        switch column {
+        case .containers:
+            break
+        case .storage:
+            Task { await refreshSlow(.df) }
+        case .clusters:
+            Task { await refreshSlow([.machines, .clusterNodes]) }
+        }
     }
 
     func toggleNetworkFold(_ name: String) {
@@ -1491,7 +1513,7 @@ struct SlowRefreshScope: OptionSet {
             var command = config.nativeCommand(options.commandArguments())
             command.directory = folder.flatMap { $0.isEmpty ? nil : $0 } ?? options.context
             openInTerminal(command, title: "Build in Terminal")
-            if options.push { showToast("Terminal runs the build; push the image from Column 03 once it's done") }
+            if options.push { showToast("Terminal runs the build; push the image from Column 02 once it's done") }
             return
         }
         let tag = BuildOptions.entries(options.tags).first ?? "image"
@@ -1766,7 +1788,7 @@ struct SlowRefreshScope: OptionSet {
             return isFolder(url) || name.hasPrefix("dockerfile") || name.hasPrefix("containerfile") || name.hasSuffix(".dockerfile")
         }
         archives.forEach { loadImages(from: $0) }
-        if !archives.isEmpty { col3Collapsed = false }
+        if !archives.isEmpty { setColumn(.storage, collapsed: false) }
         if let first = builds.first {
             // A dropped folder is the project; a dropped Dockerfile builds its folder with that file.
             let options = BuildOptions(dropped: first.path)

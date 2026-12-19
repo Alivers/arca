@@ -524,6 +524,7 @@ struct SettingsView: View {
     @AppStorage(Preference.menuBarExtra) private var showMenuBarExtra = true
     @AppStorage(Preference.notifications) private var notify = true
     @AppStorage(Preference.updateCheck) private var checkUpdates = true
+    @AppStorage(Preference.collapseClustersAtLaunch) private var collapseClustersAtLaunch = false
 
     var body: some View {
         let edited = Binding(get: { draft ?? store.config }, set: { draft = $0 })
@@ -565,6 +566,16 @@ struct SettingsView: View {
                     Text("Appearance").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
                     Spacer()
                     AppearanceSegmentedControl(compact: false)
+                }
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+                HStack {
+                    Text("Collapse Clusters & VMs at launch").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Spacer()
+                    Toggle("Collapse Clusters & VMs at launch", isOn: $collapseClustersAtLaunch)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .onChange(of: collapseClustersAtLaunch) { _, collapsed in
+                            store.setColumn(.clusters, collapsed: collapsed)
+                        }
                 }
                 Rectangle().fill(Color.sbHairline).frame(height: 1)
                 HStack {

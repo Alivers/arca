@@ -538,7 +538,7 @@ struct CreateVolumeSheet: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    SBFormSection(title: "Volume", footer: "Volumes persist data across container deletes and appear as pills in Column 03.") {
+                    SBFormSection(title: "Volume", footer: "Volumes persist data across container deletes and appear as pills in Column 02.") {
                         SBFormRow("Name") { SBFormTextField("app-data", text: $options.name, monospaced: true) }
                         Rectangle().fill(Color.sbDivider).frame(height: 1)
                         SBFormRow("Size") { SBFormTextField("Default, or e.g. 10g", text: $options.size, monospaced: true) }
