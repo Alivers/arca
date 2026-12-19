@@ -89,6 +89,8 @@ struct CatalogModalView: View {
     @Environment(Store.self) private var store
     @ViewState<String> private var search = ""
     @ViewState<String> private var custom = ""
+    @FocusState private var searchFocused: Bool
+    @FocusState private var customFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -100,6 +102,7 @@ struct CatalogModalView: View {
                         .textFieldStyle(.plain)
                         .font(SBFont.body)
                         .foregroundStyle(Color.sbInk)
+                        .focused($searchFocused)
                     if !search.isEmpty {
                         Button { search = "" } label: {
                             Image(systemName: "xmark.circle.fill")
@@ -114,6 +117,7 @@ struct CatalogModalView: View {
                 .padding(.horizontal, 9).frame(height: 28)
                 .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.sbWire, lineWidth: 1) }
+                .sbFocusRing(searchFocused, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
 
                 HStack(spacing: 6) {
                     Text("container")
@@ -123,6 +127,7 @@ struct CatalogModalView: View {
                         .textFieldStyle(.plain)
                         .font(SBFont.mono)
                         .foregroundStyle(Color.sbInk)
+                        .focused($customFocused)
                         .onSubmit(openCustom)
                     Button("Open", action: openCustom)
                         .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
@@ -131,6 +136,7 @@ struct CatalogModalView: View {
                 .padding(.horizontal, 9).frame(height: 28)
                 .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.sbWire, lineWidth: 1) }
+                .sbFocusRing(customFocused, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
             .padding(12)
             .background(Color.sbSurface)

@@ -299,7 +299,7 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            guard store.sheet == nil, store.confirmation == nil else { return false }
+            guard store.sheet == nil, store.confirmation == nil, !textView.hasMarkedText() else { return false }
             if commandSelector == #selector(NSResponder.moveDown(_:)) {
                 return SwitchboardCommandActions.moveSelection(.down, store: store)
             }
@@ -1064,6 +1064,7 @@ struct CommandDropdownOverlay: View {
                     store.commandStartersOpen = false
                     store.commandDropdownDismissed = false
                     store.commandSelectedIndex = 0
+                    store.commandFocusRequest += 1
                 } label: {
                     HStack(spacing: 8) {
                         Text(s.phrase)

@@ -654,6 +654,7 @@ private struct DeckLogsAndExecSplit: View {
     @ViewState<String> private var execDraft = ""
     @ViewState<Bool> private var execBusy = false
     @FocusState private var filterFocused: Bool
+    @FocusState private var execFocused: Bool
 
     private static let execOutputEnd = "deck.execOutputEnd"
 
@@ -802,6 +803,7 @@ private struct DeckLogsAndExecSplit: View {
                     .overlay {
                         RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.sbHairline, lineWidth: 1)
                     }
+                    .sbFocusRing(filterFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     Button(followLogs ? "FOLLOW" : "TAIL") { followLogs.toggle() }
                         .buttonStyle(SBButtonStyle(tone: followLogs ? .primary : .normal, compact: true))
                         .help("Toggle streaming follow (--follow)")
@@ -925,6 +927,7 @@ private struct DeckLogsAndExecSplit: View {
                     .textFieldStyle(.plain)
                     .font(SBFont.mono)
                     .foregroundStyle(Color.sbInk)
+                    .focused($execFocused)
                     .disabled(execBusy)
                     .onSubmit { runExec(execDraft) }
                     .accessibilityIdentifier("deck.execInput")
@@ -962,7 +965,7 @@ private struct DeckLogsAndExecSplit: View {
                 .padding(.horizontal, 12)
                 .frame(height: 32)
                 .background(Color.sbSurface)
-                .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+                .overlay(alignment: .top) { Rectangle().fill(execFocused ? Color.sbAccent : Color.sbHairline).frame(height: execFocused ? 1.5 : 1) }
             } else {
                 HStack(spacing: 6) {
                     Text(execStatus.unavailableMessage)
@@ -1708,8 +1711,9 @@ private struct DeckInspectPane: View {
         .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .strokeBorder(searchFocused ? Color.sbAccentLine : Color.sbHairline, lineWidth: 1)
+                .strokeBorder(Color.sbHairline, lineWidth: 1)
         }
+        .sbFocusRing(searchFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         .help("Search JSON (⌘F)")
     }
 
@@ -2428,17 +2432,7 @@ private struct CreateDeckContent: View {
     }
 
     private func deckField<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1)
-            content()
-                .padding(.horizontal, 8)
-                .frame(height: 27)
-                .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.sbBorder, lineWidth: 1)
-                }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        DeckFieldBox(label: label, content: content())
     }
 
     private var readyHint: String {
@@ -2487,5 +2481,30 @@ private struct CreateDeckContent: View {
                 store.showToast(error.localizedDescription)
             }
         }
+    }
+}
+
+private struct DeckFieldBox<Content: View>: View {
+    let label: String
+    let content: Content
+    @Environment(\.colorSchemeContrast) private var contrast
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(5)), isUniform: true)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1)
+            content
+                .focused($isFocused)
+                .padding(.horizontal, 8)
+                .frame(height: 27)
+                .background(Color.sbWell, in: shape)
+                .overlay {
+                    shape.stroke(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1)
+                }
+                .clipShape(shape)
+                .sbFocusRing(isFocused, in: shape)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
