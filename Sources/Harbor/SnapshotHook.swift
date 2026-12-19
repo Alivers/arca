@@ -15,6 +15,21 @@ enum SnapshotMode {
     static var isSampleMode: Bool {
         outputDirectory != nil && ProcessInfo.processInfo.environment["HARBOR_SNAPSHOT_SAMPLE"] == "1"
     }
+
+    /// Live sample window: sample mode plus `HARBOR_SNAPSHOT_LIVE=1` opens the sample overview at 1440x900 and
+    /// keeps it running (no captures, no exit), so real Liquid Glass can be inspected or screenshotted by hand.
+    static var isLiveSample: Bool {
+        isSampleMode && ProcessInfo.processInfo.environment["HARBOR_SNAPSHOT_LIVE"] == "1"
+    }
+
+    /// The hook is capturing PNGs (and controls the appearance itself).
+    static var isCapturing: Bool {
+        outputDirectory != nil && !isLiveSample
+    }
+
+    /// Offscreen captures (`cacheDisplay`) cannot rasterize `.glassEffect`, so they draw the opaque fallback;
+    /// normal execution and the live sample window use real glass.
+    static var usesOpaqueFallback: Bool { isCapturing }
 }
 
 /// Snapshot-only sample data payload (lives strictly inside the Harbor app target).
@@ -340,7 +355,9 @@ private struct SnapshotHookModifier: ViewModifier {
         content.task {
             guard !started, let dir = SnapshotMode.outputDirectory else { return }
             started = true
-            if SnapshotMode.isSampleMode {
+            if SnapshotMode.isLiveSample {
+                await showLiveSample()
+            } else if SnapshotMode.isSampleMode {
                 await runSampleSnapshots(directory: dir)
             } else {
                 await runLiveSnapshots(directory: dir)
@@ -375,6 +392,19 @@ private struct SnapshotHookModifier: ViewModifier {
         }
 
         NSApp.terminate(nil)
+    }
+
+    @MainActor
+    private func showLiveSample() async {
+        try? await Task.sleep(for: .milliseconds(350))
+        guard let window = locateMainWindow() else { return }
+        store.focus(.container("web-api"), subTab: .logsExec, noTrace: true)
+        store.clearTrace()
+        store.deckHeight = .std
+        window.setContentSize(NSSize(width: 1440, height: 900))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
     }
 
     @MainActor

@@ -1293,7 +1293,7 @@ private struct AppearanceSegmentItem: View {
             .frame(height: compact ? 20 : 22)
             .background {
                 if active {
-                    if !reduceTransparency && SnapshotMode.outputDirectory == nil {
+                    if !reduceTransparency && !SnapshotMode.usesOpaqueFallback {
                         shape
                             .fill(Color.clear)
                             .glassEffect(.regular.interactive(), in: shape)

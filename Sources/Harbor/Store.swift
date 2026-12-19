@@ -179,7 +179,7 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     @MainActor
     func apply() {
         // Never override the snapshot hook while it forces light/dark captures.
-        guard SnapshotMode.outputDirectory == nil else { return }
+        guard !SnapshotMode.isCapturing else { return }
         NSApp.appearance = nsAppearance
     }
 }

@@ -447,7 +447,7 @@ struct SBSegmentButton: View {
 
     @ViewBuilder
     private func activeThumb(shape: RoundedRectangle) -> some View {
-        let useGlass = !reduceTransparency && SnapshotMode.outputDirectory == nil
+        let useGlass = !reduceTransparency && !SnapshotMode.usesOpaqueFallback
         if useGlass {
             let thumb = shape
                 .fill(Color.clear)
@@ -613,7 +613,7 @@ private struct SBGlassSurfaceModifier<S: Shape>: ViewModifier {
         // AppKit's CPU-only NSView.cacheDisplay cannot rasterize Metal-backed .glassEffect subtrees
         // (and blanks sibling SwiftUI layers in offscreen capture), so snapshot mode renders the
         // Reduce Transparency fallback while normal app execution uses live Liquid Glass.
-        if reduceTransparency || SnapshotMode.outputDirectory != nil {
+        if reduceTransparency || SnapshotMode.usesOpaqueFallback {
             content
                 .background(fallbackFill, in: shape)
                 .overlay {
