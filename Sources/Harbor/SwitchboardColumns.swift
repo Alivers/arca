@@ -298,6 +298,7 @@ private struct NetworksContainersColumn: View {
 private struct NetworkRailSection: View {
     @Environment(Store.self) private var store
     let network: NetworkRecord
+    @FocusState private var headerFocused: Bool
 
     var body: some View {
         let allMembers = store.containers(on: network.name)
@@ -364,6 +365,7 @@ private struct NetworkRailSection: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .focused($headerFocused)
 
                 Button("+ Run") {
                     store.openCreate(mode: .run, network: network.name)
@@ -374,6 +376,7 @@ private struct NetworkRailSection: View {
             .padding(.horizontal, 2)
             .frame(minHeight: 24)
             .background(netTraced ? Color.sbAccentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .sbFocusRing(headerFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .sbRowTap { store.traceNetwork(network.name) }
             .contextMenu {
                 Button("Trace network") { store.traceNetwork(network.name) }
@@ -572,7 +575,7 @@ private struct ContainerRowCard: View {
                 .padding(.leading, 14.5)
             }
         }
-        .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 6)
+        .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 6)
         .sbRowTap { store.focus(id) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
@@ -879,7 +882,7 @@ private struct ClusterCardView: View {
                         .padding(.leading, 14.5)
                 }
             }
-            .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
+            .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 5)
             .sbRowTap { store.focus(id) }
             .opacity(vis.opacity)
             .onHover { hovering = $0 }
@@ -1002,7 +1005,7 @@ private struct ClusterNodeRow: View {
                     .padding(.leading, 14.5)
             }
         }
-        .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
+        .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 5)
         .sbRowTap { store.focus(id) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
@@ -1102,7 +1105,7 @@ private struct MachineRowCard: View {
                     .padding(.leading, 14.5)
             }
         }
-        .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
+        .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 5)
         .sbRowTap { store.focus(id) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
@@ -1389,7 +1392,7 @@ private struct VolumePillRow: View {
             }
         }
         .frame(minHeight: 24)
-        .sbListRow(dashedUnused: !summary.isMounted, highlight: vis.highlight, hovering: hovering, verticalPadding: 4)
+        .sbListRow(dashedUnused: !summary.isMounted, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
         .sbRowTap { store.focus(id, subTab: .overview) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
@@ -1461,7 +1464,7 @@ private struct ImageCompactCard: View {
             }
         }
         .frame(minHeight: 24)
-        .sbListRow(dashedUnused: false, highlight: vis.highlight, hovering: hovering, verticalPadding: 4)
+        .sbListRow(dashedUnused: false, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
         .sbRowTap { store.focus(id, subTab: .overview) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
@@ -1496,6 +1499,7 @@ private struct UnusedImagesGroupRow: View {
     let reclaimBytes: Int64
     let onPrune: () -> Void
     @ViewState<Bool> private var hovering = false
+    @FocusState private var rowFocused: Bool
 
     var body: some View {
         let vis = store.visualState(for: .unusedImages, searchableFields: unused.map(\.reference) + ["unused", "img"])
@@ -1529,6 +1533,7 @@ private struct UnusedImagesGroupRow: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .focused($rowFocused)
 
                 let pruneBusy = store.isBusy("prune-images") || store.isBusy("prune-all")
                 Button("Prune", action: onPrune)
@@ -1536,7 +1541,7 @@ private struct UnusedImagesGroupRow: View {
                     .disabled(pruneBusy || !store.engine.isRunning)
             }
             .frame(minHeight: 24)
-            .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, verticalPadding: 4)
+            .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
             .sbRowTap {
                 store.unusedImagesExpanded.toggle()
                 store.focus(.unusedImages, subTab: .overview, noTrace: true)
@@ -1604,7 +1609,7 @@ private struct UnusedImageItemRow: View {
                 SBRelationTag(text: rel).padding(.leading, 17.5)
             }
         }
-        .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, verticalPadding: 4)
+        .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
         .sbRowTap { store.focus(id, subTab: .overview) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }

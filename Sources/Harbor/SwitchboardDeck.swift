@@ -151,6 +151,8 @@ private struct PinnedTabItem: View {
     let showTrailingDivider: Bool
     let onHoverChanged: (Bool) -> Void
     @ViewState<Bool> private var closeHovering = false
+    @FocusState private var tabFocused: Bool
+    @FocusState private var closeFocused: Bool
 
     private var tagFill: Color {
         if isSelected { return .sbAccentSoft }
@@ -186,6 +188,7 @@ private struct PinnedTabItem: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .focused($tabFocused)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             if showClose {
@@ -194,15 +197,17 @@ private struct PinnedTabItem: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(closeHovering ? Color.sbInk : (isSelected || isHovered ? Color.sbInk2 : Color.sbPlaceholder))
+                        .foregroundStyle(closeHovering || closeFocused ? Color.sbInk : (isSelected || isHovered ? Color.sbInk2 : Color.sbPlaceholder))
                         .frame(width: 18, height: 18)
                         .background(
                             closeHovering ? Color.sbControlHover : Color.clear,
                             in: RoundedRectangle(cornerRadius: 4, style: .continuous)
                         )
+                        .sbFocusRing(closeFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .focused($closeFocused)
                 .onHover { closeHovering = $0 }
                 .padding(.trailing, 6)
                 .accessibilityLabel("Close \(title) tab")
@@ -210,6 +215,7 @@ private struct PinnedTabItem: View {
         }
         .frame(height: 34)
         .background(isSelected ? Color.sbSelected : (isHovered ? Color.sbControlFill : Color.clear))
+        .sbFocusRing(tabFocused, in: RoundedRectangle(cornerRadius: 2, style: .continuous))
         .overlay(alignment: .leading) {
             if isSelected {
                 Rectangle().fill(Color.sbHairline).frame(width: 1)
@@ -636,6 +642,7 @@ private struct ResourceDeckContent: View {
 
 private struct DeckLogsAndExecSplit: View {
     @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let target: SwitchboardResourceID
 
     @ViewState<String> private var logText = ""
@@ -875,7 +882,7 @@ private struct DeckLogsAndExecSplit: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.sbWell)
                     .onChange(of: entries.last?.id) { _, _ in
-                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(Self.execOutputEnd, anchor: .bottom) }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { proxy.scrollTo(Self.execOutputEnd, anchor: .bottom) }
                     }
                     .onChange(of: execBusy) { _, _ in
                         proxy.scrollTo(Self.execOutputEnd, anchor: .bottom)
@@ -1565,11 +1572,10 @@ private struct DeckInspectPane: View {
                     .truncationMode(.middle)
                 Spacer()
                 if isContainer {
-                    HStack(spacing: 2) {
+                    SBSegmentedGroup {
                         SBSegmentButton(label: "Raw JSON", active: !agentBundle) { agentBundle = false }
                         SBSegmentButton(label: "Agent context", active: agentBundle) { agentBundle = true }
                     }
-                    .sbSegmentedTrack()
                 }
                 searchField(matchCount: matches.count, current: current)
                 Button("Copy JSON") {

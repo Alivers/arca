@@ -292,6 +292,7 @@ struct SBFormSection<Content: View>: View {
     let title: String
     var footer: String? = nil
     @ViewBuilder var content: Content
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
@@ -305,7 +306,7 @@ struct SBFormSection<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.sbWell, in: shape)
             .overlay {
-                shape.stroke(Color.sbHairline, lineWidth: 1)
+                shape.stroke(contrast == .increased ? Color.sbWire : Color.sbHairline, lineWidth: 1)
             }
             .clipShape(shape)
             .containerShape(.rect(cornerRadius: 8))
@@ -346,6 +347,8 @@ struct SBFormTextField: View {
     let prompt: String
     @Binding var text: String
     var monospaced: Bool = false
+    @FocusState private var isFocused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
 
     init(_ prompt: String, text: Binding<String>, monospaced: Bool = false) {
         self.prompt = prompt; self._text = text; self.monospaced = monospaced
@@ -357,13 +360,15 @@ struct SBFormTextField: View {
             .textFieldStyle(.plain)
             .font(monospaced ? SBFont.mono : SBFont.body)
             .foregroundStyle(Color.sbInk)
+            .focused($isFocused)
             .padding(.horizontal, 8)
             .frame(height: 27)
             .frame(maxWidth: .infinity)
             .background(Color.sbSurface, in: shape)
             .overlay {
-                shape.stroke(Color.sbBorder, lineWidth: 1)
+                shape.stroke(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1)
             }
             .clipShape(shape)
+            .sbFocusRing(isFocused, in: shape)
     }
 }

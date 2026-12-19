@@ -29,6 +29,8 @@ struct OperationTile: View {
     @Environment(Store.self) private var store
     let operation: NativeOperation
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         Button { store.present(.operation(NativeRequest(operation))) } label: {
@@ -71,11 +73,13 @@ struct OperationTile: View {
             .background(hovering ? Color.sbHover : Color.sbSurface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(hovering ? Color.sbBorder : Color.sbHairline, lineWidth: 1)
+                    .strokeBorder(contrast == .increased ? Color.sbWire : (hovering ? Color.sbBorder : Color.sbHairline), lineWidth: 1)
             }
+            .sbFocusRing(isFocused, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
         .onHover { hovering = $0 }
     }
 }
@@ -162,6 +166,7 @@ private struct CatalogRow: View {
     @Environment(Store.self) private var store
     let operation: NativeOperation
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         Button { store.present(.operation(NativeRequest(operation))) } label: {
@@ -188,9 +193,11 @@ private struct CatalogRow: View {
             }
             .padding(.horizontal, 8).frame(height: 29)
             .background(hovering ? Color.sbHover : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .sbFocusRing(isFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
         .onHover { hovering = $0 }
     }
 }

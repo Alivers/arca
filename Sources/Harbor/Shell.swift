@@ -43,7 +43,7 @@ struct SelectableRows<Item: Identifiable, Row: View, MenuContent: View>: View wh
             .scrollIndicators(.automatic)
             .focusable()
             .focused($focused)
-            .focusEffectDisabled()
+            .sbFocusRing(focused, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .onMoveCommand { direction in move(direction, proxy: proxy) }
             .onKeyPress(.return) {
                 guard let item = items.first(where: { selection.contains($0.id) }) else { return .ignored }

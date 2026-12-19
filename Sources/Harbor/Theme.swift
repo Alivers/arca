@@ -91,27 +91,28 @@ extension NSColor {
     static let sbFindCurrentNS = sbDynamic(light: 0x0062E6, lightAlpha: 0.38, dark: 0x3B9EFF, darkAlpha: 0.50)
 }
 
-// MARK: - Typography Scale (SF Pro 13 pt medium resource names; mono only for IPs/numbers/sizes/refs; uppercase 11 pt semibold headers)
+// MARK: - Typography Scale (Semantic macOS text styles: 13 pt .body, 12 pt .callout, 11 pt .subheadline, 10 pt .caption)
+// Preserves Harbor's compact default density while participating in macOS Dynamic Type scaling.
 
 enum SBFont {
-    static let wordmark = Font.system(size: 13, weight: .semibold)
-    static let deckTitle = Font.system(size: 13, weight: .semibold)
-    static let name = Font.system(size: 13, weight: .medium)
-    static let nameBold = Font.system(size: 13, weight: .semibold)
-    static let rowName = Font.system(size: 13, weight: .medium)
-    static let body = Font.system(size: 12, weight: .regular)
-    static let bodyMedium = Font.system(size: 12, weight: .medium)
-    static let bodySemibold = Font.system(size: 12, weight: .semibold)
-    static let button = Font.system(size: 11.5, weight: .medium)
-    static let buttonCompact = Font.system(size: 11, weight: .medium)
-    static let mono = Font.system(size: 11.5, weight: .regular, design: .monospaced).monospacedDigit()
-    static let monoMedium = Font.system(size: 11.5, weight: .medium, design: .monospaced).monospacedDigit()
-    static let monoSmall = Font.system(size: 11, weight: .regular, design: .monospaced).monospacedDigit()
-    static let monoSmallMedium = Font.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit()
-    static let secondary = Font.system(size: 11, weight: .regular)
-    static let secondaryMedium = Font.system(size: 11, weight: .medium)
-    static let sectionTitle = Font.system(size: 11, weight: .semibold)
-    static let tag = Font.system(size: 10.5, weight: .semibold)
+    static let wordmark = Font.system(.body, weight: .semibold)
+    static let deckTitle = Font.system(.body, weight: .semibold)
+    static let name = Font.system(.body, weight: .medium)
+    static let nameBold = Font.system(.body, weight: .semibold)
+    static let rowName = Font.system(.body, weight: .medium)
+    static let body = Font.system(.callout, weight: .regular)
+    static let bodyMedium = Font.system(.callout, weight: .medium)
+    static let bodySemibold = Font.system(.callout, weight: .semibold)
+    static let button = Font.system(.callout, weight: .medium)
+    static let buttonCompact = Font.system(.subheadline, weight: .medium)
+    static let mono = Font.system(.subheadline, design: .monospaced, weight: .regular).monospacedDigit()
+    static let monoMedium = Font.system(.subheadline, design: .monospaced, weight: .medium).monospacedDigit()
+    static let monoSmall = Font.system(.subheadline, design: .monospaced, weight: .regular).monospacedDigit()
+    static let monoSmallMedium = Font.system(.subheadline, design: .monospaced, weight: .medium).monospacedDigit()
+    static let secondary = Font.system(.subheadline, weight: .regular)
+    static let secondaryMedium = Font.system(.subheadline, weight: .medium)
+    static let sectionTitle = Font.system(.subheadline, weight: .semibold)
+    static let tag = Font.system(.caption, weight: .semibold)
 }
 
 /// Unified uppercase sans style (11 pt semibold, 0.06em tracking) for every column and section header across Switchboard.
@@ -318,10 +319,13 @@ struct SBButtonStyle: ButtonStyle {
         let compact: Bool
         let enabled: Bool
         @ViewState<Bool> private var hovering = false
+        @Environment(\.isFocused) private var isFocused
+        @Environment(\.colorSchemeContrast) private var contrast
 
         var body: some View {
             let isPlug = tone == .plug
             let isGhost = tone == .ghost
+            let rectShape = RoundedRectangle(cornerRadius: compact ? 4 : 5, style: .continuous)
             configuration.label
                 .font(isPlug ? SBFont.monoSmallMedium : (compact ? SBFont.buttonCompact : SBFont.button))
                 .foregroundStyle(foreground)
@@ -332,16 +336,23 @@ struct SBButtonStyle: ButtonStyle {
                     if isPlug {
                         DPlugShape().fill(background(pressed: configuration.isPressed))
                     } else {
-                        RoundedRectangle(cornerRadius: compact ? 4 : 5, style: .continuous)
-                            .fill(background(pressed: configuration.isPressed))
+                        rectShape.fill(background(pressed: configuration.isPressed))
                     }
                 }
                 .overlay {
                     if isPlug {
-                        DPlugShape().strokeBorder(hovering ? Color.sbAccent : Color.sbAccentLine, lineWidth: 1)
+                        DPlugShape().strokeBorder(hovering || contrast == .increased ? Color.sbAccent : Color.sbAccentLine, lineWidth: 1)
                     } else if let border = borderColor {
-                        RoundedRectangle(cornerRadius: compact ? 4 : 5, style: .continuous)
-                            .strokeBorder(border, lineWidth: 1)
+                        rectShape.strokeBorder(border, lineWidth: 1)
+                    }
+                }
+                .overlay {
+                    if isFocused {
+                        if isPlug {
+                            DPlugShape().stroke(Color.sbAccent, lineWidth: contrast == .increased ? 2 : 1.5)
+                        } else {
+                            rectShape.stroke(Color.sbAccent, lineWidth: contrast == .increased ? 2 : 1.5)
+                        }
                     }
                 }
                 .opacity(enabled ? (configuration.isPressed ? 0.86 : 1) : 0.42)
@@ -373,8 +384,10 @@ struct SBButtonStyle: ButtonStyle {
 
         private var borderColor: Color? {
             switch tone {
-            case .primary, .plug, .ghost: return nil
-            case .normal: return compact ? nil : (hovering ? .sbWire : .sbBorder)
+            case .primary, .plug, .ghost: return contrast == .increased && tone == .ghost ? .sbHairline : nil
+            case .normal:
+                if contrast == .increased { return .sbWire }
+                return compact ? nil : (hovering ? .sbWire : .sbBorder)
             }
         }
     }
@@ -473,6 +486,7 @@ struct SBSegmentButton: View {
     let active: Bool
     let action: () -> Void
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
     @Environment(\.sbSegmentNamespace) private var namespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -495,9 +509,11 @@ struct SBSegmentButton: View {
                     namespace: namespace,
                     id: "sb.segment.active"
                 ))
+                .sbFocusRing(isFocused, in: shape)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
         .onHover { hovering = $0 }
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -508,6 +524,7 @@ struct SBPillButton<Label: View>: View {
     let action: () -> Void
     @ViewBuilder var label: () -> Label
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         Button(action: action) {
@@ -523,9 +540,11 @@ struct SBPillButton<Label: View>: View {
                     fallbackFill: active ? .sbAccentSoft : (hovering ? .sbControlHover : .sbControlFill),
                     fallbackStroke: active ? .sbAccentLine : .sbHairline
                 )
+                .sbFocusRing(isFocused, in: Capsule())
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
         .onHover { hovering = $0 }
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -572,6 +591,7 @@ struct SBInlineMetaLink: View {
     var isLink: Bool = true
     let action: () -> Void
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         Group {
@@ -579,13 +599,16 @@ struct SBInlineMetaLink: View {
                 Button(action: action) {
                     Text(text)
                         .font(SBFont.monoSmall)
-                        .foregroundStyle(hovering ? Color.sbInk : Color.sbInk2)
-                        .underline(hovering)
+                        .foregroundStyle(hovering || isFocused ? Color.sbInk : Color.sbInk2)
+                        .underline(hovering || isFocused)
                         .lineLimit(1)
                         .truncationMode(truncation)
+                        .padding(.horizontal, isFocused ? 2 : 0)
+                        .sbFocusRing(isFocused, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .focused($isFocused)
                 .onHover { hovering = $0 }
             } else {
                 Text(text)
@@ -609,21 +632,31 @@ struct SBMicroChip<Label: View>: View {
     let action: () -> Void
     @ViewBuilder var label: () -> Label
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
         Button(action: action) {
             label()
                 .font(SBFont.secondary)
-                .foregroundStyle(hovering ? Color.sbInk : Color.sbInk2)
+                .foregroundStyle(hovering || isFocused ? Color.sbInk : Color.sbInk2)
                 .padding(.horizontal, 6)
                 .frame(height: 20)
                 .background(
                     hovering ? Color.sbControlHover : Color.sbControlFill,
-                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    in: shape
                 )
+                .overlay {
+                    if contrast == .increased {
+                        shape.stroke(Color.sbWire, lineWidth: 1)
+                    }
+                }
+                .sbFocusRing(isFocused, in: shape)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
         .onHover { hovering = $0 }
     }
 }
@@ -670,10 +703,11 @@ private struct SBGlassSurfaceModifier<S: Shape>: ViewModifier {
 
 private struct SBChromeMaterialModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     let fallback: Color
 
     func body(content: Content) -> some View {
-        if reduceTransparency {
+        if reduceTransparency || contrast == .increased {
             content.background(fallback)
         } else {
             content
@@ -683,64 +717,45 @@ private struct SBChromeMaterialModifier: ViewModifier {
     }
 }
 
-// MARK: - Row & Surface Modifiers
+private struct SBFocusRingModifier<S: Shape>: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let focused: Bool
+    let shape: S
 
-enum SBHighlightState: Equatable {
-    case normal, selected, related, tracedOrigin, traced
-
-    var isSelectedStyle: Bool { self == .selected || self == .tracedOrigin }
+    func body(content: Content) -> some View {
+        content.overlay {
+            if focused {
+                shape.stroke(Color.sbAccent, lineWidth: contrast == .increased ? 2 : 1.5)
+            }
+        }
+    }
 }
 
-extension View {
-    /// Applies macOS 27 Liquid Glass on floating/overlay chrome while falling back cleanly to Crisp opaque
-    /// surfaces whenever Reduce Transparency is enabled and reinforcing borders under Increase Contrast.
-    func sbGlassSurface<S: Shape>(
-        in shape: S,
-        tint: Color? = nil,
-        interactive: Bool = false,
-        fallbackFill: Color = .sbSurface,
-        fallbackStroke: Color = .sbBorder
-    ) -> some View {
-        modifier(SBGlassSurfaceModifier(
-            shape: shape,
-            tint: tint,
-            interactive: interactive,
-            fallbackFill: fallbackFill,
-            fallbackStroke: fallbackStroke
-        ))
-    }
+private struct SBSegmentedTrackModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
 
-    /// Vibrant macOS chrome material composited softly with Crisp palette tokens, falling back to an
-    /// opaque neutral surface whenever Reduce Transparency is enabled.
-    func sbChromeMaterial(fallback: Color = .sbWell) -> some View {
-        modifier(SBChromeMaterialModifier(fallback: fallback))
-    }
-
-    /// Recessed segmented control track matching the Switchboard calm grammar with concentric corners.
-    func sbSegmentedTrack() -> some View {
+    func body(content: Content) -> some View {
         let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(7)), isUniform: true)
-        return self
+        content
             .padding(2)
             .background(Color.sbSegmentTrack, in: shape)
             .overlay {
-                shape.stroke(Color.sbHairline, lineWidth: 1)
+                shape.stroke(contrast == .increased ? Color.sbWire : Color.sbHairline, lineWidth: 1)
             }
             .clipShape(shape)
             .containerShape(.rect(cornerRadius: 7))
     }
+}
 
-    /// Calm box-free row surface for Columns 01, 02, and 03 with concentric corner geometry.
-    /// - Resting: transparent (separated from siblings by spacing and faint hairlines).
-    /// - Hover and selection: background fill only (no heavy outline, no red fault fill or left bar).
-    /// - Related Column 02 volume/image for a selected container: soft accent fill only.
-    /// - Active trace: soft accent fill + thin accent left bar.
-    /// - Unused volumes and unused images (`dashedUnused: true`): single calm dashed outline.
-    func sbListRow(
-        dashedUnused: Bool = false,
-        highlight: SBHighlightState,
-        hovering: Bool,
-        verticalPadding: CGFloat = 5
-    ) -> some View {
+private struct SBListRowModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let dashedUnused: Bool
+    let highlight: SBHighlightState
+    let hovering: Bool
+    let focused: Bool
+    let verticalPadding: CGFloat
+
+    func body(content: Content) -> some View {
         let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(6)), isUniform: true)
         let bg: Color = if highlight == .tracedOrigin {
             .sbAccentSelected
@@ -765,12 +780,12 @@ extension View {
             .sbAccent
         } else if highlight == .traced || highlight == .related {
             .sbAccentLine
-        } else if hovering || highlight == .selected {
+        } else if contrast == .increased || hovering || highlight == .selected {
             .sbWire
         } else {
             .sbRail
         }
-        return self
+        content
             .padding(.leading, 9)
             .padding(.trailing, 7)
             .padding(.vertical, verticalPadding)
@@ -784,8 +799,101 @@ extension View {
             .overlay {
                 if dashedUnused {
                     shape.stroke(dashedColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                } else if contrast == .increased && (highlight.isSelectedStyle || highlight == .traced || highlight == .related) {
+                    shape.stroke(Color.sbAccentLine, lineWidth: 1)
                 }
             }
+            .sbFocusRing(focused, in: shape)
+    }
+}
+
+private struct SBHostTileModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let highlighted: Bool
+
+    func body(content: Content) -> some View {
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
+        content
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(highlighted ? Color.sbAccentSoft : Color.sbWell, in: shape)
+            .overlay(alignment: .leading) {
+                if highlighted {
+                    Rectangle().fill(Color.sbAccent).frame(width: 3)
+                }
+            }
+            .overlay {
+                if contrast == .increased {
+                    shape.stroke(highlighted ? Color.sbAccentLine : Color.sbWire, lineWidth: 1)
+                }
+            }
+            .clipShape(shape)
+            .containerShape(.rect(cornerRadius: 8))
+    }
+}
+
+// MARK: - Row & Surface Modifiers
+
+enum SBHighlightState: Equatable {
+    case normal, selected, related, tracedOrigin, traced
+
+    var isSelectedStyle: Bool { self == .selected || self == .tracedOrigin }
+}
+
+extension View {
+    /// Draws a visible keyboard focus ring matching the Crisp blue accent (thicker under Increase Contrast).
+    func sbFocusRing<S: Shape>(_ focused: Bool, in shape: S) -> some View {
+        modifier(SBFocusRingModifier(focused: focused, shape: shape))
+    }
+
+    /// Applies macOS 27 Liquid Glass on floating/overlay chrome while falling back cleanly to Crisp opaque
+    /// surfaces whenever Reduce Transparency is enabled and reinforcing borders under Increase Contrast.
+    func sbGlassSurface<S: Shape>(
+        in shape: S,
+        tint: Color? = nil,
+        interactive: Bool = false,
+        fallbackFill: Color = .sbSurface,
+        fallbackStroke: Color = .sbBorder
+    ) -> some View {
+        modifier(SBGlassSurfaceModifier(
+            shape: shape,
+            tint: tint,
+            interactive: interactive,
+            fallbackFill: fallbackFill,
+            fallbackStroke: fallbackStroke
+        ))
+    }
+
+    /// Vibrant macOS chrome material composited softly with Crisp palette tokens, falling back to an
+    /// opaque neutral surface whenever Reduce Transparency or Increase Contrast is enabled.
+    func sbChromeMaterial(fallback: Color = .sbWell) -> some View {
+        modifier(SBChromeMaterialModifier(fallback: fallback))
+    }
+
+    /// Recessed segmented control track matching the Switchboard calm grammar with concentric corners.
+    func sbSegmentedTrack() -> some View {
+        modifier(SBSegmentedTrackModifier())
+    }
+
+    /// Calm box-free row surface for Columns 01, 02, and 03 with concentric corner geometry and focus ring.
+    /// - Resting: transparent (separated from siblings by spacing and faint hairlines).
+    /// - Hover and selection: background fill only (no heavy outline, no red fault fill or left bar).
+    /// - Related Column 02 volume/image for a selected container: soft accent fill only.
+    /// - Active trace: soft accent fill + thin accent left bar.
+    /// - Unused volumes and unused images (`dashedUnused: true`): single calm dashed outline.
+    func sbListRow(
+        dashedUnused: Bool = false,
+        highlight: SBHighlightState,
+        hovering: Bool,
+        focused: Bool = false,
+        verticalPadding: CGFloat = 5
+    ) -> some View {
+        modifier(SBListRowModifier(
+            dashedUnused: dashedUnused,
+            highlight: highlight,
+            hovering: hovering,
+            focused: focused,
+            verticalPadding: verticalPadding
+        ))
     }
 
     /// Makes the full bounds of a row (including padding and gaps) tappable while inner Buttons take precedence.
@@ -797,17 +905,7 @@ extension View {
 
     /// Calm host tile in the Host Fabric popover (soft well fill; thin accent bar when highlighted).
     func sbHostTile(kind: SBIconKind, highlighted: Bool) -> some View {
-        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
-        return self
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(highlighted ? Color.sbAccentSoft : Color.sbWell, in: shape)
-            .overlay(alignment: .leading) {
-                if highlighted {
-                    Rectangle().fill(Color.sbAccent).frame(width: 3)
-                }
-            }
-            .clipShape(shape)
-            .containerShape(.rect(cornerRadius: 8))
+        modifier(SBHostTileModifier(highlighted: highlighted))
     }
 }
 

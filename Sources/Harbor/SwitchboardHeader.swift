@@ -248,6 +248,7 @@ private struct SwitchboardCommandField: View {
 
 private struct HeaderChangesButton: View {
     @Environment(Store.self) private var store
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         let unseen = store.unseenChangeCount
@@ -269,8 +270,11 @@ private struct HeaderChangesButton: View {
                     .contentTransition(.numericText())
             }
             .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .sbFocusRing(isFocused, in: Capsule())
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
         .fixedSize()
         .help("Changes and jobs since your last visit")
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -280,6 +284,7 @@ private struct HeaderChangesButton: View {
 
 private struct HeaderDiskButton: View {
     @Environment(Store.self) private var store
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         let df = store.diskUsage
@@ -299,8 +304,11 @@ private struct HeaderDiskButton: View {
                     .contentTransition(.numericText())
             }
             .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .sbFocusRing(isFocused, in: Capsule())
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
         .fixedSize()
         .help("Open disk usage and safe cleanup (container system df)")
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -428,6 +436,7 @@ private struct HostSegmentButton<Label: View>: View {
     let action: () -> Void
     @ViewBuilder var label: () -> Label
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         Button(action: action) {
@@ -436,9 +445,11 @@ private struct HostSegmentButton<Label: View>: View {
                 .padding(.horizontal, horizontalPadding)
                 .frame(maxHeight: .infinity)
                 .background(active ? Color.sbAccentSoft : (hovering ? Color.sbHover : Color.clear))
+                .sbFocusRing(isFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
         .onHover { hovering = $0 }
     }
 }
@@ -1043,6 +1054,7 @@ private struct DropdownRowButtonStyle: ButtonStyle {
         let configuration: Configuration
         let selected: Bool
         @ViewState<Bool> private var hovering = false
+        @Environment(\.isFocused) private var isFocused
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
             configuration.label
@@ -1050,6 +1062,7 @@ private struct DropdownRowButtonStyle: ButtonStyle {
                     selected ? Color.sbSelected : (hovering || configuration.isPressed ? Color.sbHover : Color.clear),
                     in: shape
                 )
+                .sbFocusRing(isFocused, in: shape)
                 .onHover { hovering = $0 }
         }
     }
@@ -1270,6 +1283,7 @@ private struct AppearanceSegmentItem: View {
     let namespace: Namespace.ID
     let action: () -> Void
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         let cornerRadius: CGFloat = inToolbar ? 10 : 4.5
@@ -1297,9 +1311,11 @@ private struct AppearanceSegmentItem: View {
                 namespace: namespace,
                 id: "sb.appearance.active"
             ))
+            .sbFocusRing(isFocused, in: shape)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
         .onHover { hovering = $0 }
         .help("Appearance: \(mode.label)")
         .accessibilityLabel(mode.label)
