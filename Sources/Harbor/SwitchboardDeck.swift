@@ -2427,7 +2427,7 @@ private struct CreateDeckContent: View {
             let cpus = store.runDraftCPUs.trimmingCharacters(in: .whitespaces)
             let mem = store.runDraftMemory.trimmingCharacters(in: .whitespaces)
             return "Attaches to \(store.runDraftNetwork) · \(cpus.isEmpty ? "2" : cpus) CPU / \(mem.isEmpty ? "512m" : mem)"
-        case .pull: return "Adds OCI image to Column 03"
+        case .pull: return "Adds OCI image to Column 02"
         case .build:
             guard let options = buildDraft.buildOptions() else { return "Builds via BuildKit" }
             if let reason = options.terminalReason() { return reason + " Builds in Terminal." }
