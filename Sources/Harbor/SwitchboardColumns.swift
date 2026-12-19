@@ -25,7 +25,7 @@ struct SwitchboardColumnsView: View {
                     if store.containersCollapsed {
                         CollapsedColumnRail(
                             label: "01 · Containers (\(store.containers.count))",
-                            expandGlyph: "»",
+                            expandSymbol: "chevron.right.2",
                             hasFault: store.containers.contains { SwitchboardFault.containerCauseText(state: $0.state) != nil }
                         ) { store.toggleColumn(.containers) }
                             .frame(width: railWidth)
@@ -37,7 +37,7 @@ struct SwitchboardColumnsView: View {
                     if store.storageCollapsed {
                         CollapsedColumnRail(
                             label: "02 · Volumes & Images",
-                            expandGlyph: "»",
+                            expandSymbol: "chevron.right.2",
                             hasFault: false
                         ) { store.toggleColumn(.storage) }
                             .frame(width: railWidth)
@@ -49,7 +49,7 @@ struct SwitchboardColumnsView: View {
                     if store.clustersCollapsed {
                         CollapsedColumnRail(
                             label: "03 · Clusters & VMs",
-                            expandGlyph: "«",
+                            expandSymbol: "chevron.left.2",
                             hasFault: store.clusters.contains { $0.state == .degraded }
                         ) { store.toggleColumn(.clusters) }
                             .frame(width: railWidth)
@@ -78,10 +78,10 @@ struct SwitchboardColumnsView: View {
                             Button {
                                 store.clearToast()
                             } label: {
-                                Text("×")
-                                    .font(SBFont.bodyMedium)
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9.5, weight: .semibold))
                                     .foregroundStyle(Color.sbInk2)
-                                    .padding(.horizontal, 3)
+                                    .padding(.horizontal, 2)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Dismiss status message")
@@ -103,13 +103,17 @@ struct SwitchboardColumnsView: View {
 
 private struct CollapsedColumnRail: View {
     let label: String
-    let expandGlyph: String
+    let expandSymbol: String
     let hasFault: Bool
     let onExpand: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
-            Button(expandGlyph, action: onExpand)
+            Button(action: onExpand) {
+                Image(systemName: expandSymbol)
+                    .font(.system(size: 10, weight: .semibold))
+                    .symbolRenderingMode(.hierarchical)
+            }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                 .help("Expand \(label)")
                 .accessibilityLabel(hasFault ? "Expand \(label), has active fault" : "Expand \(label)")
@@ -165,7 +169,11 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
                     .truncationMode(.tail)
             }
 
-            Button("«", action: onCollapse)
+            Button(action: onCollapse) {
+                Image(systemName: "chevron.left.2")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .symbolRenderingMode(.hierarchical)
+            }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                 .help(collapseHelp)
                 .accessibilityLabel(collapseHelp)
@@ -319,6 +327,7 @@ private struct NetworkRailSection: View {
                 } label: {
                     Image(systemName: folded ? "chevron.right" : "chevron.down")
                         .font(.system(size: 9.5, weight: .semibold))
+                        .contentTransition(.symbolEffect(.replace))
                         .frame(width: 10)
                 }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
@@ -1149,6 +1158,7 @@ private struct VolumesImagesColumn: View {
                             } label: {
                                 Image(systemName: store.volumesFolded ? "chevron.right" : "chevron.down")
                                     .font(.system(size: 9.5, weight: .semibold))
+                                    .contentTransition(.symbolEffect(.replace))
                                     .frame(width: 10)
                             }
                             .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
@@ -1218,6 +1228,7 @@ private struct VolumesImagesColumn: View {
                             } label: {
                                 Image(systemName: store.imagesFolded ? "chevron.right" : "chevron.down")
                                     .font(.system(size: 9.5, weight: .semibold))
+                                    .contentTransition(.symbolEffect(.replace))
                                     .frame(width: 10)
                             }
                             .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
@@ -1499,6 +1510,7 @@ private struct UnusedImagesGroupRow: View {
                     HStack(spacing: 6) {
                         Image(systemName: store.unusedImagesExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
+                            .contentTransition(.symbolEffect(.replace))
                             .foregroundStyle(Color.sbInk2)
                             .frame(width: 10)
                         SBIcon(kind: .image, size: 11.5, color: .sbInk2)

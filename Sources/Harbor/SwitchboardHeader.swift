@@ -163,10 +163,11 @@ private struct SwitchboardCommandField: View {
                     store.commandDropdownDismissed = false
                     store.commandSelectedIndex = nil
                 } label: {
-                    Text("×")
-                        .font(SBFont.bodyMedium)
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .symbolRenderingMode(.hierarchical)
                         .foregroundStyle(Color.sbInk2)
-                        .padding(.horizontal, 3)
+                        .padding(.horizontal, 2)
                 }
                 .buttonStyle(.plain)
                 .help("Clear command bar")
@@ -391,7 +392,9 @@ private struct HostSegmentedBar: View {
                 store.commandStartersOpen = false
                 store.hostPopoverOpen.toggle()
             } label: {
-                Text("▾").font(SBFont.buttonCompact)
+                Image(systemName: store.hostPopoverOpen ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .contentTransition(.symbolEffect(.replace))
             }
             .help("Toggle host details (⇧⌘E)")
             .accessibilityLabel("Toggle host details")

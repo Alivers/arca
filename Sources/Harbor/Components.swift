@@ -271,7 +271,8 @@ struct EntryListEditor: View {
                     Button {
                         entries.removeAll { $0.id == entry.id }
                     } label: {
-                        Text("×").font(SBFont.bodyMedium)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
                     }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     .help("Remove")

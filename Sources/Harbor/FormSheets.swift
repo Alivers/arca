@@ -415,7 +415,12 @@ struct CreateClusterSheet: View {
                                 Stepper("\(group.count) ×", value: $group.count, in: 1...64).font(SBFont.bodyMedium).fixedSize()
                                 Stepper(group.cpus == 0 ? "Default CPUs" : "\(group.cpus) CPU", value: $group.cpus, in: 0...max(cores, 1)).font(SBFont.body).fixedSize()
                                 SBFormTextField("Default memory", text: $group.memory, monospaced: true)
-                                Button("×") { options.workerGroups.removeAll { $0.id == group.id } }
+                                Button {
+                                    options.workerGroups.removeAll { $0.id == group.id }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                }
                                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                                     .help("Remove this worker group")
                                     .accessibilityLabel("Remove worker group")

@@ -192,8 +192,8 @@ private struct PinnedTabItem: View {
                 Button {
                     store.closePinnedTab(target)
                 } label: {
-                    Text("×")
-                        .font(SBFont.body)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(closeHovering ? Color.sbInk : (isSelected || isHovered ? Color.sbInk2 : Color.sbPlaceholder))
                         .frame(width: 18, height: 18)
                         .background(
@@ -336,6 +336,8 @@ private struct ResourceDeckContent: View {
                     HStack(spacing: 4) {
                         Image(systemName: "point.3.connected.trianglepath.dotted")
                             .font(.system(size: 10.5, weight: .semibold))
+                            .symbolRenderingMode(.hierarchical)
+                            .contentTransition(.symbolEffect(.replace))
                             .accessibilityHidden(true)
                         Text("Tracing")
                     }
@@ -358,6 +360,8 @@ private struct ResourceDeckContent: View {
                     HStack(spacing: 4) {
                         Image(systemName: "point.3.connected.trianglepath.dotted")
                             .font(.system(size: 10.5, weight: .medium))
+                            .symbolRenderingMode(.hierarchical)
+                            .contentTransition(.symbolEffect(.replace))
                             .accessibilityHidden(true)
                         Text("Trace")
                     }

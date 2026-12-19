@@ -211,10 +211,26 @@ private struct DiamondShape: Shape {
     }
 }
 
-// MARK: - Kind Stroke Icons (Exact 12 pt Monochrome Silhouettes)
+// MARK: - Kind Icons (Optically Matched Hierarchical SF Symbols)
 
 enum SBIconKind {
     case container, network, volume, image, cluster, node, machine, builder, engine, dns, registry
+
+    var symbolName: String {
+        switch self {
+        case .container: "shippingbox"
+        case .network: "network"
+        case .volume: "cylinder"
+        case .image: "square.stack.3d.up"
+        case .cluster: "point.3.connected.trianglepath.dotted"
+        case .node: "hexagon"
+        case .machine: "desktopcomputer"
+        case .builder: "hammer"
+        case .engine: "cpu"
+        case .dns: "globe"
+        case .registry: "key"
+        }
+    }
 }
 
 struct SBIcon: View {
@@ -223,96 +239,12 @@ struct SBIcon: View {
     var color: Color = .sbInk2
 
     var body: some View {
-        SBIconShape(kind: kind)
-            .stroke(color, style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
-            .frame(width: size, height: size)
+        Image(systemName: kind.symbolName)
+            .font(.system(size: size, weight: .medium))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(color)
+            .frame(width: size + 2, height: size + 2)
             .accessibilityHidden(true)
-    }
-}
-
-private struct SBIconShape: Shape {
-    let kind: SBIconKind
-
-    func path(in rect: CGRect) -> Path {
-        let sx = rect.width / 16.0
-        let sy = rect.height / 16.0
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy) }
-        var p = Path()
-        switch kind {
-        case .container:
-            // Isometric 3D cube
-            p.move(to: pt(8, 1.8)); p.addLine(to: pt(13.4, 4.8)); p.addLine(to: pt(13.4, 11.2))
-            p.addLine(to: pt(8, 14.2)); p.addLine(to: pt(2.6, 11.2)); p.addLine(to: pt(2.6, 4.8)); p.closeSubpath()
-            p.move(to: pt(8, 8)); p.addLine(to: pt(8, 14.2))
-            p.move(to: pt(13.4, 4.8)); p.addLine(to: pt(8, 8)); p.addLine(to: pt(2.6, 4.8))
-        case .network:
-            // Bus line with 3 vertical taps
-            p.move(to: pt(1.5, 9.5)); p.addLine(to: pt(14.5, 9.5))
-            p.move(to: pt(4, 9.5)); p.addLine(to: pt(4, 13))
-            p.move(to: pt(8, 9.5)); p.addLine(to: pt(8, 13))
-            p.move(to: pt(12, 9.5)); p.addLine(to: pt(12, 13))
-            p.move(to: pt(8, 5.1)); p.addLine(to: pt(8, 9.5))
-            p.addEllipse(in: CGRect(x: rect.minX + 6.6 * sx, y: rect.minY + 2.4 * sy, width: 2.8 * sx, height: 2.8 * sy))
-        case .volume:
-            // Database cylinder
-            p.addEllipse(in: CGRect(x: rect.minX + 3 * sx, y: rect.minY + 2.5 * sy, width: 10 * sx, height: 4 * sy))
-            p.move(to: pt(3, 4.5)); p.addLine(to: pt(3, 11.5))
-            p.addCurve(to: pt(13, 11.5), control1: pt(3, 13.5), control2: pt(13, 13.5))
-            p.addLine(to: pt(13, 4.5))
-            p.move(to: pt(3, 8))
-            p.addCurve(to: pt(13, 8), control1: pt(3, 10), control2: pt(13, 10))
-        case .image:
-            // Three stacked planes
-            p.move(to: pt(8, 2.3)); p.addLine(to: pt(13.5, 5.2)); p.addLine(to: pt(8, 8.1)); p.addLine(to: pt(2.5, 5.2)); p.closeSubpath()
-            p.move(to: pt(2.5, 8.1)); p.addLine(to: pt(8, 11)); p.addLine(to: pt(13.5, 8.1))
-            p.move(to: pt(2.5, 11)); p.addLine(to: pt(8, 13.9)); p.addLine(to: pt(13.5, 11))
-        case .cluster:
-            // 3-node triangle mesh
-            p.move(to: pt(8, 2.6)); p.addLine(to: pt(3, 12)); p.addLine(to: pt(13, 12)); p.closeSubpath()
-            p.move(to: pt(8, 2.6)); p.addLine(to: pt(8, 8.6))
-            p.move(to: pt(3, 12)); p.addLine(to: pt(8, 8.6)); p.addLine(to: pt(13, 12))
-        case .node:
-            // Hexagon with inner cross
-            p.move(to: pt(8, 2)); p.addLine(to: pt(13.2, 5)); p.addLine(to: pt(13.2, 11))
-            p.addLine(to: pt(8, 14)); p.addLine(to: pt(2.8, 11)); p.addLine(to: pt(2.8, 5)); p.closeSubpath()
-            p.move(to: pt(8, 6.2)); p.addLine(to: pt(8, 9.8))
-            p.move(to: pt(6.2, 8)); p.addLine(to: pt(9.8, 8))
-        case .machine:
-            // Terminal monitor
-            p.addRect(CGRect(x: rect.minX + 2.2 * sx, y: rect.minY + 3.2 * sy, width: 11.6 * sx, height: 8.4 * sy))
-            p.move(to: pt(5, 6.3)); p.addLine(to: pt(6.8, 7.6)); p.addLine(to: pt(5, 8.9))
-            p.move(to: pt(8.4, 8.9)); p.addLine(to: pt(11, 8.9))
-            p.move(to: pt(5.5, 13.6)); p.addLine(to: pt(10.5, 13.6))
-        case .builder:
-            // Build block with inner cross
-            p.addRect(CGRect(x: rect.minX + 3 * sx, y: rect.minY + 4.5 * sy, width: 10 * sx, height: 8 * sy))
-            p.move(to: pt(5.5, 4.5)); p.addLine(to: pt(5.5, 2.5)); p.addLine(to: pt(10.5, 2.5)); p.addLine(to: pt(10.5, 4.5))
-            p.move(to: pt(6, 8.5)); p.addLine(to: pt(10, 8.5))
-            p.move(to: pt(8, 6.5)); p.addLine(to: pt(8, 10.5))
-        case .engine:
-            // Silicon microchip
-            p.addRect(CGRect(x: rect.minX + 5 * sx, y: rect.minY + 5 * sy, width: 6 * sx, height: 6 * sy))
-            for x in [6.5, 9.5] as [CGFloat] {
-                p.move(to: pt(x, 2)); p.addLine(to: pt(x, 5))
-                p.move(to: pt(x, 11)); p.addLine(to: pt(x, 14))
-            }
-            for y in [6.5, 9.5] as [CGFloat] {
-                p.move(to: pt(2, y)); p.addLine(to: pt(5, y))
-                p.move(to: pt(11, y)); p.addLine(to: pt(14, y))
-            }
-        case .dns:
-            // Globe
-            p.addEllipse(in: CGRect(x: rect.minX + 2.2 * sx, y: rect.minY + 2.2 * sy, width: 11.6 * sx, height: 11.6 * sy))
-            p.move(to: pt(2.4, 8)); p.addLine(to: pt(13.6, 8))
-            p.addEllipse(in: CGRect(x: rect.minX + 5.4 * sx, y: rect.minY + 2.2 * sy, width: 5.2 * sx, height: 11.6 * sy))
-        case .registry:
-            // Key
-            p.addEllipse(in: CGRect(x: rect.minX + 2.8 * sx, y: rect.minY + 6.3 * sy, width: 5 * sx, height: 5 * sy))
-            p.move(to: pt(7.8, 8.8)); p.addLine(to: pt(13.8, 8.8))
-            p.move(to: pt(11.4, 8.8)); p.addLine(to: pt(11.4, 11.2))
-            p.move(to: pt(13.4, 8.8)); p.addLine(to: pt(13.4, 10.8))
-        }
-        return p
     }
 }
 
