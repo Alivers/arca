@@ -20,6 +20,13 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         .defaultSize(width: 1440, height: 900)
         .commands { HarborCommands(store: store) }
 
+        Settings {
+            SettingsView()
+                .environment(store)
+                .frame(width: 640)
+                .tint(.sbAccent)
+        }
+
         MenuBarExtra(isInserted: $showMenuBarExtra) {
             MenuBarContent().environment(store)
         } label: {
@@ -29,18 +36,9 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 }
 
 struct HarborCommands: Commands {
-    @Environment(\.openWindow) private var openWindow
     let store: Store
 
     var body: some Commands {
-        CommandGroup(replacing: .appSettings) {
-            Button("Settings…") {
-                openWindow(id: "main")
-                NSApplication.shared.activate()
-                store.present(.settings)
-            }
-            .keyboardShortcut(",")
-        }
         CommandGroup(replacing: .newItem) {
             Button("New container or image") { store.openCreate(mode: .run) }.keyboardShortcut("n")
             Button("Run container (advanced)…") { store.present(.run(RunOptions())) }.keyboardShortcut("n", modifiers: [.command, .shift])

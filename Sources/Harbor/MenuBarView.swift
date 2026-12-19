@@ -6,6 +6,7 @@ import HarborCore
 struct MenuBarContent: View {
     @Environment(Store.self) private var store
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
     var body: some View {
         Text(engineTitle)
         if store.engine.isRunning {
@@ -39,7 +40,7 @@ struct MenuBarContent: View {
         }
         Divider()
         Button("Open Harbor") { show() }
-        Button("Settings…") { show(); store.present(.settings) }
+        Button("Settings…") { NSApplication.shared.activate(); openSettings() }
         Divider()
         Button("Quit Harbor") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
     }

@@ -42,6 +42,7 @@ enum SetupStepState { case pending, current, working, done }
 
 struct SetupGuide: View {
     @Environment(Store.self) private var store
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -126,7 +127,7 @@ struct SetupGuide: View {
             Menu("Other options") {
                 if store.homebrew != nil { Button("Install with Homebrew in Terminal") { store.installWithHomebrewInTerminal() } }
                 Link("Open the releases page", destination: InstallerPackage.releasesPage)
-                Button("Use an existing CLI…") { store.present(.settings) }
+                Button("Use an existing CLI…") { openSettings() }
             }
             .fixedSize()
         }

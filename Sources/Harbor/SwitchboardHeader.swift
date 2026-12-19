@@ -309,6 +309,7 @@ private struct HeaderLegendButton: View {
     @Environment(Store.self) private var store
 
     var body: some View {
+        @Bindable var bindable = store
         Button {
             store.legendPopoverOpen.toggle()
         } label: {
@@ -317,6 +318,10 @@ private struct HeaderLegendButton: View {
                 .foregroundStyle(store.legendPopoverOpen ? Color.sbAccent : Color.sbInk2)
         }
         .fixedSize()
+        .popover(isPresented: $bindable.legendPopoverOpen, arrowEdge: .bottom) {
+            LegendPopover()
+                .environment(store)
+        }
         .help("Visual legend and status key")
         .accessibilityLabel("Visual legend")
         .accessibilityIdentifier("header.legendButton")
@@ -351,6 +356,7 @@ private struct HostSegmentedBar: View {
     @Environment(Store.self) private var store
 
     var body: some View {
+        @Bindable var bindable = store
         HStack(spacing: 0) {
             segment(id: .engine, help: "Inspect Apple Container engine") {
                 SBIcon(kind: .engine, size: 12, color: .sbInk2)
@@ -390,6 +396,10 @@ private struct HostSegmentedBar: View {
         }
         .frame(height: 24)
         .fixedSize()
+        .popover(isPresented: $bindable.hostPopoverOpen, arrowEdge: .bottom) {
+            HostFabricPopover()
+                .environment(store)
+        }
     }
 
     private var divider: some View {
@@ -459,6 +469,7 @@ private struct DiskMiniBar: View {
 
 struct HostFabricPopover: View {
     @Environment(Store.self) private var store
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         let engineBusy = store.isBusy("engine")
@@ -639,19 +650,15 @@ struct HostFabricPopover: View {
                 Button("All \(NativeOperation.all.count) CLI") { store.present(.catalog) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 Spacer()
-                Button("Settings") { store.present(.settings) }
+                Button("Settings") {
+                    store.hostPopoverOpen = false
+                    openSettings()
+                }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
             }
         }
-        .padding(10)
+        .padding(12)
         .frame(width: 392)
-        .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.sbBorder, lineWidth: 1)
-        }
-        .shadow(color: Color.sbShadow, radius: 18, y: 8)
-        .onExitCommand { store.hostPopoverOpen = false }
         .accessibilityIdentifier("header.hostPopover")
     }
 
@@ -769,13 +776,6 @@ struct LegendPopover: View {
         }
         .padding(12)
         .frame(width: 312)
-        .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.sbBorder, lineWidth: 1)
-        }
-        .shadow(color: Color.sbShadow, radius: 18, y: 8)
-        .onExitCommand { store.legendPopoverOpen = false }
         .accessibilityIdentifier("header.legendPopover")
     }
 
