@@ -26,13 +26,18 @@ struct SwitchboardToolbar: ToolbarContent {
         }
 
         ToolbarItem(placement: .principal) {
-            SwitchboardCommandField()
-                .frame(minWidth: 170, idealWidth: 260, maxWidth: 360)
+            NativeToolbarSearchField(
+                text: Binding(get: { store.commandQuery }, set: { store.commandQuery = $0 }),
+                focusRequest: store.commandFocusRequest,
+                store: store
+            )
+            .frame(minWidth: 120, idealWidth: 165, maxWidth: 320)
+            .frame(height: 24)
         }
 
         ToolbarItem(placement: .primaryAction) {
             if store.engine.isRunning || !store.runningJobs.isEmpty {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     HeaderChangesButton()
                     if store.engine.isRunning {
                         Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14)
@@ -43,14 +48,10 @@ struct SwitchboardToolbar: ToolbarContent {
             }
         }
 
-        ToolbarSpacer(.fixed, placement: .primaryAction)
-
         ToolbarItemGroup(placement: .primaryAction) {
             AppearanceSegmentedControl(compact: true, inToolbar: true)
             HeaderLegendButton()
         }
-
-        ToolbarSpacer(.fixed, placement: .primaryAction)
 
         ToolbarItem(placement: .primaryAction) {
             HeaderNewButton()
@@ -117,87 +118,13 @@ private struct HeaderHealthBadge: View {
     }
 }
 
-// MARK: - Inline ⌘K Command & Filter Field
+// MARK: - Native Toolbar Search Keyboard Navigation & Command Actions (⌘K, ↑/↓/↵, Esc)
 
-private struct SwitchboardCommandField: View {
-    @Environment(Store.self) private var store
-    @FocusState private var commandFocused: Bool
-
-    var body: some View {
-        @Bindable var bindable = store
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.sbInk2)
-                .accessibilityHidden(true)
-            TextField(
-                "Find or run a command",
-                text: $bindable.commandQuery,
-                prompt: Text("Find or run (e.g. run nginx on 8080)").foregroundStyle(Color.sbPlaceholder)
-            )
-                .textFieldStyle(.plain)
-                .font(SBFont.button)
-                .foregroundStyle(Color.sbInk)
-                .focused($commandFocused)
-                .onChange(of: store.commandQuery) { _, newVal in
-                    store.commandDropdownDismissed = false
-                    store.commandSelectedIndex = nil
-                    if !newVal.isEmpty {
-                        store.hostPopoverOpen = false
-                        store.legendPopoverOpen = false
-                    }
-                }
-                .onKeyPress(.downArrow) { moveCommandSelection(.down) }
-                .onKeyPress(.upArrow) { moveCommandSelection(.up) }
-                .onKeyPress(.escape) {
-                    closeCommandDropdown()
-                    return .handled
-                }
-                .onSubmit { submitCommandBar() }
-                .onExitCommand { closeCommandDropdown() }
-                .accessibilityIdentifier("header.commandInput")
-            if !store.commandQuery.isEmpty {
-                Button {
-                    store.commandQuery = ""
-                    store.commandStartersOpen = false
-                    store.commandDropdownDismissed = false
-                    store.commandSelectedIndex = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(Color.sbInk2)
-                        .padding(.horizontal, 2)
-                }
-                .buttonStyle(.plain)
-                .help("Clear command bar")
-                .accessibilityLabel("Clear command bar")
-            }
-            Button {
-                store.hostPopoverOpen = false
-                store.legendPopoverOpen = false
-                store.commandDropdownDismissed = false
-                store.commandSelectedIndex = nil
-                store.commandStartersOpen.toggle()
-                if store.commandStartersOpen { commandFocused = true }
-            } label: {
-                Text("⌘K")
-                    .font(SBFont.monoSmallMedium)
-                    .foregroundStyle(Color.sbInk2)
-            }
-            .buttonStyle(.plain)
-            .help("Toggle command starters and quick actions (⌘K)")
-            .accessibilityIdentifier("header.commandStarters")
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 26)
-        .onChange(of: store.commandFocusRequest) { _, _ in
-            commandFocused = true
-        }
-    }
-
-    private func moveCommandSelection(_ step: SwitchboardDropdownSelection.Step) -> KeyPress.Result {
+enum SwitchboardCommandActions {
+    @MainActor
+    static func moveSelection(_ step: SwitchboardDropdownSelection.Step, store: Store) -> Bool {
         store.hostPopoverOpen = false
+        store.legendPopoverOpen = false
         store.commandDropdownDismissed = false
         if store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             store.commandStartersOpen = true
@@ -205,17 +132,18 @@ private struct SwitchboardCommandField: View {
         let entries = CommandDropdownSearch.entries(store: store)
         guard !entries.isEmpty else {
             store.commandSelectedIndex = nil
-            return .ignored
+            return false
         }
         store.commandSelectedIndex = SwitchboardDropdownSelection.move(
             current: store.commandSelectedIndex,
             step: step,
             count: entries.count
         )
-        return .handled
+        return true
     }
 
-    private func closeCommandDropdown() {
+    @MainActor
+    static func closeDropdown(store: Store) {
         store.commandStartersOpen = false
         store.commandSelectedIndex = nil
         if store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -223,12 +151,12 @@ private struct SwitchboardCommandField: View {
         } else {
             store.commandDropdownDismissed = true
         }
-        commandFocused = false
     }
 
-    private func submitCommandBar() {
+    @MainActor
+    static func submit(store: Store) -> (handled: Bool, keepFocus: Bool) {
         let entries = CommandDropdownSearch.entries(store: store)
-        guard !entries.isEmpty else { return }
+        guard !entries.isEmpty else { return (false, true) }
         let q = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetIndex: Int? = if let idx = SwitchboardDropdownSelection.clamp(store.commandSelectedIndex, count: entries.count) {
             idx
@@ -237,10 +165,142 @@ private struct SwitchboardCommandField: View {
         } else {
             nil
         }
-        guard let targetIndex else { return }
+        guard let targetIndex else { return (false, true) }
         var keepFocus = false
         CommandDropdownSearch.activate(entries[targetIndex], store: store, keepFocus: &keepFocus)
-        commandFocused = keepFocus
+        return (true, keepFocus)
+    }
+}
+
+/// Native macOS `NSSearchField` hosted in the unified toolbar's `.principal` slot.
+/// Provides native Liquid Glass search bezel, system clear button, and focus ring while preserving
+/// exact width constraints down to 1120 pt and `NSSearchFieldDelegate` handling for `↑`/`↓`/`↵`/`Esc`.
+private struct NativeToolbarSearchField: NSViewRepresentable {
+    @Binding var text: String
+    let focusRequest: Int
+    let store: Store
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(store: store, text: $text)
+    }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.delegate = context.coordinator
+        field.placeholderString = "Find or run (⌘K)"
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.controlSize = .regular
+        field.font = NSFont.preferredFont(forTextStyle: .callout)
+        field.sendsSearchStringImmediately = true
+        field.sendsWholeSearchString = false
+        field.focusRingType = .default
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setAccessibilityIdentifier("header.commandInput")
+        field.stringValue = text
+        return field
+    }
+
+    func updateNSView(_ nsView: NSSearchField, context: Context) {
+        context.coordinator.store = store
+        context.coordinator.text = $text
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+            if let editor = nsView.currentEditor() {
+                editor.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+            }
+        }
+        if context.coordinator.lastFocusRequest != focusRequest {
+            context.coordinator.lastFocusRequest = focusRequest
+            Task { @MainActor in
+                guard let window = nsView.window else { return }
+                window.makeFirstResponder(nsView)
+                if let editor = nsView.currentEditor() {
+                    editor.selectedRange = NSRange(location: (nsView.stringValue as NSString).length, length: 0)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var store: Store
+        var text: Binding<String>
+        var lastFocusRequest: Int = 0
+
+        init(store: Store, text: Binding<String>) {
+            self.store = store
+            self.text = text
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            store.hostPopoverOpen = false
+            store.legendPopoverOpen = false
+            store.commandDropdownDismissed = false
+            if store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                store.commandStartersOpen = true
+            }
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSSearchField else { return }
+            let value = field.stringValue
+            if text.wrappedValue != value {
+                text.wrappedValue = value
+            }
+            store.commandDropdownDismissed = false
+            store.commandSelectedIndex = nil
+            if !value.isEmpty {
+                store.hostPopoverOpen = false
+                store.legendPopoverOpen = false
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard store.sheet == nil, store.confirmation == nil else { return false }
+            if commandSelector == #selector(NSResponder.moveDown(_:)) {
+                return SwitchboardCommandActions.moveSelection(.down, store: store)
+            }
+            if commandSelector == #selector(NSResponder.moveUp(_:)) {
+                return SwitchboardCommandActions.moveSelection(.up, store: store)
+            }
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                let result = SwitchboardCommandActions.submit(store: store)
+                if result.handled {
+                    if result.keepFocus {
+                        if let field = control as? NSSearchField {
+                            field.stringValue = store.commandQuery
+                            if let editor = field.currentEditor() {
+                                editor.selectedRange = NSRange(location: (store.commandQuery as NSString).length, length: 0)
+                            }
+                        }
+                    } else {
+                        control.window?.makeFirstResponder(nil)
+                    }
+                    return true
+                }
+                return false
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                let trimmed = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                if store.commandStartersOpen || (!trimmed.isEmpty && !store.commandDropdownDismissed) {
+                    SwitchboardCommandActions.closeDropdown(store: store)
+                    control.window?.makeFirstResponder(nil)
+                    return true
+                }
+                if !trimmed.isEmpty {
+                    store.commandQuery = ""
+                    if let field = control as? NSSearchField { field.stringValue = "" }
+                    store.commandDropdownDismissed = false
+                    store.commandSelectedIndex = nil
+                }
+                control.window?.makeFirstResponder(nil)
+                return true
+            }
+            return false
+        }
     }
 }
 
@@ -432,7 +492,7 @@ private struct HostSegmentedBar: View {
 
 private struct HostSegmentButton<Label: View>: View {
     let active: Bool
-    var horizontalPadding: CGFloat = 7
+    var horizontalPadding: CGFloat = 5.5
     let action: () -> Void
     @ViewBuilder var label: () -> Label
     @ViewState<Bool> private var hovering = false
