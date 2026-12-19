@@ -6,6 +6,7 @@ import HarborCore
 
 struct WorkbenchDeckView: View {
     @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let availableHeight: CGFloat
     @ViewState<SwitchboardResourceID?> private var hoveredTabID: SwitchboardResourceID? = nil
 
@@ -39,6 +40,7 @@ struct WorkbenchDeckView: View {
             }
         }
         .frame(height: deckHeightPx)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: store.deckHeight)
         .background(Color.sbWell)
         .overlay(alignment: .top) {
             if store.activeTrace == nil {
@@ -116,14 +118,13 @@ struct WorkbenchDeckView: View {
 
                 Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14).padding(.horizontal, 2)
 
-                HStack(spacing: 1) {
+                SBSegmentedGroup(spacing: 1) {
                     ForEach(DeckHeight.allCases) { preset in
                         SBSegmentButton(label: preset.rawValue, active: store.deckHeight == preset) {
                             store.deckHeight = preset
                         }
                     }
                 }
-                .sbSegmentedTrack()
             }
             .fixedSize()
         }
@@ -372,7 +373,7 @@ private struct ResourceDeckContent: View {
 
             Spacer(minLength: 4)
 
-            HStack(spacing: 2) {
+            SBSegmentedGroup {
                 ForEach(availableSubTabs) { tab in
                     SBSegmentButton(label: tab.rawValue, active: effectiveSubTab == tab) {
                         store.deckSubTab = tab
@@ -380,8 +381,6 @@ private struct ResourceDeckContent: View {
                     }
                 }
             }
-            .sbSegmentedTrack()
-            .fixedSize()
         }
         .padding(.horizontal, 12)
         .frame(height: 36)
@@ -2132,14 +2131,13 @@ private struct CreateDeckContent: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                HStack(spacing: 2) {
+                SBSegmentedGroup {
                     ForEach(CreateSubMode.allCases) { mode in
                         SBSegmentButton(label: mode.rawValue, active: store.createSubMode == mode) {
                             store.createSubMode = mode
                         }
                     }
                 }
-                .sbSegmentedTrack()
 
                 Text("Switchboard stays live above while you configure ports, mounts, env & limits")
                     .font(SBFont.secondary)

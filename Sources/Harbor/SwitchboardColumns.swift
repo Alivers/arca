@@ -6,6 +6,7 @@ import HarborCore
 
 struct SwitchboardColumnsView: View {
     @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let railWidth: CGFloat = 38
     private let columnGutter: CGFloat = 16
@@ -60,6 +61,9 @@ struct SwitchboardColumnsView: View {
                 .padding(.horizontal, outerPadding)
                 .frame(width: geo.size.width, height: geo.size.height)
                 .background(Color.sbCanvas)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: store.containersCollapsed)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: store.storageCollapsed)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: store.clustersCollapsed)
 
                 // Toast lives inside the columns container, structurally above the Trace bar / Deck.
                 if let toast = store.toastMessage {
@@ -151,6 +155,7 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
                 Text(meta)
                     .font(SBFont.secondary.monospacedDigit())
                     .foregroundStyle(Color.sbInk2)
+                    .contentTransition(.numericText())
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -225,14 +230,12 @@ private struct NetworksContainersColumn: View {
             ) {
                 store.toggleColumn(.containers)
             } leadingExtra: {
-                HStack(spacing: 2) {
+                SBSegmentedGroup {
                     SBSegmentButton(label: "All \(totalCount)", active: store.containerFilter == .all) { store.containerFilter = .all }
                     SBSegmentButton(label: "Up \(upCount)", active: store.containerFilter == .up) { store.containerFilter = .up }
                     SBSegmentButton(label: "Issues", active: store.containerFilter == .issues) { store.containerFilter = .issues }
                     SBSegmentButton(label: "Ports \(portsCount)", active: store.containerFilter == .ports) { store.containerFilter = .ports }
                 }
-                .sbSegmentedTrack()
-                .fixedSize()
             }
 
             ScrollView {
@@ -491,6 +494,7 @@ private struct ContainerRowCard: View {
                     Text(metricText)
                         .font(SBFont.monoSmall)
                         .foregroundStyle(Color.sbInk2)
+                        .contentTransition(.numericText())
                         .lineLimit(1)
                         .fixedSize()
                 }

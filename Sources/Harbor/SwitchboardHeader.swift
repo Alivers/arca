@@ -265,6 +265,7 @@ private struct HeaderChangesButton: View {
                 Text(running > 0 ? "Running \(running)" : (unseen > 0 ? "Since \(store.lastVisitTimeLabel) · \(unseen)" : "Changes"))
                     .font(SBFont.buttonCompact.monospacedDigit())
                     .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
+                    .contentTransition(.numericText())
             }
             .padding(.horizontal, 4)
         }
@@ -294,6 +295,7 @@ private struct HeaderDiskButton: View {
                 Text(reclaimable > 0 ? "\(store.formattedReclaimableBytes()) reclaimable" : "Disk clean")
                     .font(SBFont.buttonCompact.monospacedDigit())
                     .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
+                    .contentTransition(.numericText())
             }
             .padding(.horizontal, 4)
         }
@@ -1224,17 +1226,23 @@ struct AppearanceSegmentedControl: View {
     var compact: Bool = false
     var inToolbar: Bool = false
     @AppStorage(Preference.appearance) private var appearanceRaw = AppAppearance.system.rawValue
+    @Namespace private var appearanceNS
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var current: AppAppearance {
         AppAppearance(rawValue: appearanceRaw) ?? .system
     }
 
     var body: some View {
-        let content = HStack(spacing: 2) {
-            ForEach(AppAppearance.allCases) { mode in
-                AppearanceSegmentItem(mode: mode, active: current == mode, compact: compact, inToolbar: inToolbar) {
-                    appearanceRaw = mode.rawValue
-                    mode.apply()
+        let content = GlassEffectContainer(spacing: 2) {
+            HStack(spacing: 2) {
+                ForEach(AppAppearance.allCases) { mode in
+                    AppearanceSegmentItem(mode: mode, active: current == mode, compact: compact, inToolbar: inToolbar, namespace: appearanceNS) {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0.02)) {
+                            appearanceRaw = mode.rawValue
+                            mode.apply()
+                        }
+                    }
                 }
             }
         }
@@ -1257,11 +1265,13 @@ private struct AppearanceSegmentItem: View {
     let active: Bool
     let compact: Bool
     var inToolbar: Bool = false
+    let namespace: Namespace.ID
     let action: () -> Void
     @ViewState<Bool> private var hovering = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        let cornerRadius: CGFloat = inToolbar ? 10 : 4
+        let cornerRadius: CGFloat = inToolbar ? 10 : 4.5
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Button(action: action) {
             HStack(spacing: compact ? 3 : 4) {
@@ -1278,16 +1288,25 @@ private struct AppearanceSegmentItem: View {
             .foregroundStyle(active || hovering ? Color.sbInk : Color.sbInk2)
             .padding(.horizontal, compact ? 6 : 8)
             .frame(height: compact ? 20 : 22)
-            .background(
-                active ? Color.sbSegmentActive : (hovering ? Color.sbHover : Color.clear),
-                in: shape
-            )
-            .overlay {
+            .background {
                 if active {
-                    shape.strokeBorder(Color.sbBorder, lineWidth: 1)
+                    if !reduceTransparency && SnapshotMode.outputDirectory == nil {
+                        shape
+                            .fill(Color.clear)
+                            .glassEffect(.regular.interactive(), in: shape)
+                            .glassEffectID("sb.appearance.active", in: namespace)
+                            .matchedGeometryEffect(id: "sb.appearance.active", in: namespace)
+                    } else {
+                        shape
+                            .fill(Color.sbSegmentActive)
+                            .overlay { shape.strokeBorder(Color.sbBorder, lineWidth: 1) }
+                            .shadow(color: Color.sbControlShadow, radius: 1, y: 0.5)
+                            .matchedGeometryEffect(id: "sb.appearance.active", in: namespace)
+                    }
+                } else if hovering {
+                    shape.fill(Color.sbHover)
                 }
             }
-            .shadow(color: active ? Color.sbControlShadow : .clear, radius: 1, y: 0.5)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

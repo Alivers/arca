@@ -6,6 +6,7 @@ import HarborCore
 /// conditional Signal Trace bar + docked bottom Workbench Deck + native popovers, sheets, and alerts.
 struct RootView: View {
     @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(Preference.appearance) private var appearanceRaw = AppAppearance.system.rawValue
 
     private var commandDropdownVisible: Bool {
@@ -64,7 +65,8 @@ struct RootView: View {
                 .modifier(ConfirmationAlertModifier(active: true))
         }
         .modifier(ConfirmationAlertModifier(active: store.sheet == nil))
-        .animation(.easeOut(duration: 0.14), value: store.toastMessage)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.activeTrace != nil)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.toastMessage)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await store.refresh(includeSlowDue: true) }
         }

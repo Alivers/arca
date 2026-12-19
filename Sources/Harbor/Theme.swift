@@ -448,35 +448,96 @@ struct SBButtonStyle: ButtonStyle {
     }
 }
 
+private struct SBSegmentNamespaceKey: EnvironmentKey {
+    static let defaultValue: Namespace.ID? = nil
+}
+
+extension EnvironmentValues {
+    var sbSegmentNamespace: Namespace.ID? {
+        get { self[SBSegmentNamespaceKey.self] }
+        set { self[SBSegmentNamespaceKey.self] = newValue }
+    }
+}
+
+/// Groups compact segmented controls with a shared `@Namespace` and `GlassEffectContainer` so the active
+/// thumb glides smoothly with Liquid Glass (`glassEffectID`) while keeping the Switchboard's 22 pt density.
+struct SBSegmentedGroup<Content: View>: View {
+    var spacing: CGFloat = 2
+    @ViewBuilder var content: () -> Content
+    @Namespace private var namespace
+
+    var body: some View {
+        GlassEffectContainer(spacing: spacing) {
+            HStack(spacing: spacing) {
+                content()
+            }
+        }
+        .environment(\.sbSegmentNamespace, namespace)
+        .sbSegmentedTrack()
+        .fixedSize()
+    }
+}
+
 struct SBSegmentButton: View {
     let label: String
     let active: Bool
     let action: () -> Void
     @ViewState<Bool> private var hovering = false
+    @Environment(\.sbSegmentNamespace) private var namespace
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
-        Button(action: action) {
+        let shape = RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+        Button {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0.02)) {
+                action()
+            }
+        } label: {
             Text(label)
                 .font(SBFont.buttonCompact)
                 .foregroundStyle(active || hovering ? Color.sbInk : Color.sbInk2)
                 .padding(.horizontal, 8)
                 .frame(height: 22)
-                .background(
-                    active ? Color.sbSegmentActive : (hovering ? Color.sbHover : Color.clear),
-                    in: shape
-                )
-                .overlay {
+                .background {
                     if active {
-                        shape.strokeBorder(Color.sbBorder, lineWidth: 1)
+                        activeThumb(shape: shape)
+                    } else if hovering {
+                        shape.fill(Color.sbHover)
                     }
                 }
-                .shadow(color: active ? Color.sbControlShadow : .clear, radius: 1, y: 0.5)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func activeThumb(shape: RoundedRectangle) -> some View {
+        let useGlass = !reduceTransparency && SnapshotMode.outputDirectory == nil
+        if useGlass {
+            let thumb = shape
+                .fill(Color.clear)
+                .glassEffect(.regular.interactive(), in: shape)
+            if let namespace {
+                thumb
+                    .glassEffectID("sb.segment.active", in: namespace)
+                    .matchedGeometryEffect(id: "sb.segment.active", in: namespace)
+            } else {
+                thumb
+            }
+        } else {
+            let thumb = shape
+                .fill(Color.sbSegmentActive)
+                .overlay { shape.strokeBorder(Color.sbBorder, lineWidth: 1) }
+                .shadow(color: Color.sbControlShadow, radius: 1, y: 0.5)
+            if let namespace {
+                thumb.matchedGeometryEffect(id: "sb.segment.active", in: namespace)
+            } else {
+                thumb
+            }
+        }
     }
 }
 
