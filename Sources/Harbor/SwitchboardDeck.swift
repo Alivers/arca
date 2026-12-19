@@ -2096,8 +2096,12 @@ private struct DiskDeckContent: View {
 // MARK: - Utility Mode 3: New (Run / Pull / Build With Live Exact CLI Preview)
 
 private struct CreateDeckContent: View {
+    private enum Field: Hashable {
+        case image, name, hostPort, containerPort, volume, cpus, memory, env, pullRef, buildFolder, buildCommand
+    }
+
     @Environment(Store.self) private var store
-    @FocusState private var containerPortFocused: Bool
+    @FocusState private var focusedField: Field?
 
     private var runDraft: SwitchboardRunDraft {
         SwitchboardRunDraft(
@@ -2242,12 +2246,13 @@ private struct CreateDeckContent: View {
         @Bindable var bindable = store
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                deckField(label: "Image") {
+                deckField(label: "Image", focused: focusedField == .image) {
                     HStack(spacing: 4) {
                         TextField("Image", text: $bindable.runDraftImage, prompt: Text("nginx:alpine").foregroundStyle(Color.sbPlaceholder))
                             .textFieldStyle(.plain)
                             .font(SBFont.mono)
                             .foregroundStyle(Color.sbInk)
+                            .focused($focusedField, equals: .image)
                         if !store.images.isEmpty {
                             Menu {
                                 ForEach(store.images) { img in
@@ -2266,19 +2271,21 @@ private struct CreateDeckContent: View {
                         }
                     }
                 }
-                deckField(label: "Container name") {
+                deckField(label: "Container name", focused: focusedField == .name) {
                     TextField("Container name", text: $bindable.runDraftName, prompt: Text("edge-proxy").foregroundStyle(Color.sbPlaceholder))
                         .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                        .focused($focusedField, equals: .name)
                 }
-                deckField(label: "Host : container port") {
+                deckField(label: "Host : container port", focused: focusedField == .hostPort || focusedField == .containerPort) {
                     HStack(spacing: 4) {
                         TextField("Host port", text: $bindable.runDraftHostPort, prompt: Text("8080").foregroundStyle(Color.sbPlaceholder))
                             .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
                             .multilineTextAlignment(.trailing)
+                            .focused($focusedField, equals: .hostPort)
                         Text(":").font(SBFont.monoMedium).foregroundStyle(Color.sbInk2)
                         TextField("Container port", text: $bindable.runDraftContainerPort, prompt: Text("80").foregroundStyle(Color.sbPlaceholder))
                             .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
-                            .focused($containerPortFocused)
+                            .focused($focusedField, equals: .containerPort)
                             .onSubmit { if validationProblem == nil { submit() } }
                     }
                 }
@@ -2286,20 +2293,21 @@ private struct CreateDeckContent: View {
                 .onAppear {
                     if store.pendingContainerPortFocus {
                         store.pendingContainerPortFocus = false
-                        Task { @MainActor in containerPortFocused = true }
+                        Task { @MainActor in focusedField = .containerPort }
                     }
                 }
                 .onChange(of: store.runContainerPortFocusRequest) { _, _ in
                     store.pendingContainerPortFocus = false
-                    Task { @MainActor in containerPortFocused = true }
+                    Task { @MainActor in focusedField = .containerPort }
                 }
             }
 
             HStack(spacing: 8) {
-                deckField(label: "Volume mount (name:/path:mode)") {
+                deckField(label: "Volume mount (name:/path:mode)", focused: focusedField == .volume) {
                     HStack(spacing: 4) {
                         TextField("Volume mount", text: $bindable.runDraftVolume, prompt: Text("app-config:/etc/app:ro").foregroundStyle(Color.sbPlaceholder))
                             .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                            .focused($focusedField, equals: .volume)
                         if !store.volumes.isEmpty {
                             Menu {
                                 ForEach(store.volumes) { vol in
@@ -2315,22 +2323,25 @@ private struct CreateDeckContent: View {
                         }
                     }
                 }
-                deckField(label: "CPUs") {
+                deckField(label: "CPUs", focused: focusedField == .cpus) {
                     TextField("CPUs", text: $bindable.runDraftCPUs, prompt: Text("2").foregroundStyle(Color.sbPlaceholder))
                         .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                        .focused($focusedField, equals: .cpus)
                 }
                 .frame(width: 84)
-                deckField(label: "Memory") {
+                deckField(label: "Memory", focused: focusedField == .memory) {
                     TextField("Memory", text: $bindable.runDraftMemory, prompt: Text("512m").foregroundStyle(Color.sbPlaceholder))
                         .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                        .focused($focusedField, equals: .memory)
                 }
                 .frame(width: 100)
             }
 
             HStack(alignment: .bottom, spacing: 10) {
-                deckField(label: "Environment variables (KEY=VAL, comma-separated)") {
+                deckField(label: "Environment variables (KEY=VAL, comma-separated)", focused: focusedField == .env) {
                     TextField("Environment", text: $bindable.runDraftEnv, prompt: Text("NODE_ENV=development, LOG_LEVEL=debug").foregroundStyle(Color.sbPlaceholder))
                         .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                        .focused($focusedField, equals: .env)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -2353,9 +2364,10 @@ private struct CreateDeckContent: View {
     private func pullFormFields() -> some View {
         @Bindable var bindable = store
         return HStack(alignment: .bottom, spacing: 12) {
-            deckField(label: "OCI image reference") {
+            deckField(label: "OCI image reference", focused: focusedField == .pullRef) {
                 TextField("Image reference", text: $bindable.pullDraftRef, prompt: Text("alpine:3.21").foregroundStyle(Color.sbPlaceholder))
                     .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                    .focused($focusedField, equals: .pullRef)
                     .onSubmit { if validationProblem == nil { submit() } }
             }
             Text("Pulls linux/arm64 into Apple Container using macOS Keychain credentials.")
@@ -2370,10 +2382,11 @@ private struct CreateDeckContent: View {
         let notes = buildDraft.notes
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                deckField(label: "Project folder") {
+                deckField(label: "Project folder", focused: focusedField == .buildFolder) {
                     HStack(spacing: 6) {
                         TextField("Project folder", text: $bindable.buildDraftFolder, prompt: Text("~/code/app").foregroundStyle(Color.sbPlaceholder))
                             .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                            .focused($focusedField, equals: .buildFolder)
                         Button("Choose…") { chooseBuildFolder() }
                             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     }
@@ -2399,11 +2412,12 @@ private struct CreateDeckContent: View {
                     .frame(maxWidth: 200, alignment: .leading)
                 }
             }
-            deckField(label: "Build command (docker build, buildx build or container build; paths are relative to the folder)") {
+            deckField(label: "Build command (docker build, buildx build or container build; paths are relative to the folder)", focused: focusedField == .buildCommand) {
                 TextField("Build command", text: $bindable.buildDraftCommand,
                           prompt: Text(buildDraft.resolvedFolder.isEmpty ? "docker build -t app:dev ." : SwitchboardBuildDraft.defaultCommand(for: buildDraft.resolvedFolder))
                             .foregroundStyle(Color.sbPlaceholder))
                     .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                    .focused($focusedField, equals: .buildCommand)
                     .onSubmit { if validationProblem == nil { submit() } }
             }
             if !notes.isEmpty {
@@ -2431,8 +2445,8 @@ private struct CreateDeckContent: View {
         store.buildDraftCommand = ""
     }
 
-    private func deckField<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
-        DeckFieldBox(label: label, content: content())
+    private func deckField<Content: View>(label: String, focused: Bool, @ViewBuilder content: () -> Content) -> some View {
+        DeckFieldBox(label: label, focused: focused, content: content())
     }
 
     private var readyHint: String {
@@ -2486,16 +2500,15 @@ private struct CreateDeckContent: View {
 
 private struct DeckFieldBox<Content: View>: View {
     let label: String
+    let focused: Bool
     let content: Content
     @Environment(\.colorSchemeContrast) private var contrast
-    @FocusState private var isFocused: Bool
 
     var body: some View {
         let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(5)), isUniform: true)
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1)
             content
-                .focused($isFocused)
                 .padding(.horizontal, 8)
                 .frame(height: 27)
                 .background(Color.sbWell, in: shape)
@@ -2503,7 +2516,7 @@ private struct DeckFieldBox<Content: View>: View {
                     shape.stroke(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1)
                 }
                 .clipShape(shape)
-                .sbFocusRing(isFocused, in: shape)
+                .sbFocusRing(focused, in: shape)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
