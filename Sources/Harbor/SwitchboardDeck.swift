@@ -573,6 +573,7 @@ private struct DeckLogsAndExecSplit: View {
 
     @ViewState<String> private var execDraft = ""
     @ViewState<Bool> private var execBusy = false
+    @FocusState private var filterFocused: Bool
 
     private static let execOutputEnd = "deck.execOutputEnd"
 
@@ -714,6 +715,8 @@ private struct DeckLogsAndExecSplit: View {
                     .textFieldStyle(.plain)
                     .font(SBFont.monoSmall)
                     .foregroundStyle(Color.sbInk)
+                    .focused($filterFocused)
+                    .help("Filter logs (⌘F)")
                     .padding(.horizontal, 6).frame(width: 132, height: 21)
                     .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     .overlay {
@@ -893,6 +896,16 @@ private struct DeckLogsAndExecSplit: View {
                 .frame(height: 28)
                 .background(Color.sbSurface)
                 .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+            }
+        }
+        .onChange(of: store.findRequest) { _, request in
+            guard request.command == .focus else { return }
+            if showingExecOutput {
+                store.deckExecOutputTarget = nil
+                // The filter field only exists once the logs are back on screen.
+                Task { @MainActor in filterFocused = true }
+            } else {
+                filterFocused = true
             }
         }
         .task(id: LogKey(id: target, follow: followLogs, reload: reloadToken, engineRunning: store.engine.isRunning)) {
@@ -1448,11 +1461,15 @@ private struct DeckInspectPane: View {
     let target: SwitchboardResourceID
     @ViewState<String> private var rawJSON = ""
     @ViewState<Bool> private var agentBundle = false
+    @ViewState<Int?> private var currentMatch: Int? = nil
+    @FocusState private var searchFocused: Bool
 
     private var isContainer: Bool {
         if case .container = target { return true }
         return false
     }
+
+    private var query: String { store.inspectQuery }
 
     private var displayedJSON: String {
         if agentBundle, case .container(let id) = target {
@@ -1462,6 +1479,9 @@ private struct DeckInspectPane: View {
     }
 
     var body: some View {
+        let json = displayedJSON
+        let matches = TextSearch.ranges(of: query, in: json)
+        let current = Self.resolved(currentMatch, count: matches.count)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("$ " + inspectCommandString(for: target))
@@ -1477,8 +1497,9 @@ private struct DeckInspectPane: View {
                     }
                     .sbSegmentedTrack()
                 }
+                searchField(matchCount: matches.count, current: current)
                 Button("Copy JSON") {
-                    store.copy(displayedJSON)
+                    store.copy(json)
                     store.showToast("Copied JSON for \(store.displayName(for: target))")
                 }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
@@ -1489,21 +1510,36 @@ private struct DeckInspectPane: View {
             .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
 
             LogTextView(
-                text: displayedJSON,
+                text: json,
                 source: "\(target.id):\(agentBundle)",
                 followsEnd: false,
-                showLineChrome: false
+                showLineChrome: false,
+                highlights: matches,
+                currentHighlight: current
             )
             .overlay {
-                if displayedJSON.isEmpty {
+                if json.isEmpty {
                     Text("Reading JSON…")
                         .font(SBFont.mono)
                         .foregroundStyle(Color.sbInk2)
                 }
             }
+
+            if let current, let path = JSONPath.at(utf16Offset: matches[current].location, in: json) {
+                matchPathBar(path)
+            }
         }
         .background(Color.sbWell)
-        .onChange(of: target) { _, _ in agentBundle = false }
+        // The query lives in the Store, so it stays across resources and sub-tabs.
+        .onChange(of: target) { _, _ in agentBundle = false; currentMatch = nil }
+        .onChange(of: store.inspectQuery) { _, _ in currentMatch = nil }
+        .onChange(of: store.findRequest) { _, request in
+            switch request.command {
+            case .focus: searchFocused = true
+            case .next: step(1)
+            case .previous: step(-1)
+            }
+        }
         .task(id: "\(target.id):\(store.changeCount)") {
             rawJSON = ""
             if SnapshotMode.isSampleMode {
@@ -1518,6 +1554,118 @@ private struct DeckInspectPane: View {
                 rawJSON = error.localizedDescription
             }
         }
+    }
+
+    /// The stored match index if it is still valid, else the first match.
+    private static func resolved(_ index: Int?, count: Int) -> Int? {
+        index.flatMap { $0 >= 0 && $0 < count ? $0 : nil } ?? (count == 0 ? nil : 0)
+    }
+
+    /// Steps from the state at the moment of the key press. Values captured in a render can be stale here: the
+    /// field's `onSubmit` closure is not always refreshed between presses, so Return after Shift-Return stepped
+    /// from an older index.
+    private func step(_ delta: Int) {
+        let count = TextSearch.ranges(of: store.inspectQuery, in: displayedJSON).count
+        currentMatch = TextSearch.step(Self.resolved(currentMatch, count: count), by: delta, count: count)
+    }
+
+    private func searchField(matchCount: Int, current: Int?) -> some View {
+        @Bindable var bindable = store
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack(spacing: 4) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Color.sbPlaceholder)
+                .accessibilityHidden(true)
+            TextField("Search JSON", text: $bindable.inspectQuery, prompt: Text("Search JSON").foregroundStyle(Color.sbPlaceholder))
+                .textFieldStyle(.plain)
+                .font(SBFont.monoSmall)
+                .foregroundStyle(Color.sbInk)
+                .focused($searchFocused)
+                .onSubmit { step(1); searchFocused = true }
+                .onKeyPress(.return, phases: .down) { press in
+                    guard press.modifiers.contains(.shift) else { return .ignored }
+                    step(-1)
+                    return .handled
+                }
+                .onKeyPress(.escape) {
+                    // Esc while an input method is composing (e.g. Pinyin) cancels the composition, not the query.
+                    let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+                    guard !query.isEmpty, editor?.hasMarkedText() != true else { return .ignored }
+                    // Clear through the field editor: right after a cancelled composition, setting the binding alone
+                    // left the old text in the field while the search itself was empty.
+                    if let editor {
+                        editor.selectAll(nil)
+                        editor.deleteBackward(nil)
+                    }
+                    store.inspectQuery = ""
+                    return .handled
+                }
+                .accessibilityIdentifier("deck.inspectSearch")
+            if !trimmed.isEmpty {
+                Text(matchLabel(count: matchCount, current: current))
+                    .font(SBFont.monoSmall.monospacedDigit())
+                    .foregroundStyle(Color.sbInk2)
+                    .fixedSize()
+                Button { step(-1) } label: {
+                    Image(systemName: "chevron.up").font(.system(size: 9.5, weight: .semibold))
+                }
+                .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                .disabled(matchCount == 0)
+                .help("Previous match (⇧⌘G)")
+                .accessibilityLabel("Previous match")
+                Button { step(1) } label: {
+                    Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .semibold))
+                }
+                .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                .disabled(matchCount == 0)
+                .help("Next match (⌘G or ↩)")
+                .accessibilityLabel("Next match")
+            }
+        }
+        .padding(.leading, 6).padding(.trailing, trimmed.isEmpty ? 6 : 1)
+        .frame(width: trimmed.isEmpty ? 150 : 236, height: 21)
+        .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(searchFocused ? Color.sbAccentLine : Color.sbHairline, lineWidth: 1)
+        }
+        .help("Search JSON (⌘F)")
+    }
+
+    private func matchLabel(count: Int, current: Int?) -> String {
+        guard count > 0, let current else { return "No matches" }
+        let total = count >= TextSearch.defaultLimit ? "\(count)+" : "\(count)"
+        return "\(current + 1) of \(total)"
+    }
+
+    /// Where the current match sits, as a jq path, so a hit deep in a long document still says what it belongs to.
+    private func matchPathBar(_ path: String) -> some View {
+        HStack(spacing: 6) {
+            Text("Match in")
+                .font(SBFont.secondary)
+                .foregroundStyle(Color.sbInk2)
+            Text(path)
+                .font(SBFont.monoSmall)
+                .foregroundStyle(Color.sbInk)
+                .lineLimit(1)
+                .truncationMode(.head)
+                .textSelection(.enabled)
+            Spacer(minLength: 4)
+            Button {
+                store.copy(path)
+                store.showToast("Copied path \(path)")
+            } label: {
+                Image(systemName: "doc.on.doc").font(.system(size: 10.5))
+            }
+            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+            .help("Copy jq path")
+            .accessibilityLabel("Copy jq path")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 24)
+        .background(Color.sbWell)
+        .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
     }
 }
 

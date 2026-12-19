@@ -49,6 +49,11 @@ struct HarborCommands: Commands {
             Divider()
             Button("Load image archive…") { store.loadImages() }.keyboardShortcut("o")
         }
+        CommandGroup(after: .textEditing) {
+            Button("Find…") { store.find(.focus) }.keyboardShortcut("f")
+            Button("Find next") { store.find(.next) }.keyboardShortcut("g")
+            Button("Find previous") { store.find(.previous) }.keyboardShortcut("g", modifiers: [.command, .shift])
+        }
         CommandGroup(after: .toolbar) {
             Button("Find or run command") { store.focusCommandBar() }.keyboardShortcut("k")
             Button("Copy context JSON") {

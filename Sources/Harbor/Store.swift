@@ -84,6 +84,14 @@ enum DeckHeight: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum FindCommand: Equatable { case focus, next, previous }
+
+/// One ⌘F / ⌘G / ⇧⌘G press; `serial` makes repeated presses of the same command distinct.
+struct FindRequest: Equatable {
+    var serial = 0
+    var command: FindCommand = .focus
+}
+
 /// Sub-tabs inside Resource mode of the bottom Workbench Deck.
 typealias DeckSubTab = SwitchboardDeckTab
 
@@ -315,6 +323,11 @@ struct SlowRefreshScope: OptionSet {
     var commandDropdownDismissed = false
     var commandSelectedIndex: Int? = nil
     var commandFocusRequest = 0
+    /// Bumped by ⌘F / ⌘G / ⇧⌘G for the Deck pane on screen (Inspect search, log filter); see `find(_:)`.
+    var findRequest = FindRequest()
+    /// The Inspect JSON search text. Kept here, not in the pane, so it survives switching resources and sub-tabs
+    /// (clicking an image row opens Overview), and the same key can be compared image after image.
+    var inspectQuery = ""
     var hostPopoverOpen = false {
         didSet {
             if hostPopoverOpen && !oldValue {
@@ -765,6 +778,27 @@ struct SlowRefreshScope: OptionSet {
         if focusContainerPort {
             pendingContainerPortFocus = true
             runContainerPortFocusRequest += 1
+        }
+    }
+
+    /// ⌘F / ⌘G / ⇧⌘G go to the Deck's Inspect search or log filter while one shows, else to the system find bar of
+    /// a focused output text view (job output), else ⌘F focuses ⌘K.
+    func find(_ command: FindCommand) {
+        let tabs = activeTarget.supportedDeckTabs
+        let subTab = tabs.contains(deckSubTab) ? deckSubTab : (tabs.first ?? .overview)
+        if sheet == nil, deckMode == .resource, subTab == .inspect || subTab == .logsExec {
+            if deckHeight == .min { deckHeight = .std }
+            findRequest = FindRequest(serial: findRequest.serial + 1, command: command)
+        } else if let textView = NSApp.keyWindow?.firstResponder as? NSTextView, textView.usesFindBar {
+            let item = NSMenuItem()
+            item.tag = switch command {
+            case .focus: NSTextFinder.Action.showFindInterface.rawValue
+            case .next: NSTextFinder.Action.nextMatch.rawValue
+            case .previous: NSTextFinder.Action.previousMatch.rawValue
+            }
+            textView.performTextFinderAction(item)
+        } else if command == .focus, sheet == nil {
+            focusCommandBar()
         }
     }
 
