@@ -172,6 +172,20 @@ enum SwitchboardCommandActions {
     }
 }
 
+/// Subclass of `NSSearchField` that notifies SwiftUI immediately upon becoming first responder
+/// (since `controlTextDidBeginEditing` only fires on the first keystroke, not on click/focus).
+private final class ToolbarSearchField: NSSearchField {
+    var onBecomeFirstResponder: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            onBecomeFirstResponder?()
+        }
+        return accepted
+    }
+}
+
 /// Native macOS `NSSearchField` hosted in the unified toolbar's `.principal` slot.
 /// Provides native Liquid Glass search bezel, system clear button, and focus ring while preserving
 /// exact width constraints down to 1120 pt and `NSSearchFieldDelegate` handling for `↑`/`↓`/`↵`/`Esc`.
@@ -184,9 +198,14 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
         Coordinator(store: store, text: $text)
     }
 
-    func makeNSView(context: Context) -> NSSearchField {
-        let field = NSSearchField()
+    func makeNSView(context: Context) -> ToolbarSearchField {
+        let field = ToolbarSearchField()
         field.delegate = context.coordinator
+        field.target = context.coordinator
+        field.action = #selector(Coordinator.searchFieldAction(_:))
+        field.onBecomeFirstResponder = { [weak coordinator = context.coordinator] in
+            coordinator?.didFocusSearchField()
+        }
         field.placeholderString = "Find or run (⌘K)"
         field.isBordered = false
         field.isBezeled = false
@@ -203,9 +222,12 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
         return field
     }
 
-    func updateNSView(_ nsView: NSSearchField, context: Context) {
+    func updateNSView(_ nsView: ToolbarSearchField, context: Context) {
         context.coordinator.store = store
         context.coordinator.text = $text
+        nsView.onBecomeFirstResponder = { [weak coordinator = context.coordinator] in
+            coordinator?.didFocusSearchField()
+        }
         if nsView.stringValue != text {
             nsView.stringValue = text
             if let editor = nsView.currentEditor() {
@@ -235,13 +257,31 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
             self.text = text
         }
 
-        func controlTextDidBeginEditing(_ obj: Notification) {
+        func didFocusSearchField() {
             store.hostPopoverOpen = false
             store.legendPopoverOpen = false
             store.commandDropdownDismissed = false
             if store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 store.commandStartersOpen = true
             }
+        }
+
+        /// Handles the system clear (`×`) button even when the search field is not actively editing.
+        @objc func searchFieldAction(_ sender: Any?) {
+            guard let field = sender as? NSSearchField else { return }
+            let value = field.stringValue
+            if text.wrappedValue != value {
+                text.wrappedValue = value
+            }
+            if value.isEmpty {
+                store.commandStartersOpen = false
+                store.commandDropdownDismissed = false
+                store.commandSelectedIndex = nil
+            }
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            didFocusSearchField()
         }
 
         func controlTextDidChange(_ obj: Notification) {

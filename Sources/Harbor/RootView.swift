@@ -43,6 +43,7 @@ struct RootView: View {
                                 // Dismiss the dropdown while keeping the live Switchboard filter active.
                                 store.commandDropdownDismissed = true
                             }
+                            NSApp.keyWindow?.makeFirstResponder(nil)
                         }
                         .zIndex(20)
 
@@ -126,14 +127,23 @@ private struct SwitchboardSheetContent: View {
 
     @ViewBuilder
     private var closeButton: some View {
-        let base = Button("Done") { store.dismissSheet() }
-            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+        if route.dismissesOnBackdropTap {
+            Button("Done") { store.dismissSheet() }
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("modal.close")
+        } else {
+            // Form sheets provide their own Cancel/Submit footer; keep a subtle close icon in the header
+            // rather than a misleading "Done" label.
+            Button { store.dismissSheet() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+            .help("Close")
             .accessibilityLabel("Close")
             .accessibilityIdentifier("modal.close")
-        if route.dismissesOnBackdropTap {
-            base.keyboardShortcut(.cancelAction)
-        } else {
-            base
         }
     }
 }

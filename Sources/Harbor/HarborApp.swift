@@ -36,16 +36,21 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 }
 
 struct HarborCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
     let store: Store
+
+    private func ensureMainWindow() {
+        openWindow(id: "main")
+    }
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New container or image") { store.openCreate(mode: .run) }.keyboardShortcut("n")
-            Button("Run container (advanced)…") { store.present(.run(RunOptions())) }.keyboardShortcut("n", modifiers: [.command, .shift])
-            Button("Pull image") { store.openCreate(mode: .pull) }.keyboardShortcut("p", modifiers: [.command, .shift])
-            Button("Build image") { store.openCreate(mode: .build) }.keyboardShortcut("b", modifiers: [.command, .shift])
+            Button("New container or image") { ensureMainWindow(); store.openCreate(mode: .run) }.keyboardShortcut("n")
+            Button("Run container (advanced)…") { ensureMainWindow(); store.present(.run(RunOptions())) }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("Pull image") { ensureMainWindow(); store.openCreate(mode: .pull) }.keyboardShortcut("p", modifiers: [.command, .shift])
+            Button("Build image") { ensureMainWindow(); store.openCreate(mode: .build) }.keyboardShortcut("b", modifiers: [.command, .shift])
             Divider()
-            Button("Load image archive…") { store.loadImages() }.keyboardShortcut("o")
+            Button("Load image archive…") { ensureMainWindow(); store.loadImages() }.keyboardShortcut("o")
         }
         CommandGroup(after: .textEditing) {
             Button("Find…") { store.find(.focus) }.keyboardShortcut("f")
@@ -53,7 +58,7 @@ struct HarborCommands: Commands {
             Button("Find previous") { store.find(.previous) }.keyboardShortcut("g", modifiers: [.command, .shift])
         }
         CommandGroup(after: .toolbar) {
-            Button("Find or run command") { store.focusCommandBar() }.keyboardShortcut("k")
+            Button("Find or run command") { ensureMainWindow(); store.focusCommandBar() }.keyboardShortcut("k")
             Button("Copy context JSON") {
                 if case .container(let id) = store.activeTarget {
                     store.copyAgentContext(for: id)
@@ -66,16 +71,16 @@ struct HarborCommands: Commands {
             Button("Refresh") { Task { await store.refresh(slowScope: .all) } }.keyboardShortcut("r")
         }
         CommandMenu("Switchboard") {
-            Button("Toggle column 01 · Networks & containers") { store.toggleColumn(.containers) }.keyboardShortcut("1")
-            Button("Toggle column 02 · Volumes & images") { store.toggleColumn(.storage) }.keyboardShortcut("2")
-            Button("Toggle column 03 · Clusters & VMs") { store.toggleColumn(.clusters) }.keyboardShortcut("3")
+            Button("Toggle column 01 · Networks & containers") { ensureMainWindow(); store.toggleColumn(.containers) }.keyboardShortcut("1")
+            Button("Toggle column 02 · Volumes & images") { ensureMainWindow(); store.toggleColumn(.storage) }.keyboardShortcut("2")
+            Button("Toggle column 03 · Clusters & VMs") { ensureMainWindow(); store.toggleColumn(.clusters) }.keyboardShortcut("3")
             Divider()
-            Button("Changes since last visit") { store.openUtility(.changes) }.keyboardShortcut("4")
-            Button("Disk usage & cleanup") { store.openUtility(.disk) }.keyboardShortcut("5")
+            Button("Changes since last visit") { ensureMainWindow(); store.openUtility(.changes) }.keyboardShortcut("4")
+            Button("Disk usage & cleanup") { ensureMainWindow(); store.openUtility(.disk) }.keyboardShortcut("5")
             Divider()
-            Button("This Mac & engine") { store.hostPopoverOpen.toggle() }.keyboardShortcut("e", modifiers: [.command, .shift])
-            Button("Engine & DNS defaults…") { store.present(.engine) }
-            Button("All \(NativeOperation.all.count) native commands…") { store.present(.catalog) }.keyboardShortcut("l")
+            Button("This Mac & engine") { ensureMainWindow(); store.hostPopoverOpen.toggle() }.keyboardShortcut("e", modifiers: [.command, .shift])
+            Button("Engine & DNS defaults…") { ensureMainWindow(); store.present(.engine) }
+            Button("All \(NativeOperation.all.count) native commands…") { ensureMainWindow(); store.present(.catalog) }.keyboardShortcut("l")
         }
     }
 }

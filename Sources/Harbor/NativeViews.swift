@@ -101,10 +101,14 @@ struct CatalogModalView: View {
                         .font(SBFont.body)
                         .foregroundStyle(Color.sbInk)
                     if !search.isEmpty {
-                        Button("×") { search = "" }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.sbInk2)
-                            .accessibilityLabel("Clear search")
+                        Button { search = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .symbolRenderingMode(.hierarchical)
+                                .foregroundStyle(Color.sbInk2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
                     }
                 }
                 .padding(.horizontal, 9).frame(height: 28)

@@ -798,8 +798,9 @@ struct SlowRefreshScope: OptionSet {
     }
 
     /// ⌘F / ⌘G / ⇧⌘G go to the Deck's Inspect search or log filter while one shows, else to the system find bar of
-    /// a focused output text view (job output), else ⌘F focuses ⌘K.
+    /// a focused output text view (job output), else ⌘F focuses ⌘K. Ignored while the Settings window is key.
     func find(_ command: FindCommand) {
+        if NSApp.keyWindow?.identifier?.rawValue == "com_apple_SwiftUI_Settings_window" { return }
         let tabs = activeTarget.supportedDeckTabs
         let subTab = tabs.contains(deckSubTab) ? deckSubTab : (tabs.first ?? .overview)
         if sheet == nil, deckMode == .resource, subTab == .inspect || subTab == .logsExec {

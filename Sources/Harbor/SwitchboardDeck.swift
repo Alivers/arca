@@ -2250,7 +2250,9 @@ private struct CreateDeckContent: View {
                                     Button(img.reference) { store.runDraftImage = img.reference }
                                 }
                             } label: {
-                                Text("▾").font(SBFont.monoSmall).foregroundStyle(Color.sbInk2)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(Color.sbInk2)
                             }
                             .menuStyle(.button)
                             .buttonStyle(.plain)
@@ -2300,7 +2302,9 @@ private struct CreateDeckContent: View {
                                     Button(vol.name) { store.runDraftVolume = "\(vol.name):/data:rw" }
                                 }
                             } label: {
-                                Text("▾").font(SBFont.monoSmall).foregroundStyle(Color.sbInk2)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(Color.sbInk2)
                             }
                             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                             .accessibilityLabel("Choose named volume")
