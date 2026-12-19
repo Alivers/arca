@@ -7,6 +7,7 @@ import HarborCore
 struct WorkbenchDeckView: View {
     @Environment(Store.self) private var store
     let availableHeight: CGFloat
+    @ViewState<SwitchboardResourceID?> private var hoveredTabID: SwitchboardResourceID? = nil
 
     private var deckHeightPx: CGFloat {
         switch store.deckHeight {
@@ -48,22 +49,41 @@ struct WorkbenchDeckView: View {
     }
 
     private var deckTabBar: some View {
+        let tabs = store.pinnedTabs
+        let selectedTabID: SwitchboardResourceID? = store.deckMode == .resource ? store.activeTarget : nil
         let changesActive = store.deckMode == .changes && store.deckHeight != .min
         let diskActive = store.deckMode == .disk && store.deckHeight != .min
         let createActive = store.deckMode == .create && store.deckHeight != .min
-        return HStack(alignment: .bottom, spacing: 4) {
+        return HStack(alignment: .center, spacing: 8) {
             ScrollView(.horizontal) {
-                HStack(alignment: .bottom, spacing: 3) {
-                    ForEach(store.pinnedTabs) { tabID in
-                        PinnedTabItem(target: tabID)
+                HStack(alignment: .center, spacing: 0) {
+                    ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tabID in
+                        let isSelected = selectedTabID == tabID
+                        let isHovered = hoveredTabID == tabID
+                        let nextID: SwitchboardResourceID? = index + 1 < tabs.count ? tabs[index + 1] : nil
+                        let showTrailingDivider = nextID != nil
+                            && !isSelected && !isHovered
+                            && nextID != selectedTabID && nextID != hoveredTabID
+                        PinnedTabItem(
+                            target: tabID,
+                            isSelected: isSelected,
+                            isHovered: isHovered,
+                            showClose: tabs.count > 1,
+                            showTrailingDivider: showTrailingDivider
+                        ) { hovering in
+                            if hovering {
+                                hoveredTabID = tabID
+                            } else if hoveredTabID == tabID {
+                                hoveredTabID = nil
+                            }
+                        }
                     }
                 }
             }
             .scrollIndicators(.never)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Spacer(minLength: 4)
-
-            HStack(spacing: 4) {
+            HStack(alignment: .center, spacing: 4) {
                 Button {
                     store.openUtility(.changes)
                 } label: {
@@ -79,16 +99,19 @@ struct WorkbenchDeckView: View {
                 }
                 .buttonStyle(SBButtonStyle(tone: changesActive ? .primary : .normal, compact: true))
                 .accessibilityLabel(store.unseenChangeCount > 0 ? "Changes, \(store.unseenChangeCount) unseen" : "Changes")
+                .accessibilityAddTraits(changesActive ? .isSelected : [])
 
                 Button("Disk") {
                     store.openUtility(.disk)
                 }
                 .buttonStyle(SBButtonStyle(tone: diskActive ? .primary : .normal, compact: true))
+                .accessibilityAddTraits(diskActive ? .isSelected : [])
 
                 Button("New") {
                     store.openUtility(.create)
                 }
                 .buttonStyle(SBButtonStyle(tone: createActive ? .primary : .normal, compact: true))
+                .accessibilityAddTraits(createActive ? .isSelected : [])
 
                 Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14).padding(.horizontal, 2)
 
@@ -101,14 +124,20 @@ struct WorkbenchDeckView: View {
                 }
                 .sbSegmentedTrack()
             }
-            .padding(.bottom, 5)
             .fixedSize()
         }
-        .padding(.horizontal, 12)
+        .padding(.trailing, 12)
         .frame(height: 34)
-        .background(Color.sbWell)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.sbHairline).frame(height: 1)
+        .background {
+            Color.sbWell
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(Color.sbDivider).frame(height: 1)
+                }
+        }
+        .onChange(of: store.pinnedTabs) { _, newTabs in
+            if let hovered = hoveredTabID, !newTabs.contains(hovered) {
+                hoveredTabID = nil
+            }
         }
     }
 }
@@ -116,51 +145,92 @@ struct WorkbenchDeckView: View {
 private struct PinnedTabItem: View {
     @Environment(Store.self) private var store
     let target: SwitchboardResourceID
+    let isSelected: Bool
+    let isHovered: Bool
+    let showClose: Bool
+    let showTrailingDivider: Bool
+    let onHoverChanged: (Bool) -> Void
+    @ViewState<Bool> private var closeHovering = false
+
+    private var tagFill: Color {
+        if isSelected { return .sbAccentSoft }
+        if isHovered { return .sbSurface }
+        return .sbControlFill
+    }
+
+    private var tagForeground: Color {
+        isSelected ? .sbAccent : .sbInk2
+    }
+
+    private func activateTab() {
+        store.focus(target, noTrace: !store.traceActive)
+    }
 
     var body: some View {
-        let on = store.deckMode == .resource && store.activeTarget == target
         let status = store.statusKind(for: target)
-        let shape = UnevenRoundedRectangle(topLeadingRadius: 5, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 5, style: .continuous)
+        let title = store.displayName(for: target)
 
         HStack(spacing: 0) {
-            Button {
-                store.focus(target, noTrace: !store.traceActive)
-            } label: {
+            Button(action: activateTab) {
                 HStack(spacing: 5) {
                     if status != .none { SBStatusGlyph(status: status, size: 8) }
-                    SBTag(text: target.code)
-                    Text(store.displayName(for: target))
+                    SBTag(text: target.code, fill: tagFill, foreground: tagForeground)
+                    Text(title)
                         .font(SBFont.rowName)
-                        .foregroundStyle(on ? Color.sbInk : Color.sbInk2)
+                        .foregroundStyle(isSelected || isHovered ? Color.sbInk : Color.sbInk2)
                         .lineLimit(1)
                 }
-                .padding(.leading, 8).padding(.trailing, store.pinnedTabs.count > 1 ? 4 : 8)
-                .frame(height: 27)
+                .padding(.leading, 10)
+                .padding(.trailing, showClose ? 4 : 10)
+                .frame(height: 34)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
-            if store.pinnedTabs.count > 1 {
+            if showClose {
                 Button {
                     store.closePinnedTab(target)
                 } label: {
                     Text("×")
                         .font(SBFont.body)
-                        .foregroundStyle(Color.sbInk2)
-                        .padding(.leading, 2).padding(.trailing, 6)
-                        .frame(height: 27)
+                        .foregroundStyle(closeHovering ? Color.sbInk : (isSelected || isHovered ? Color.sbInk2 : Color.sbPlaceholder))
+                        .frame(width: 18, height: 18)
+                        .background(
+                            closeHovering ? Color.sbControlHover : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        )
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close \(store.displayName(for: target)) tab")
+                .onHover { closeHovering = $0 }
+                .padding(.trailing, 6)
+                .accessibilityLabel("Close \(title) tab")
             }
         }
-        .background(on ? Color.sbSurface : Color.clear, in: shape)
+        .frame(height: 34)
+        .background(isSelected ? Color.sbSelected : (isHovered ? Color.sbControlFill : Color.clear))
+        .overlay(alignment: .leading) {
+            if isSelected {
+                Rectangle().fill(Color.sbHairline).frame(width: 1)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if isSelected {
+                Rectangle().fill(Color.sbHairline).frame(width: 1)
+            } else if showTrailingDivider {
+                Rectangle().fill(Color.sbDivider).frame(width: 1, height: 16)
+            }
+        }
         .overlay(alignment: .bottom) {
-            if on {
-                Rectangle().fill(Color.sbSurface).frame(height: 1.5).padding(.horizontal, 1)
+            if isSelected {
+                Rectangle().fill(Color.sbFill).frame(height: 2)
+            } else if isHovered {
+                Rectangle().fill(Color.sbRail).frame(height: 2)
             }
         }
+        .sbRowTap(cornerRadius: 0, activateTab)
+        .onHover(perform: onHoverChanged)
     }
 }
 
