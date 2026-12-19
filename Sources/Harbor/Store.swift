@@ -631,11 +631,7 @@ struct SlowRefreshScope: OptionSet {
 
     // MARK: Focus, Tracing, Columns & Toasts
 
-    func focus(_ target: SwitchboardResourceID, subTab: DeckSubTab? = nil, forceTrace: Bool = false, noTrace: Bool = false, toggleTraceIfSame: Bool = false) {
-        if toggleTraceIfSame && activeTarget == target && traceActive && tracedTarget == target && deckMode == .resource && subTab == nil {
-            clearTrace()
-            return
-        }
+    func focus(_ target: SwitchboardResourceID, subTab: DeckSubTab? = nil, forceTrace: Bool = false, noTrace: Bool = false) {
         activeTarget = target
         if !pinnedTabs.contains(target) {
             pinnedTabs.insert(target, at: 0)

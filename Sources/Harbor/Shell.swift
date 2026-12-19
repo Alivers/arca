@@ -135,6 +135,7 @@ struct SelectableRows<Item: Identifiable, Row: View, MenuContent: View>: View wh
                     ForEach(items) { item in
                         let selected = selection.contains(item.id)
                         row(item)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 8)
                             .frame(height: rowHeight)
                             .background(selected ? Color.sbSelected : Color.clear,
