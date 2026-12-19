@@ -526,24 +526,39 @@ struct SBRelationTag: View {
 }
 
 /// Borderless quiet secondary-grey inline link for volume mounts, images, and DNS aliases on a container's second line.
+/// When `isLink` is false (unselected row), renders as plain text so clicking anywhere on the line selects the row.
 struct SBInlineMetaLink: View {
     let text: String
     var truncation: Text.TruncationMode = .tail
+    var isLink: Bool = true
     let action: () -> Void
     @ViewState<Bool> private var hovering = false
 
     var body: some View {
-        Button(action: action) {
-            Text(text)
-                .font(SBFont.monoSmall)
-                .foregroundStyle(hovering ? Color.sbInk : Color.sbInk2)
-                .underline(hovering)
-                .lineLimit(1)
-                .truncationMode(truncation)
-                .contentShape(.rect)
+        Group {
+            if isLink {
+                Button(action: action) {
+                    Text(text)
+                        .font(SBFont.monoSmall)
+                        .foregroundStyle(hovering ? Color.sbInk : Color.sbInk2)
+                        .underline(hovering)
+                        .lineLimit(1)
+                        .truncationMode(truncation)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+            } else {
+                Text(text)
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+                    .truncationMode(truncation)
+            }
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .onChange(of: isLink) { _, active in
+            if !active { hovering = false }
+        }
     }
 }
 
@@ -647,6 +662,13 @@ extension View {
                     shape.strokeBorder(dashedColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 }
             }
+    }
+
+    /// Makes the full bounds of a row (including padding and gaps) tappable while inner Buttons take precedence.
+    func sbRowTap(cornerRadius: CGFloat = 4, _ action: @escaping () -> Void) -> some View {
+        self
+            .contentShape(.rect(cornerRadius: cornerRadius))
+            .onTapGesture(perform: action)
     }
 
     /// Calm host tile in the Host Fabric popover (soft well fill; thin accent bar when highlighted).

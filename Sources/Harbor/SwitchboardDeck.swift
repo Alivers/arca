@@ -149,6 +149,7 @@ private struct PinnedTabItem: View {
                         .foregroundStyle(Color.sbInk2)
                         .padding(.leading, 2).padding(.trailing, 6)
                         .frame(height: 27)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close \(store.displayName(for: target)) tab")
