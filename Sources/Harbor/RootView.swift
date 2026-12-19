@@ -2,20 +2,11 @@ import SwiftUI
 import AppKit
 import HarborCore
 
-/// Reports the leading X coordinate of the host segmented bar in the window coordinate space.
-struct HostBarOriginXKey: PreferenceKey {
-    static var defaultValue: CGFloat = 126
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
-/// Top-level Switchboard shell: Header + 3 collapsible columns (with non-overlapping toast) +
+/// Top-level Switchboard shell: unified macOS 27 Toolbar + 3 collapsible columns (with non-overlapping toast) +
 /// conditional Signal Trace bar + docked bottom Workbench Deck + popovers, modals, and confirmations.
 struct RootView: View {
     @Environment(Store.self) private var store
     @AppStorage(Preference.appearance) private var appearanceRaw = AppAppearance.system.rawValue
-    @ViewState<CGFloat> private var hostBarOriginX: CGFloat = 126
 
     private var commandDropdownVisible: Bool {
         guard !store.commandDropdownDismissed else { return false }
@@ -28,8 +19,6 @@ struct RootView: View {
         GeometryReader { geo in
             ZStack {
                 VStack(spacing: 0) {
-                    SwitchboardHeader()
-
                     if store.engine == .missingCLI || isEngineStopped {
                         EngineSetupView()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -64,11 +53,10 @@ struct RootView: View {
                 }
 
                 if !modalPresented && store.hostPopoverOpen {
-                    let hostLeading = min(max(12, hostBarOriginX), max(12, geo.size.width - 392 - 12))
                     HostFabricPopover()
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(.leading, hostLeading)
-                        .padding(.top, 42)
+                        .padding(.leading, 12)
+                        .padding(.top, 6)
                         .transition(.opacity)
                         .zIndex(25)
                 }
@@ -77,7 +65,7 @@ struct RootView: View {
                     LegendPopover()
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .padding(.trailing, 12)
-                        .padding(.top, 42)
+                        .padding(.top, 6)
                         .transition(.opacity)
                         .zIndex(26)
                 }
@@ -85,7 +73,7 @@ struct RootView: View {
                 if !modalPresented && commandDropdownVisible {
                     CommandDropdownOverlay()
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, 42)
+                        .padding(.top, 6)
                         .transition(.opacity)
                         .zIndex(28)
                 }
@@ -106,11 +94,10 @@ struct RootView: View {
                 }
             }
             .coordinateSpace(name: "switchboardWindow")
-            .onPreferenceChange(HostBarOriginXKey.self) { hostBarOriginX = $0 }
         }
         .foregroundStyle(Color.sbInk)
         .background(Color.sbCanvas)
-        .ignoresSafeArea()
+        .toolbar { SwitchboardToolbar() }
         .animation(.easeOut(duration: 0.14), value: store.hostPopoverOpen)
         .animation(.easeOut(duration: 0.14), value: store.legendPopoverOpen)
         .animation(.easeOut(duration: 0.14), value: store.sheet?.id)

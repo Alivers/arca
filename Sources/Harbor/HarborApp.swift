@@ -16,7 +16,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
                 .frame(minWidth: 1120, minHeight: 700)
                 .tint(.sbAccent)
         }
-        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .defaultSize(width: 1440, height: 900)
         .commands { HarborCommands(store: store) }
 

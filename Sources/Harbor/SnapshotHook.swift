@@ -429,14 +429,14 @@ private struct SnapshotHookModifier: ViewModifier {
 
         // Allow SwiftUI layout, color scheme resolution, and TextKit 2 log rendering to settle.
         try? await Task.sleep(for: .milliseconds(450))
-        if let contentView = window.contentView {
-            contentView.layoutSubtreeIfNeeded()
+        if let captureView = window.contentView?.superview ?? window.contentView {
+            captureView.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
             try? await Task.sleep(for: .milliseconds(150))
 
-            let bounds = contentView.bounds
-            if let rep = contentView.bitmapImageRepForCachingDisplay(in: bounds) {
-                contentView.cacheDisplay(in: bounds, to: rep)
+            let bounds = captureView.bounds
+            if let rep = captureView.bitmapImageRepForCachingDisplay(in: bounds) {
+                captureView.cacheDisplay(in: bounds, to: rep)
                 if let png = rep.representation(using: .png, properties: [:]) {
                     try? png.write(to: url)
                 }

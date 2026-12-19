@@ -2,61 +2,68 @@ import SwiftUI
 import AppKit
 import HarborCore
 
-// MARK: - Top 44 pt Switchboard Header Bar
+// MARK: - Unified macOS 27 Switchboard Toolbar
 
-struct SwitchboardHeader: View {
+struct SwitchboardToolbar: ToolbarContent {
     @Environment(Store.self) private var store
-    @FocusState private var commandFocused: Bool
 
-    var body: some View {
-        @Bindable var bindable = store
-        HStack(spacing: 8) {
-            WindowControls()
-                .fixedSize()
-
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
             Text("Harbor")
                 .font(SBFont.wordmark)
                 .foregroundStyle(Color.sbInk)
+                .padding(.horizontal, 4)
                 .fixedSize()
+        }
+        .sharedBackgroundVisibility(.hidden)
 
+        ToolbarItem(placement: .navigation) {
             HostSegmentedBar()
+        }
 
-            healthOrFaultBadge
+        ToolbarItem(placement: .navigation) {
+            HeaderHealthBadge()
+        }
 
-            Spacer(minLength: 4)
+        ToolbarItem(placement: .principal) {
+            SwitchboardCommandField()
+                .frame(minWidth: 170, idealWidth: 260, maxWidth: 360)
+        }
 
-            commandInputField(query: $bindable.commandQuery)
-                .frame(minWidth: 150, maxWidth: 420)
-                .layoutPriority(1)
-
-            Spacer(minLength: 4)
-
+        ToolbarItem(placement: .primaryAction) {
             if store.engine.isRunning || !store.runningJobs.isEmpty {
-                changesPill
+                HStack(spacing: 6) {
+                    HeaderChangesButton()
+                    if store.engine.isRunning {
+                        Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14)
+                        HeaderDiskButton()
+                    }
+                }
+                .padding(.horizontal, 4)
             }
-            if store.engine.isRunning {
-                diskReclaimPill
-            }
-            AppearanceSegmentedControl(compact: true)
-            legendButton
-            newButton
         }
-        .padding(.horizontal, 12)
-        .frame(height: 44)
-        .background(Color.sbWell)
-        .background { WindowDragArea() }
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.sbDivider).frame(height: 1)
+
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            AppearanceSegmentedControl(compact: true, inToolbar: true)
+            HeaderLegendButton()
         }
-        .onChange(of: store.commandFocusRequest) { _, _ in
-            commandFocused = true
+
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+
+        ToolbarItem(placement: .primaryAction) {
+            HeaderNewButton()
         }
     }
+}
 
-    // MARK: Healthy Badge or Neutral "N issues" Button
+// MARK: - Healthy Badge or Neutral "N issues" Menu
 
-    @ViewBuilder
-    private var healthOrFaultBadge: some View {
+private struct HeaderHealthBadge: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
         let faults = store.activeFaults
         if faults.isEmpty {
             HStack(spacing: 5) {
@@ -65,9 +72,7 @@ struct SwitchboardHeader: View {
                     .font(SBFont.secondaryMedium)
                     .foregroundStyle(store.engine.isRunning ? Color.sbOk : Color.sbInk2)
             }
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(store.engine.isRunning ? Color.sbOkSoft : Color.sbControlFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .padding(.horizontal, 6)
             .fixedSize()
             .accessibilityIdentifier("header.healthyBadge")
         } else {
@@ -98,10 +103,11 @@ struct SwitchboardHeader: View {
                 HStack(spacing: 5) {
                     SBStatusGlyph(status: .bad, size: 8, decorative: true)
                     Text(count == 1 ? "1 issue" : "\(count) issues")
+                        .font(SBFont.buttonCompact)
+                        .foregroundStyle(Color.sbInk)
                 }
             }
-            .menuStyle(.button)
-            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
             .help(faults.map { "\($0.name): \($0.reason)" }.joined(separator: "\n"))
@@ -109,10 +115,16 @@ struct SwitchboardHeader: View {
             .accessibilityIdentifier("header.issuesButton")
         }
     }
+}
 
-    // MARK: Inline ⌘K Command & Filter Field
+// MARK: - Inline ⌘K Command & Filter Field
 
-    private func commandInputField(query: Binding<String>) -> some View {
+private struct SwitchboardCommandField: View {
+    @Environment(Store.self) private var store
+    @FocusState private var commandFocused: Bool
+
+    var body: some View {
+        @Bindable var bindable = store
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11, weight: .semibold))
@@ -120,8 +132,8 @@ struct SwitchboardHeader: View {
                 .accessibilityHidden(true)
             TextField(
                 "Find or run a command",
-                text: query,
-                prompt: Text("Find or run a command (e.g. run nginx on 8080)").foregroundStyle(Color.sbPlaceholder)
+                text: $bindable.commandQuery,
+                prompt: Text("Find or run (e.g. run nginx on 8080)").foregroundStyle(Color.sbPlaceholder)
             )
                 .textFieldStyle(.plain)
                 .font(SBFont.button)
@@ -170,17 +182,16 @@ struct SwitchboardHeader: View {
             } label: {
                 Text("⌘K")
                     .font(SBFont.monoSmallMedium)
+                    .foregroundStyle(Color.sbInk2)
             }
-            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+            .buttonStyle(.plain)
             .help("Toggle command starters and quick actions (⌘K)")
             .accessibilityIdentifier("header.commandStarters")
         }
         .padding(.horizontal, 8)
-        .frame(height: 27)
-        .background(Color.sbControlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(commandFocused ? Color.sbAccentLine : Color.sbHairline, lineWidth: 1)
+        .frame(height: 26)
+        .onChange(of: store.commandFocusRequest) { _, _ in
+            commandFocused = true
         }
     }
 
@@ -230,13 +241,18 @@ struct SwitchboardHeader: View {
         CommandDropdownSearch.activate(entries[targetIndex], store: store, keepFocus: &keepFocus)
         commandFocused = keepFocus
     }
+}
 
-    // MARK: Right Header Pills (Changes, Disk, + New)
+// MARK: - Trailing Toolbar Actions (Changes, Disk, Legend, + New)
 
-    private var changesPill: some View {
+private struct HeaderChangesButton: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
         let unseen = store.unseenChangeCount
         let running = store.runningJobs.count
-        return SBPillButton(active: store.deckMode == .changes && store.deckHeight != .min) {
+        let active = store.deckMode == .changes && store.deckHeight != .min
+        Button {
             store.openUtility(.changes)
         } label: {
             HStack(spacing: 5) {
@@ -248,19 +264,28 @@ struct SwitchboardHeader: View {
                 }
                 Text(running > 0 ? "Running \(running)" : (unseen > 0 ? "Since \(store.lastVisitTimeLabel) · \(unseen)" : "Changes"))
                     .font(SBFont.buttonCompact.monospacedDigit())
+                    .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
             }
+            .padding(.horizontal, 4)
         }
+        .buttonStyle(.plain)
         .fixedSize()
         .help("Changes and jobs since your last visit")
+        .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("header.changesPill")
     }
+}
 
-    private var diskReclaimPill: some View {
+private struct HeaderDiskButton: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
         let df = store.diskUsage
         let reclaimable = store.totalReclaimableBytes
         let activeFrac = df?.activeFraction ?? 0
         let reclaimFrac = df?.reclaimableFraction ?? 0
-        return SBPillButton(active: store.deckMode == .disk && store.deckHeight != .min) {
+        let active = store.deckMode == .disk && store.deckHeight != .min
+        Button {
             store.openUtility(.disk)
         } label: {
             HStack(spacing: 5) {
@@ -268,48 +293,59 @@ struct SwitchboardHeader: View {
                     .accessibilityHidden(true)
                 Text(reclaimable > 0 ? "\(store.formattedReclaimableBytes()) reclaimable" : "Disk clean")
                     .font(SBFont.buttonCompact.monospacedDigit())
+                    .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
             }
+            .padding(.horizontal, 4)
         }
+        .buttonStyle(.plain)
         .fixedSize()
         .help("Open disk usage and safe cleanup (container system df)")
+        .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("header.diskPill")
     }
+}
 
-    private var legendButton: some View {
+private struct HeaderLegendButton: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
         Button {
             store.legendPopoverOpen.toggle()
         } label: {
             Image(systemName: "questionmark.circle")
                 .font(.system(size: 13, weight: .medium))
-                .frame(width: 16)
+                .foregroundStyle(store.legendPopoverOpen ? Color.sbAccent : Color.sbInk2)
         }
-        .buttonStyle(SBButtonStyle(tone: store.legendPopoverOpen ? .primary : .ghost, compact: true))
         .fixedSize()
         .help("Visual legend and status key")
         .accessibilityLabel("Visual legend")
         .accessibilityIdentifier("header.legendButton")
     }
+}
 
-    private var newButton: some View {
+private struct HeaderNewButton: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
         Button {
             store.openUtility(.create)
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: "plus")
                     .font(.system(size: 11, weight: .bold))
                 Text("New")
-                Text("⌘N")
-                    .font(SBFont.monoSmall)
+                    .font(SBFont.button)
             }
         }
-        .buttonStyle(SBButtonStyle(tone: .primary))
+        .buttonStyle(.glassProminent)
+        .tint(Color.sbFill)
         .fixedSize()
         .help("Run container, pull image, or build image (⌘N)")
         .accessibilityIdentifier("header.newButton")
     }
 }
 
-// MARK: - Segmented Host Bar in Header
+// MARK: - Segmented Host Bar in Toolbar
 
 private struct HostSegmentedBar: View {
     @Environment(Store.self) private var store
@@ -352,14 +388,7 @@ private struct HostSegmentedBar: View {
             .help("Toggle host details (⇧⌘E)")
             .accessibilityLabel("Toggle host details")
         }
-        .frame(height: 26)
-        .background(Color.sbControlFill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .background {
-            GeometryReader { proxy in
-                Color.clear.preference(key: HostBarOriginXKey.self, value: proxy.frame(in: .named("switchboardWindow")).minX)
-            }
-        }
+        .frame(height: 24)
         .fixedSize()
     }
 
@@ -404,27 +433,25 @@ private struct HostSegmentButton<Label: View>: View {
 private struct DiskMiniBar: View {
     let activeFraction: Double
     let reclaimFraction: Double
+    private let width: CGFloat = 24
 
     var body: some View {
-        GeometryReader { geo in
-            let w = max(geo.size.width, 0)
-            let actW = w * activeFraction
-            let recW = w * reclaimFraction
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.sbControlFill)
-                HStack(spacing: 0) {
-                    if actW > 0 {
-                        Rectangle().fill(Color.sbInk2).frame(width: actW)
-                    }
-                    if recW > 0 {
-                        Rectangle().fill(Color.sbAccent).frame(width: recW)
-                    }
-                    Spacer(minLength: 0)
+        let actW = width * max(0, min(1, activeFraction))
+        let recW = width * max(0, min(1 - max(0, activeFraction), reclaimFraction))
+        ZStack(alignment: .leading) {
+            Capsule().fill(Color.sbControlFill)
+            HStack(spacing: 0) {
+                if actW > 0 {
+                    Rectangle().fill(Color.sbInk2).frame(width: actW)
                 }
-                .clipShape(Capsule())
+                if recW > 0 {
+                    Rectangle().fill(Color.sbAccent).frame(width: recW)
+                }
+                Spacer(minLength: 0)
             }
+            .clipShape(Capsule())
         }
-        .frame(width: 24, height: 6)
+        .frame(width: width, height: 6)
     }
 }
 
@@ -1195,6 +1222,7 @@ enum CommandDropdownSearch {
 
 struct AppearanceSegmentedControl: View {
     var compact: Bool = false
+    var inToolbar: Bool = false
     @AppStorage(Preference.appearance) private var appearanceRaw = AppAppearance.system.rawValue
 
     private var current: AppAppearance {
@@ -1202,15 +1230,21 @@ struct AppearanceSegmentedControl: View {
     }
 
     var body: some View {
-        HStack(spacing: 2) {
+        let content = HStack(spacing: 2) {
             ForEach(AppAppearance.allCases) { mode in
-                AppearanceSegmentItem(mode: mode, active: current == mode, compact: compact) {
+                AppearanceSegmentItem(mode: mode, active: current == mode, compact: compact, inToolbar: inToolbar) {
                     appearanceRaw = mode.rawValue
                     mode.apply()
                 }
             }
         }
-        .sbSegmentedTrack()
+        Group {
+            if inToolbar {
+                content
+            } else {
+                content.sbSegmentedTrack()
+            }
+        }
         .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Appearance")
@@ -1222,11 +1256,13 @@ private struct AppearanceSegmentItem: View {
     let mode: AppAppearance
     let active: Bool
     let compact: Bool
+    var inToolbar: Bool = false
     let action: () -> Void
     @ViewState<Bool> private var hovering = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+        let cornerRadius: CGFloat = inToolbar ? 10 : 4
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Button(action: action) {
             HStack(spacing: compact ? 3 : 4) {
                 Image(systemName: mode.symbol)
