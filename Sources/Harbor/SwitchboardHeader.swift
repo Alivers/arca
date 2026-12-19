@@ -877,11 +877,11 @@ struct CommandDropdownOverlay: View {
             }
             .padding(8)
             .frame(width: 480)
-            .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.sbBorder, lineWidth: 1)
-            }
+            .sbGlassSurface(
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous),
+                fallbackFill: .sbSurface,
+                fallbackStroke: .sbBorder
+            )
             .shadow(color: Color.sbShadow, radius: 20, y: 10)
             .accessibilityIdentifier("header.commandDropdown")
         }

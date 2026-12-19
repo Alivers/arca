@@ -63,29 +63,27 @@ struct SwitchboardColumnsView: View {
 
                 // Toast lives inside the columns container, structurally above the Trace bar / Deck.
                 if let toast = store.toastMessage {
-                    HStack(spacing: 8) {
-                        Circle().fill(Color.sbAccent).frame(width: 7, height: 7)
-                            .accessibilityHidden(true)
-                        Text(toast)
-                            .font(SBFont.button)
-                            .foregroundStyle(Color.sbInk)
-                            .lineLimit(1)
-                        Button {
-                            store.clearToast()
-                        } label: {
-                            Text("×")
-                                .font(SBFont.bodyMedium)
-                                .foregroundStyle(Color.sbInk2)
-                                .padding(.horizontal, 3)
+                    GlassEffectContainer {
+                        HStack(spacing: 8) {
+                            Circle().fill(Color.sbAccent).frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
+                            Text(toast)
+                                .font(SBFont.button)
+                                .foregroundStyle(Color.sbInk)
+                                .lineLimit(1)
+                            Button {
+                                store.clearToast()
+                            } label: {
+                                Text("×")
+                                    .font(SBFont.bodyMedium)
+                                    .foregroundStyle(Color.sbInk2)
+                                    .padding(.horizontal, 3)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss status message")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Dismiss status message")
-                    }
-                    .padding(.horizontal, 11).padding(.vertical, 6)
-                    .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color.sbAccentLine, lineWidth: 1)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .sbGlassSurface(in: Capsule(), tint: .sbAccentSoft, fallbackFill: .sbSurface, fallbackStroke: .sbAccentLine)
                     }
                     .shadow(color: Color.sbShadow, radius: 14, y: 6)
                     .padding(.trailing, 14).padding(.bottom, 10)
@@ -125,8 +123,8 @@ private struct CollapsedColumnRail: View {
         }
         .padding(.top, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .sbRowTap(cornerRadius: 6, onExpand)
+        .sbGlassSurface(in: RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, fallbackFill: .sbWell, fallbackStroke: .sbHairline)
+        .sbRowTap(cornerRadius: 8, onExpand)
         .padding(.vertical, 6)
     }
 }
@@ -255,6 +253,7 @@ private struct NetworksContainersColumn: View {
                 .padding(.vertical, 8)
             }
             .scrollIndicators(.automatic)
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         }
         .accessibilityIdentifier("switchboard.col1")
     }
@@ -777,6 +776,7 @@ private struct ClustersMachinesColumn: View {
                 .padding(.vertical, 8)
             }
             .scrollIndicators(.automatic)
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         }
         .accessibilityIdentifier("switchboard.col3")
     }
@@ -1290,6 +1290,7 @@ private struct VolumesImagesColumn: View {
                 .padding(.vertical, 8)
             }
             .scrollIndicators(.automatic)
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         }
         .accessibilityIdentifier("switchboard.col2")
     }
@@ -1609,74 +1610,83 @@ struct SeamTraceBar: View {
 
     var body: some View {
         if let trace = store.activeTrace {
-            HStack(spacing: 8) {
-                Circle().fill(Color.sbAccent).frame(width: 6.5, height: 6.5)
-                    .accessibilityHidden(true)
-                SBSectionHeader("Signal Trace", color: .sbAccent)
-                    .fixedSize()
-                SBTag(text: trace.origin.code)
-                Text(trace.originName)
-                    .font(SBFont.rowName)
-                    .foregroundStyle(Color.sbInk)
-                    .lineLimit(1)
-                    .fixedSize()
-
-                if trace.links.isEmpty {
-                    Text("No linked neighbors on Switchboard")
-                        .font(SBFont.secondary)
-                        .foregroundStyle(Color.sbInk2)
+            GlassEffectContainer(spacing: 6) {
+                HStack(spacing: 8) {
+                    Circle().fill(Color.sbAccent).frame(width: 6.5, height: 6.5)
+                        .accessibilityHidden(true)
+                    SBSectionHeader("Signal Trace", color: .sbAccent)
+                        .fixedSize()
+                    SBTag(text: trace.origin.code)
+                    Text(trace.originName)
+                        .font(SBFont.rowName)
+                        .foregroundStyle(Color.sbInk)
                         .lineLimit(1)
-                    Spacer(minLength: 4)
-                } else {
-                    GeometryReader { proxy in
-                        let widths = trace.links.map { Double(chipWidth(for: $0)) }
-                        let moreW = Double(moreChipWidth(maxCount: trace.links.count))
-                        let visibleCount = SwitchboardTraceBarLayout.visibleCount(
-                            itemWidths: widths,
-                            availableWidth: Double(proxy.size.width),
-                            moreChipWidth: moreW,
-                            spacing: 5
-                        )
-                        let visibleLinks = Array(trace.links.prefix(visibleCount))
-                        let hiddenCount = max(0, trace.links.count - visibleCount)
+                        .fixedSize()
 
-                        HStack(spacing: 5) {
-                            ForEach(visibleLinks) { link in
-                                traceLinkChip(link)
-                            }
-                            if hiddenCount > 0 {
-                                SBMicroChip(kind: .plain) {
-                                    showAllLinks.toggle()
-                                } label: {
-                                    Text("+\(hiddenCount) more")
-                                        .font(SBFont.secondaryMedium)
-                                        .foregroundStyle(Color.sbAccent)
+                    if trace.links.isEmpty {
+                        Text("No linked neighbors on Switchboard")
+                            .font(SBFont.secondary)
+                            .foregroundStyle(Color.sbInk2)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                    } else {
+                        GeometryReader { proxy in
+                            let widths = trace.links.map { Double(chipWidth(for: $0)) }
+                            let moreW = Double(moreChipWidth(maxCount: trace.links.count))
+                            let visibleCount = SwitchboardTraceBarLayout.visibleCount(
+                                itemWidths: widths,
+                                availableWidth: Double(proxy.size.width),
+                                moreChipWidth: moreW,
+                                spacing: 5
+                            )
+                            let visibleLinks = Array(trace.links.prefix(visibleCount))
+                            let hiddenCount = max(0, trace.links.count - visibleCount)
+
+                            HStack(spacing: 5) {
+                                ForEach(visibleLinks) { link in
+                                    traceLinkChip(link)
                                 }
-                                .fixedSize()
-                                .popover(isPresented: $showAllLinks, arrowEdge: .top) {
-                                    allLinksPopover(trace: trace)
+                                if hiddenCount > 0 {
+                                    SBMicroChip(kind: .plain) {
+                                        showAllLinks.toggle()
+                                    } label: {
+                                        Text("+\(hiddenCount) more")
+                                            .font(SBFont.secondaryMedium)
+                                            .foregroundStyle(Color.sbAccent)
+                                    }
+                                    .fixedSize()
+                                    .popover(isPresented: $showAllLinks, arrowEdge: .top) {
+                                        allLinksPopover(trace: trace)
+                                    }
                                 }
+                                Spacer(minLength: 0)
                             }
-                            Spacer(minLength: 0)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .frame(height: 22)
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(height: 22)
-                    .frame(maxWidth: .infinity)
-                }
 
-                Button("Clear trace") {
-                    showAllLinks = false
-                    store.clearTrace()
+                    Button("Clear trace") {
+                        showAllLinks = false
+                        store.clearTrace()
+                    }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .fixedSize()
                 }
-                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                .fixedSize()
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .sbGlassSurface(
+                    in: Capsule(),
+                    tint: .sbAccentSoft,
+                    fallbackFill: .sbWell,
+                    fallbackStroke: .sbDivider
+                )
             }
             .padding(.horizontal, 12)
-            .frame(height: 29)
-            .background(Color.sbWell)
-            .overlay(alignment: .top) { Rectangle().fill(Color.sbDivider).frame(height: 1) }
-            .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+            .padding(.vertical, 4)
+            .frame(height: 38)
+            .background(Color.sbCanvas)
             .onChange(of: trace.origin) { _, _ in showAllLinks = false }
             .accessibilityIdentifier("switchboard.seamBar")
         }

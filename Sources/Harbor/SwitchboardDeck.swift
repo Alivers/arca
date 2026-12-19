@@ -81,6 +81,7 @@ struct WorkbenchDeckView: View {
                 }
             }
             .scrollIndicators(.never)
+            .scrollEdgeEffectStyle(.soft, for: [.leading, .trailing])
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(alignment: .center, spacing: 4) {
@@ -1171,6 +1172,7 @@ private struct DeckOverviewPane: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
         }
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .onChange(of: target) { _, _ in showEnvValues = false }
     }
 
@@ -1815,6 +1817,7 @@ private struct ChangesDeckContent: View {
                     }
                     .padding(.horizontal, 14).padding(.vertical, 6)
                 }
+                .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             }
         }
     }
@@ -2013,6 +2016,7 @@ private struct DiskDeckContent: View {
                 }
                 .padding(.horizontal, 14).padding(.vertical, 12)
             }
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         }
     }
 
@@ -2214,6 +2218,7 @@ private struct CreateDeckContent: View {
                     }
                     .padding(.horizontal, 14).padding(.vertical, 10)
                 }
+                .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             }
         }
     }

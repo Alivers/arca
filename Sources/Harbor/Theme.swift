@@ -493,9 +493,12 @@ struct SBPillButton<Label: View>: View {
                 .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
                 .padding(.horizontal, 9)
                 .frame(height: 24)
-                .background(
-                    active ? Color.sbAccentSoft : (hovering ? Color.sbControlHover : Color.sbControlFill),
-                    in: Capsule()
+                .sbGlassSurface(
+                    in: Capsule(),
+                    tint: active ? .sbAccentSoft : nil,
+                    interactive: true,
+                    fallbackFill: active ? .sbAccentSoft : (hovering ? .sbControlHover : .sbControlFill),
+                    fallbackStroke: active ? .sbAccentLine : .sbHairline
                 )
                 .contentShape(Capsule())
         }
@@ -602,6 +605,45 @@ struct SBMicroChip<Label: View>: View {
     }
 }
 
+// MARK: - Liquid Glass Surface Modifiers (Centralized in Theme.swift)
+
+private struct SBGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let shape: S
+    let tint: Color?
+    let interactive: Bool
+    let fallbackFill: Color
+    let fallbackStroke: Color
+
+    func body(content: Content) -> some View {
+        // AppKit's CPU-only NSView.cacheDisplay cannot rasterize Metal-backed .glassEffect subtrees
+        // (and blanks sibling SwiftUI layers in offscreen capture), so snapshot mode renders the
+        // Reduce Transparency fallback while normal app execution uses live Liquid Glass.
+        if reduceTransparency || SnapshotMode.outputDirectory != nil {
+            content
+                .background(fallbackFill, in: shape)
+                .overlay {
+                    shape.strokeBorder(contrast == .increased ? Color.sbWire : fallbackStroke, lineWidth: 1)
+                }
+        } else {
+            let base: Glass = {
+                var g = Glass.regular
+                if let tint { g = g.tint(tint) }
+                if interactive { g = g.interactive() }
+                return g
+            }()
+            content
+                .glassEffect(base, in: shape)
+                .overlay {
+                    if contrast == .increased {
+                        shape.strokeBorder(Color.sbWire, lineWidth: 1)
+                    }
+                }
+        }
+    }
+}
+
 // MARK: - Row & Surface Modifiers
 
 enum SBHighlightState: Equatable {
@@ -611,6 +653,24 @@ enum SBHighlightState: Equatable {
 }
 
 extension View {
+    /// Applies macOS 27 Liquid Glass on floating/overlay chrome while falling back cleanly to Crisp opaque
+    /// surfaces whenever Reduce Transparency is enabled and reinforcing borders under Increase Contrast.
+    func sbGlassSurface<S: InsettableShape>(
+        in shape: S,
+        tint: Color? = nil,
+        interactive: Bool = false,
+        fallbackFill: Color = .sbSurface,
+        fallbackStroke: Color = .sbBorder
+    ) -> some View {
+        modifier(SBGlassSurfaceModifier(
+            shape: shape,
+            tint: tint,
+            interactive: interactive,
+            fallbackFill: fallbackFill,
+            fallbackStroke: fallbackStroke
+        ))
+    }
+
     /// Recessed segmented control track matching the Switchboard calm grammar.
     func sbSegmentedTrack() -> some View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
