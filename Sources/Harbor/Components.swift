@@ -3,16 +3,22 @@ import AppKit
 import HarborCore
 
 /// Read-only monospaced text for command output and logs. Backed by TextKit 2 `NSTextView` so multi-megabyte
-/// output stays fast, multi-line drag selection copies clean text, and Command-F opens the system find bar.
+/// output stays fast and multi-line drag selection copies clean text. `highlights` (UTF-16 ranges, e.g. from
+/// `TextSearch.ranges`) get a find tint, and the `currentHighlight` one a stronger tint, is scrolled into view and bounces.
 struct LogTextView: NSViewRepresentable {
     var text: String
     var source: AnyHashable
     var followsEnd = true
     var showLineChrome: Bool? = nil
+    var highlights: [NSRange] = []
+    var currentHighlight: Int? = nil
 
     private var effectiveLineChrome: Bool { showLineChrome ?? followsEnd }
 
-    final class Coordinator { var source: AnyHashable?; var length = 0; var lastText = "" }
+    final class Coordinator {
+        var source: AnyHashable?; var length = 0; var lastText = ""
+        var highlights: [NSRange] = []; var currentHighlight: Int?
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -55,14 +61,17 @@ struct LogTextView: NSViewRepresentable {
         if textView.showLineChrome != lineChrome { textView.showLineChrome = lineChrome }
         let attrs = lineChrome ? Self.chromeAttributes : Self.plainAttributes
         let coordinator = context.coordinator, length = text.utf16.count
+        var replaced = false
         if !followsEnd {
             if coordinator.source != source || coordinator.lastText != text {
                 textView.replaceText(text, attributes: attrs)
+                replaced = true
                 if coordinator.source != source { textView.scrollToBeginningOfDocument(nil) }
             }
             coordinator.lastText = text
         } else if coordinator.source != source || length < coordinator.length {
             textView.replaceText(text, attributes: attrs)
+            replaced = true
             textView.scrollToEndOfDocument(nil)
             coordinator.lastText = ""
         } else if length > coordinator.length {
@@ -73,6 +82,19 @@ struct LogTextView: NSViewRepresentable {
             coordinator.lastText = ""
         }
         coordinator.source = source; coordinator.length = length
+        updateHighlights(textView, coordinator: coordinator, replaced: replaced)
+    }
+
+    private func updateHighlights(_ textView: StyledLogTextView, coordinator: Coordinator, replaced: Bool) {
+        let rangesChanged = coordinator.highlights != highlights
+        let currentChanged = coordinator.currentHighlight != currentHighlight
+        guard replaced || rangesChanged || currentChanged else { return }
+        // Replacing the text already dropped the old tints; otherwise clear them before tinting again.
+        textView.setHighlights(highlights, current: currentHighlight, clearing: replaced ? [] : coordinator.highlights)
+        if rangesChanged || currentChanged, let current = currentHighlight, highlights.indices.contains(current) {
+            textView.reveal(highlights[current])
+        }
+        coordinator.highlights = highlights; coordinator.currentHighlight = currentHighlight
     }
 
     private static let chromeParagraph: NSParagraphStyle = {
@@ -126,6 +148,34 @@ private final class StyledLogTextView: NSTextView {
             storage.append(attributed)
         }
         needsDisplay = true
+    }
+
+    func setHighlights(_ ranges: [NSRange], current: Int?, clearing old: [NSRange]) {
+        guard let storage = textStorage else { return }
+        let length = storage.length
+        let edit = {
+            storage.beginEditing()
+            for range in old where NSMaxRange(range) <= length { storage.removeAttribute(.backgroundColor, range: range) }
+            for (index, range) in ranges.enumerated() where NSMaxRange(range) <= length {
+                storage.addAttribute(.backgroundColor, value: index == current ? NSColor.sbFindCurrentNS : NSColor.sbFindMatchNS, range: range)
+            }
+            storage.endEditing()
+        }
+        if let contentStorage = textContentStorage { contentStorage.performEditingTransaction(edit) } else { edit() }
+        needsDisplay = true
+    }
+
+    func reveal(_ range: NSRange) {
+        guard let storage = textStorage, NSMaxRange(range) <= storage.length else { return }
+        // TextKit 2 lays text out lazily; scrolling to a match past the laid-out part used estimated line heights and
+        // stopped a couple of lines short of it. Lay out everything up to the match first.
+        if let layout = textLayoutManager, let content = textContentStorage,
+           let end = content.location(content.documentRange.location, offsetBy: NSMaxRange(range)),
+           let prefix = NSTextRange(location: content.documentRange.location, end: end) {
+            layout.ensureLayout(for: prefix)
+        }
+        scrollRangeToVisible(range)
+        showFindIndicator(for: range)
     }
 
     override func drawBackground(in rect: NSRect) {
