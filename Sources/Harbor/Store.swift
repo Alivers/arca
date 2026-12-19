@@ -285,6 +285,9 @@ struct SlowRefreshScope: OptionSet {
     var deckMode: DeckMode = .resource
     var deckHeight: DeckHeight = .std
     var deckSubTab: DeckSubTab = .logsExec
+    /// The resource whose Logs + Exec sub-tab shows command output in place of its logs.
+    /// Kept here, not in the view, so a Logs button can bring the logs back for the same target.
+    var deckExecOutputTarget: SwitchboardResourceID?
     var createSubMode: CreateSubMode = .run
 
     // Inline Deck Create drafts (kept in Store so + Run on a network or Run on an image prefills smoothly)
@@ -643,6 +646,7 @@ struct SlowRefreshScope: OptionSet {
         let supported = target.supportedDeckTabs
         if let subTab, supported.contains(subTab) {
             deckSubTab = subTab
+            if subTab == .logsExec { deckExecOutputTarget = nil }
         } else {
             deckSubTab = supported.first ?? .overview
         }

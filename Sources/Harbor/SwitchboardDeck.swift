@@ -304,6 +304,7 @@ private struct ResourceDeckContent: View {
                 ForEach(availableSubTabs) { tab in
                     SBSegmentButton(label: tab.rawValue, active: effectiveSubTab == tab) {
                         store.deckSubTab = tab
+                        if tab == .logsExec { store.deckExecOutputTarget = nil }
                     }
                 }
             }
@@ -572,8 +573,11 @@ private struct DeckLogsAndExecSplit: View {
 
     @ViewState<String> private var execDraft = ""
     @ViewState<Bool> private var execBusy = false
-    @ViewState<Bool> private var showingExecOutput = false
     @FocusState private var filterFocused: Bool
+
+    private static let execOutputEnd = "deck.execOutputEnd"
+
+    private var showingExecOutput: Bool { store.deckExecOutputTarget == target }
 
     private struct LogKey: Hashable {
         let id: SwitchboardResourceID
@@ -660,7 +664,7 @@ private struct DeckLogsAndExecSplit: View {
             HStack(spacing: 6) {
                 if showingExecOutput {
                     Button {
-                        showingExecOutput = false
+                        store.deckExecOutputTarget = nil
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "chevron.left")
@@ -699,7 +703,7 @@ private struct DeckLogsAndExecSplit: View {
                         .truncationMode(.middle)
                     Spacer(minLength: 4)
                     if !entries.isEmpty {
-                        Button("Command output") { showingExecOutput = true }
+                        Button("Command output") { store.deckExecOutputTarget = target }
                             .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                             .help("Show recent command output")
                     }
@@ -743,54 +747,67 @@ private struct DeckLogsAndExecSplit: View {
 
             // Full-width Logs or temporary Command Output
             if showingExecOutput {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if execBusy {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.mini)
-                                Text("Running command…")
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if entries.isEmpty && !execBusy {
+                                Text("No command output yet.")
                                     .font(SBFont.secondary)
                                     .foregroundStyle(Color.sbInk2)
-                            }
-                        }
-                        if entries.isEmpty && !execBusy {
-                            Text("No command output yet.")
-                                .font(SBFont.secondary)
-                                .foregroundStyle(Color.sbInk2)
-                        } else {
-                            // Newest first, so the command just run is visible without scrolling.
-                            ForEach(entries.reversed()) { entry in
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text("> \(entry.command)")
-                                            .font(SBFont.monoMedium)
-                                            .foregroundStyle(Color.sbAccent)
-                                        if entry.exitCode != 0 {
-                                            HStack(spacing: 4) {
-                                                SBStatusGlyph(status: .bad, size: 8, decorative: true)
-                                                Text(SwitchboardFault.exitLabel(entry.exitCode))
-                                                    .font(SBFont.secondaryMedium)
-                                                    .foregroundStyle(Color.sbBad)
+                            } else {
+                                // Oldest first, like a terminal: the input line sits below this
+                                // list, and the view scrolls to the newest entry (see below).
+                                ForEach(entries) { entry in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text("> \(entry.command)")
+                                                .font(SBFont.monoMedium)
+                                                .foregroundStyle(Color.sbAccent)
+                                            if entry.exitCode != 0 {
+                                                HStack(spacing: 4) {
+                                                    SBStatusGlyph(status: .bad, size: 8, decorative: true)
+                                                    Text(SwitchboardFault.exitLabel(entry.exitCode))
+                                                        .font(SBFont.secondaryMedium)
+                                                        .foregroundStyle(Color.sbBad)
+                                                }
                                             }
                                         }
+                                        Text(entry.output)
+                                            .font(SBFont.mono)
+                                            .foregroundStyle(Color.sbInk)
+                                            .textSelection(.enabled)
+                                            .padding(.leading, 9)
+                                            .overlay(alignment: .leading) {
+                                                Rectangle().fill(Color.sbRail).frame(width: 1)
+                                            }
                                     }
-                                    Text(entry.output)
-                                        .font(SBFont.mono)
-                                        .foregroundStyle(Color.sbInk)
-                                        .textSelection(.enabled)
-                                        .padding(.leading, 9)
-                                        .overlay(alignment: .leading) {
-                                            Rectangle().fill(Color.sbRail).frame(width: 1)
-                                        }
                                 }
                             }
+                            if execBusy {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("Running command…")
+                                        .font(SBFont.secondary)
+                                        .foregroundStyle(Color.sbInk2)
+                                }
+                            }
+                            Color.clear.frame(height: 0).id(Self.execOutputEnd)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    // Open at the newest entry. Unlike `scrollTo` in `onAppear`, this does not
+                    // depend on the content having been laid out yet.
+                    .defaultScrollAnchor(.bottom, for: .initialOffset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.sbWell)
+                    .onChange(of: entries.last?.id) { _, _ in
+                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(Self.execOutputEnd, anchor: .bottom) }
+                    }
+                    .onChange(of: execBusy) { _, _ in
+                        proxy.scrollTo(Self.execOutputEnd, anchor: .bottom)
+                    }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.sbWell)
             } else {
                 LogTextView(
                     text: filteredLogText,
@@ -881,13 +898,10 @@ private struct DeckLogsAndExecSplit: View {
                 .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
             }
         }
-        .onChange(of: target) { _, _ in
-            showingExecOutput = false
-        }
         .onChange(of: store.findRequest) { _, request in
             guard request.command == .focus else { return }
             if showingExecOutput {
-                showingExecOutput = false
+                store.deckExecOutputTarget = nil
                 // The filter field only exists once the logs are back on screen.
                 Task { @MainActor in filterFocused = true }
             } else {
@@ -903,7 +917,7 @@ private struct DeckLogsAndExecSplit: View {
         let trimmed = cmd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, canExec, !execBusy else { return }
         execDraft = ""
-        showingExecOutput = true
+        store.deckExecOutputTarget = target
         execBusy = true
         Task {
             defer { execBusy = false }
