@@ -1424,7 +1424,7 @@ struct SlowRefreshScope: OptionSet {
                     builderStatus = parsed
                 }
             } else {
-                let err = bldResult.errorOutput.lowercased()
+                let err = bldResult.combined.lowercased()
                 if err.contains("not found") || err.contains("no builder") || err.contains("does not exist") {
                     if builderStatus != nil { builderStatus = nil }
                 }
