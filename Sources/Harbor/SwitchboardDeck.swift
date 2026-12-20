@@ -12,7 +12,7 @@ struct WorkbenchDeckView: View {
 
     private var deckHeightPx: CGFloat {
         switch store.deckHeight {
-        case .min: return 34
+        case .min: return store.deckMode == .disk ? 72 : 34
         case .std: return min(296, max(246, floor(availableHeight * 0.34)))
         case .tall: return min(420, max(330, floor(availableHeight * 0.48)))
         }
@@ -22,7 +22,13 @@ struct WorkbenchDeckView: View {
         VStack(spacing: 0) {
             deckTabBar
 
-            if store.deckHeight != .min {
+            if store.deckHeight == .min {
+                if store.deckMode == .disk {
+                    DiskDeckContent(compact: true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.sbWell)
+                }
+            } else {
                 Group {
                     switch store.deckMode {
                     case .resource:
@@ -30,7 +36,7 @@ struct WorkbenchDeckView: View {
                     case .changes:
                         ChangesDeckContent()
                     case .disk:
-                        DiskDeckContent()
+                        DiskDeckContent(compact: false)
                     case .create:
                         CreateDeckContent()
                     }
@@ -54,7 +60,7 @@ struct WorkbenchDeckView: View {
         let tabs = store.pinnedTabs
         let selectedTabID: SwitchboardResourceID? = store.deckMode == .resource ? store.activeTarget : nil
         let changesActive = store.deckMode == .changes && store.deckHeight != .min
-        let diskActive = store.deckMode == .disk && store.deckHeight != .min
+        let diskActive = store.deckMode == .disk
         let createActive = store.deckMode == .create && store.deckHeight != .min
         return HStack(alignment: .center, spacing: 8) {
             ScrollView(.horizontal) {
@@ -480,7 +486,7 @@ private struct ResourceDeckContent: View {
             case .unusedImages:
                 let pruneBusy = store.isBusy("prune-images") || store.isBusy("prune-all")
                 Button("Prune all unused") {
-                    store.confirm(title: "Prune all unused images?", message: "Runs container image prune --all. Active images stay protected.", confirmTitle: "Prune images", destructive: true) {
+                    store.confirm(title: "Prune all unused images?", message: "Runs container image prune --all. Active images stay protected. This also removes Apple Container's hidden init image (and the builder image if no builder exists); they are downloaded again the next time a container or build starts.", confirmTitle: "Prune images", destructive: true) {
                         store.pruneImages(all: true)
                     }
                 }
@@ -2209,209 +2215,7 @@ private struct ChangesDeckContent: View {
     }
 }
 
-// MARK: - Utility Mode 2: Disk Space & Safe Cleanup (`container system df`)
-
-private struct DiskDeckContent: View {
-    @Environment(Store.self) private var store
-
-    var body: some View {
-        let df = store.diskUsage ?? SystemDiskUsage()
-        let activeStr = SystemDiskUsage.formatCompact(df.activeBytes)
-        let reclaimBytes = store.totalReclaimableBytes
-        let reclaimStr = store.formattedReclaimableBytes()
-        let bld = store.engine.isRunning ? store.builderStatus : nil
-        let bldExists = bld != nil
-        let bldStateText = store.engine.isRunning ? (bld?.state ?? "none") : "engine stopped"
-        let bldStatusKind: SBStatusKind = bld?.running == true ? .ok : (bldExists ? .idle : .none)
-
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text("Disk space & safe cleanup")
-                    .font(SBFont.bodySemibold)
-                    .foregroundStyle(Color.sbInk)
-                Text("$ container system df · \(activeStr) active · \(reclaimStr) reclaimable")
-                    .font(SBFont.monoSmall)
-                    .foregroundStyle(Color.sbInk2)
-                    .lineLimit(1)
-
-                GeometryReader { geo in
-                    let w = max(geo.size.width, 0)
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.sbControlFill)
-                        HStack(spacing: 0) {
-                            Rectangle().fill(Color.sbInk2).frame(width: w * df.activeFraction)
-                            Rectangle().fill(Color.sbAccent).frame(width: w * df.reclaimableFraction)
-                            Spacer(minLength: 0)
-                        }
-                        .clipShape(Capsule())
-                    }
-                }
-                .frame(width: 140, height: 6)
-                .accessibilityHidden(true)
-
-                Text("In-use data stays protected")
-                    .font(SBFont.secondary)
-                    .foregroundStyle(Color.sbInk2)
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                let canPruneAny = reclaimBytes > 0
-                    || !store.imageCatalog.unused.isEmpty
-                    || store.volumeSummaries.contains(where: { !$0.isMounted })
-                    || store.containers.contains(where: { !$0.running })
-                let pruneAllBusy = store.isBusy("prune-all")
-
-                Button("Prune all safe (\(reclaimStr))") {
-                    store.confirm(
-                        title: "Prune unused images, volumes, and stopped containers?",
-                        message: "Runs prune, volume prune, and image prune --all. Active containers, mounted volumes, and in-use images stay protected.",
-                        confirmTitle: "Prune all",
-                        destructive: true
-                    ) { store.pruneAllSafe() }
-                }
-                .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
-                .disabled(!canPruneAny || pruneAllBusy || !store.engine.isRunning)
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 36)
-            .background(Color.sbSurface)
-            .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
-
-            ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
-                    diskCard(
-                        title: "Unused images",
-                        size: SystemDiskUsage.formatCompact(df.images.reclaimable),
-                        hasReclaimable: df.images.reclaimable > 0 || !store.imageCatalog.unused.isEmpty,
-                        busy: store.isBusy("prune-images") || store.isBusy("prune-all"),
-                        detail: df.images.reclaimable > 0
-                            ? "\(max(store.imageCatalog.unused.count, df.images.total - df.images.active)) unreferenced images. Active images stay protected."
-                            : "No unused images on disk.",
-                        cmd: "container image prune --all",
-                        buttonLabel: "Prune images"
-                    ) {
-                        store.confirm(title: "Prune unused images?", message: "Removes all unreferenced images (container image prune --all).", confirmTitle: "Prune images", destructive: true) {
-                            store.pruneImages(all: true)
-                        }
-                    }
-
-                    diskCard(
-                        title: "Unattached volumes",
-                        size: SystemDiskUsage.formatCompact(df.volumes.reclaimable),
-                        hasReclaimable: df.volumes.reclaimable > 0 || store.volumeSummaries.contains(where: { !$0.isMounted }),
-                        busy: store.isBusy("prune-volumes") || store.isBusy("prune-all"),
-                        detail: store.volumeSummaries.contains(where: { !$0.isMounted })
-                            ? "Unattached local volumes. Mounted volumes stay protected."
-                            : "All volumes are mounted.",
-                        cmd: "container volume prune",
-                        buttonLabel: "Prune volumes"
-                    ) {
-                        store.confirm(title: "Prune unattached volumes?", message: "Removes volumes with no container references.", confirmTitle: "Prune volumes", destructive: true) {
-                            store.pruneVolumes()
-                        }
-                    }
-
-                    diskCard(
-                        title: "BuildKit builder",
-                        size: nil,
-                        stateBadge: (bldStatusKind, bldStateText),
-                        hasReclaimable: bldExists,
-                        busy: store.isBusy("builder"),
-                        detail: bldExists
-                            ? "Deletes the BuildKit builder container and its layer cache; recreated on next build."
-                            : (store.engine.isRunning ? "No builder instance configured." : "Start the engine to inspect or delete the builder."),
-                        cmd: "container builder delete --force",
-                        buttonLabel: "Delete builder"
-                    ) {
-                        store.confirm(title: "Delete BuildKit builder?", message: "Deletes the builder container and its cached layers. It recreates automatically on the next build.", confirmTitle: "Delete builder", destructive: true) {
-                            store.deleteBuilder(force: true)
-                        }
-                    }
-
-                    diskCard(
-                        title: "Stopped containers",
-                        size: SystemDiskUsage.formatCompact(df.containers.reclaimable),
-                        hasReclaimable: df.containers.reclaimable > 0 || store.containers.contains(where: { !$0.running }),
-                        busy: store.isBusy("prune-containers") || store.isBusy("prune-all"),
-                        detail: df.containers.reclaimable > 0
-                            ? "Writable filesystems left by stopped containers. Running containers stay untouched."
-                            : "No stopped container layers.",
-                        cmd: "container prune",
-                        buttonLabel: "Prune stopped"
-                    ) {
-                        store.confirm(title: "Prune stopped containers?", message: "Removes all stopped containers and frees their writable rootfs layers.", confirmTitle: "Prune stopped", destructive: true) {
-                            store.pruneStoppedContainers()
-                        }
-                    }
-                }
-                .padding(.horizontal, 14).padding(.vertical, 12)
-            }
-            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-        }
-    }
-
-    private func diskCard(
-        title: String,
-        size: String?,
-        stateBadge: (SBStatusKind, String)? = nil,
-        hasReclaimable: Bool,
-        busy: Bool,
-        detail: String,
-        cmd: String,
-        buttonLabel: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Text(title).font(SBFont.bodySemibold).foregroundStyle(Color.sbInk).lineLimit(1)
-                Spacer()
-                if let size {
-                    Text(size).font(SBFont.monoMedium).foregroundStyle(hasReclaimable ? Color.sbAccent : Color.sbOk)
-                } else if let (kind, label) = stateBadge {
-                    HStack(spacing: 4) {
-                        if kind != .none { SBStatusGlyph(status: kind, size: 8, decorative: true) }
-                        Text(label)
-                            .font(SBFont.secondaryMedium)
-                            .foregroundStyle(kind == .ok ? Color.sbOk : Color.sbInk2)
-                    }
-                    .fixedSize()
-                }
-            }
-            Text(detail)
-                .font(SBFont.secondary)
-                .foregroundStyle(Color.sbInk2)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Text("$ " + cmd)
-                .font(SBFont.monoSmall)
-                .foregroundStyle(Color.sbInk2)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, 7).padding(.vertical, 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            HStack {
-                Spacer()
-                Button(buttonLabel, action: action)
-                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                    .disabled(!hasReclaimable || busy || !store.engine.isRunning)
-            }
-        }
-        .padding(10)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Color.sbSurface, in: shape)
-        .overlay {
-            shape.stroke(
-                hasReclaimable ? Color.sbBorder : Color.sbHairline,
-                style: hasReclaimable ? StrokeStyle(lineWidth: 1, dash: [4, 3]) : StrokeStyle(lineWidth: 1)
-            )
-        }
-        .clipShape(shape)
-        .containerShape(.rect(cornerRadius: 8))
-    }
-}
+// MARK: - Utility Mode 2: Disk Space & Safe Cleanup (moved to DiskOverviewDeck.swift)
 
 // MARK: - Utility Mode 3: New (Run / Pull / Build With Live Exact CLI Preview)
 

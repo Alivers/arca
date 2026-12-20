@@ -317,6 +317,8 @@ struct SlowRefreshScope: OptionSet {
     private(set) var builderDebugDefault = false
     private(set) var systemStatus: SystemStatusInfo?
     private(set) var diskUsage: SystemDiskUsage?
+    private(set) var bundleSizes: [String: Int64] = [:]
+    private(set) var hostDisk: HostDiskCapacity?
     private(set) var liveMetrics: [String: ContainerMetricSample] = [:]
     private(set) var liveNetworkRates: [String: LiveNetworkRate] = [:]
     private(set) var activeAlerts: [ResourceAlert] = []
@@ -441,6 +443,9 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var statsPollTask: Task<Void, Never>?
     @ObservationIgnored private var lastBackgroundRead = Date.distantPast
     @ObservationIgnored private var lastSlowRefresh = Date.distantPast
+    @ObservationIgnored private var lastBundleScan = Date.distantPast
+    @ObservationIgnored private var lastBundleScanChangeCount = -1
+    @ObservationIgnored private var lastBundleScanContainerDF: SystemDiskUsage.Category?
     @ObservationIgnored private var pendingSlowScope: SlowRefreshScope = []
     @ObservationIgnored private var pendingIncludeSlowDue = false
     @ObservationIgnored private var pendingFullRefresh = false
@@ -568,6 +573,8 @@ struct SlowRefreshScope: OptionSet {
         registries = sample.registries
         dnsDomains = sample.dnsDomains
         diskUsage = sample.diskUsage
+        bundleSizes = sample.bundleSizes
+        hostDisk = sample.hostDisk
         liveMetrics = sample.liveMetrics
         liveNetworkRates = sample.liveNetworkRates
         activeAlerts = sample.activeAlerts
@@ -667,8 +674,22 @@ struct SlowRefreshScope: OptionSet {
         return fmt.string(from: lastVisitDate)
     }
 
+    var diskOverview: DiskOverview {
+        DiskOverview.build(
+            diskUsage: diskUsage,
+            containers: containers,
+            volumes: volumes,
+            images: images,
+            clusters: clusters,
+            machines: machines,
+            builder: builderStatus,
+            bundleSizes: bundleSizes,
+            hostDisk: hostDisk
+        )
+    }
+
     var totalReclaimableBytes: Int64 {
-        diskUsage?.reclaimableBytes ?? 0
+        diskOverview.reclaimableBytes
     }
 
     func formattedReclaimableBytes() -> String {
@@ -1171,6 +1192,9 @@ struct SlowRefreshScope: OptionSet {
             if machines != offline.machines { machines = offline.machines }
             if builderStatus != offline.builderStatus { builderStatus = offline.builderStatus }
             if systemStatus != offline.systemStatus { systemStatus = offline.systemStatus }
+            if diskUsage != nil { diskUsage = nil }
+            if !bundleSizes.isEmpty { bundleSizes = [:] }
+            if hostDisk != nil { hostDisk = nil }
             if !liveMetrics.isEmpty { liveMetrics = [:] }
             if !liveNetworkRates.isEmpty { liveNetworkRates = [:] }
             prevNetCounters.removeAll(keepingCapacity: false)
@@ -1182,6 +1206,9 @@ struct SlowRefreshScope: OptionSet {
             if imageError != nil { imageError = nil }
             if imageWarning != nil { imageWarning = nil }
             lastSlowRefresh = .distantPast
+            lastBundleScan = .distantPast
+            lastBundleScanChangeCount = -1
+            lastBundleScanContainerDF = nil
             updateBackgroundStatsActivity()
             return
         }
@@ -1673,20 +1700,21 @@ struct SlowRefreshScope: OptionSet {
 
         let readDF = scope.contains(.df)
         let readHost = scope.contains(.host)
+        let readStatus = readHost || (readDF && (systemStatus?.appRoot.isEmpty ?? true))
         let readMachines = scope.contains(.machines)
         let readNodes = scope.contains(.clusterNodes)
 
         async let dfOut: String? = readDF ? (try? Runner.checked(snap.nativeCommand(["system", "df", "--format", "json"]), timeout: 12)) : nil
-        async let statusOut: String? = readHost ? (try? Runner.checked(snap.nativeCommand(["system", "status", "--format", "json"]), timeout: 10)) : nil
-        async let bldOut: String? = readHost ? (try? Runner.checked(snap.nativeCommand(["builder", "status", "--format", "json"]), timeout: 10)) : nil
+        async let statusOut: String? = readStatus ? (try? Runner.checked(snap.nativeCommand(["system", "status", "--format", "json"]), timeout: 10)) : nil
+        async let bldRes: CommandResult? = readHost ? (try? Runner.run(snap.nativeCommand(["builder", "status", "--format", "json"]), timeout: 10)) : nil
         async let regOut: String? = readHost ? (try? Runner.checked(snap.nativeCommand(["registry", "list", "--format", "json"]), timeout: 10)) : nil
         async let dnsOut: String? = readHost ? (try? Runner.checked(snap.nativeCommand(["system", "dns", "list", "--format", "json"]), timeout: 10)) : nil
         async let propOut: String? = readHost ? (try? Runner.checked(snap.nativeCommand(["system", "property", "list", "--format", "json"]), timeout: 10)) : nil
         async let vmOut: String? = readMachines ? (try? Runner.checked(snap.nativeCommand(["machine", "list", "--format", "json"]), timeout: 10)) : nil
         async let nodesOut: String? = readNodes ? (try? Runner.checked(snap.nativeCommand(["cluster", "list", "--nodes"]), timeout: 10)) : nil
 
-        let (dfJSON, statusJSON, bldJSON, regJSON, dnsJSON, propJSON, vmJSON, nodesTable) =
-            await (dfOut, statusOut, bldOut, regOut, dnsOut, propOut, vmOut, nodesOut)
+        let (dfJSON, statusJSON, bldResult, regJSON, dnsJSON, propJSON, vmJSON, nodesTable) =
+            await (dfOut, statusOut, bldRes, regOut, dnsOut, propOut, vmOut, nodesOut)
 
         guard config == snap else { return }
 
@@ -1696,8 +1724,17 @@ struct SlowRefreshScope: OptionSet {
         if let statusJSON, let parsed = try? SystemStatusInfo.parse(statusJSON), systemStatus != parsed {
             systemStatus = parsed
         }
-        if let bldJSON, let parsed = try? BuilderStatus.parseJSON(bldJSON), builderStatus != parsed {
-            builderStatus = parsed
+        if let bldResult {
+            if bldResult.status == 0 {
+                if let parsed = try? BuilderStatus.parseJSON(bldResult.output), builderStatus != parsed {
+                    builderStatus = parsed
+                }
+            } else {
+                let err = bldResult.combined.lowercased()
+                if err.contains("not found") || err.contains("no builder") || err.contains("does not exist") {
+                    if builderStatus != nil { builderStatus = nil }
+                }
+            }
         }
         if let regJSON, let parsed = try? RegistryRecord.parseJSON(regJSON), registries != parsed {
             registries = parsed
@@ -1718,6 +1755,30 @@ struct SlowRefreshScope: OptionSet {
         if let nodesTable, TextTable.parse(nodesTable) != nil {
             let parsed = ClusterNodeSpecs.parse(nodesTable)
             if clusterNodeSpecs != parsed { clusterNodeSpecs = parsed }
+        }
+        if readDF || (readHost && hostDisk == nil) {
+            let appRoot = systemStatus?.appRoot ?? ""
+            let isExplicitDF = readDF && !scope.contains(.all)
+            let containerDFChanged = diskUsage?.containers != lastBundleScanContainerDF
+            let jobsChanged = changeCount != lastBundleScanChangeCount
+            let stale = Date().timeIntervalSince(lastBundleScan) >= 300
+            let needsBundleScan = lastBundleScan == .distantPast
+                || deckMode == .disk
+                || isExplicitDF
+                || containerDFChanged
+                || jobsChanged
+                || stale
+            if !appRoot.isEmpty, needsBundleScan {
+                let scanned = await Task.detached(priority: .utility) {
+                    DiskStorageScanner.scan(appRoot: appRoot)
+                }.value
+                guard config == snap, engine.isRunning else { return }
+                if bundleSizes != scanned.bundleSizes { bundleSizes = scanned.bundleSizes }
+                if hostDisk != scanned.hostDisk { hostDisk = scanned.hostDisk }
+                lastBundleScan = Date()
+                lastBundleScanChangeCount = changeCount
+                lastBundleScanContainerDF = diskUsage?.containers
+            }
         }
         if readHost {
             await refreshVersion()
@@ -2060,8 +2121,17 @@ struct SlowRefreshScope: OptionSet {
             try await stream(snapshot.nativeCommand(["delete", container.id]), into: job, timeout: 120)
         }
     }
+    func deleteContainers(ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let title = ids.count == 1 ? "Delete \(ids[0])" : "Delete \(ids.count) stopped containers"
+        perform(title, command: config.nativeCommand(["delete"] + ids), subject: "prune-containers", timeout: 300)
+    }
     func pruneStoppedContainers() {
-        perform("Prune stopped containers", command: config.nativeCommand(["prune"]), subject: "prune-containers", timeout: 300)
+        guard let args = diskOverview.wholeCategoryArguments(for: .containers) else {
+            showToast("No stopped containers to delete")
+            return
+        }
+        deleteContainers(ids: Array(args.dropFirst()))
     }
     func runContainer(_ options: RunOptions) throws {
         let arguments = try options.arguments()
@@ -2144,6 +2214,11 @@ struct SlowRefreshScope: OptionSet {
     func loadImages(from archive: URL) {
         perform("Load \(archive.lastPathComponent)", command: config.nativeCommand(["image", "load", "--input", archive.path]), timeout: 3600)
     }
+    func deleteImages(references: [String]) {
+        guard !references.isEmpty else { return }
+        let title = references.count == 1 ? "Delete \(references[0])" : "Delete \(references.count) images"
+        perform(title, command: config.nativeCommand(["image", "delete"] + references), subject: "prune-images", timeout: 600)
+    }
     func pruneImages(all: Bool) {
         perform(all ? "Prune unused images" : "Prune dangling images", command: config.nativeCommand(["image", "prune"] + (all ? ["--all"] : [])), subject: "prune-images", timeout: 600)
     }
@@ -2160,6 +2235,11 @@ struct SlowRefreshScope: OptionSet {
     }
     func deleteVolume(_ name: String) {
         perform("Delete volume \(name)", command: config.nativeCommand(["volume", "delete", name]), subject: "volume " + name)
+    }
+    func deleteVolumes(names: [String]) {
+        guard !names.isEmpty else { return }
+        let title = names.count == 1 ? "Delete volume \(names[0])" : "Delete \(names.count) volumes"
+        perform(title, command: config.nativeCommand(["volume", "delete"] + names), subject: "prune-volumes", timeout: 300)
     }
     func pruneVolumes() {
         perform("Prune unattached volumes", command: config.nativeCommand(["volume", "prune"]), subject: "prune-volumes", timeout: 300)
@@ -2200,24 +2280,22 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
-    func pruneAllSafe() {
+    /// Runs the exact commands the confirmation showed (`DiskOverview.safePruneCommands()` at confirm time),
+    /// so a refresh while the alert is open cannot add containers or images the user never saw.
+    func pruneAllSafe(commands: [[String]]) {
         let snapshot = config
-        let hasCtrs = (diskUsage?.containers.reclaimable ?? 0) > 0 || containers.contains(where: { !$0.running })
-        let hasVols = (diskUsage?.volumes.reclaimable ?? 0) > 0 || volumeSummaries.contains(where: { !$0.isMounted })
-        let hasImgs = (diskUsage?.images.reclaimable ?? 0) > 0 || !imageCatalog.unused.isEmpty
-        guard hasCtrs || hasVols || hasImgs else {
+        guard !commands.isEmpty else {
             showToast("Disk is already clean")
             return
         }
-        var steps: [String] = []
-        if hasCtrs { steps.append("container prune") }
-        if hasVols { steps.append("container volume prune") }
-        if hasImgs { steps.append("container image prune --all") }
-        // Remove stopped containers first so volumes and images they held become reclaimable in the same pass.
-        run("Prune all unused artifacts", subject: "prune-all", cliPreview: steps.joined(separator: " && ")) { [self] job in
-            if hasCtrs { try await stream(snapshot.nativeCommand(["prune"]), into: job, timeout: 300) }
-            if hasVols { try await stream(snapshot.nativeCommand(["volume", "prune"]), into: job, timeout: 300) }
-            if hasImgs { try await stream(snapshot.nativeCommand(["image", "prune", "--all"]), into: job, timeout: 600) }
+        let preview = commands.map(DiskOverview.formatCommand).joined(separator: " && ")
+        // Remove stopped user containers by ID first so volumes and images they held become reclaimable in the same pass,
+        // without touching the BuildKit builder, machines, or cluster nodes.
+        run("Prune all safe unused data", subject: "prune-all", cliPreview: preview) { [self] job in
+            for args in commands {
+                let timeout: TimeInterval = args.first == "image" ? 600 : 300
+                try await stream(snapshot.nativeCommand(args), into: job, timeout: timeout)
+            }
         }
     }
 

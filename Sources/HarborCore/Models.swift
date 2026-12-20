@@ -94,10 +94,18 @@ public struct ImageRow: Identifiable, Hashable, Sendable {
     public var tag: String
     public var digest: String
     public var size: String
+    /// Raw byte size summed across non-attestation variants from `image list --format json`, or nil when unknown.
+    public var sizeBytes: Int64?
     public var created: Date?
     public var id: String { reference }
-    public init(reference: String, repository: String, tag: String, digest: String, size: String, created: Date? = nil) {
-        self.reference = reference; self.repository = repository; self.tag = tag; self.digest = digest; self.size = size; self.created = created
+    /// True when the image reference carries no tag (dangling / digest-only).
+    public var isDangling: Bool {
+        let t = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty || t == "<none>" || reference.hasPrefix("sha256:")
+    }
+    public init(reference: String, repository: String, tag: String, digest: String, size: String, sizeBytes: Int64? = nil, created: Date? = nil) {
+        self.reference = reference; self.repository = repository; self.tag = tag; self.digest = digest
+        self.size = size; self.sizeBytes = sizeBytes; self.created = created
     }
 }
 /// Image references as typed by users and printed by the CLI.
