@@ -140,6 +140,7 @@ public struct ResourceAlertEngine: Sendable {
     private var memoryBreach: [String: BreachState] = [:]
     private var recentStarts: [String: [Date]] = [:]
     private var harborIssuedStops: [String: Date] = [:]
+    private var harborIssuedStarts: [String: Date] = [:]
     private var activeByKey: [AlertKey: ResourceAlert] = [:]
     private var lastNotifiedAt: [AlertKey: Date] = [:]
 
@@ -160,6 +161,13 @@ public struct ResourceAlertEngine: Sendable {
         for id in containerIDs {
             harborIssuedStops[id] = now
         }
+    }
+
+    /// Marks a container start/restart initiated by Harbor itself so it does not count towards a restart loop.
+    /// Apple Container has no restart policy, so a loop means something outside Harbor keeps starting the container;
+    /// the user pressing Start or Restart a few times is not one.
+    public mutating func markHarborIssuedStart(containerID: String, at now: Date = Date()) {
+        harborIssuedStarts[containerID] = now
     }
 
     /// Evaluates lifecycle events (starts, restarts, exits) and updates active/notifiable alerts.
@@ -202,10 +210,15 @@ public struct ResourceAlertEngine: Sendable {
         for event in events where existingIDs.contains(event.containerID) {
             switch event.kind {
             case .started, .restarted:
-                var list = recentStarts[event.containerID] ?? []
-                list.append(event.timestamp)
-                list.removeAll { $0 < windowCutoff }
-                recentStarts[event.containerID] = list
+                let issuedByHarbor = harborIssuedStarts[event.containerID].map {
+                    abs(event.timestamp.timeIntervalSince($0)) <= ResourceAlertSettings.harborStopGraceSeconds
+                } ?? false
+                if !issuedByHarbor {
+                    var list = recentStarts[event.containerID] ?? []
+                    list.append(event.timestamp)
+                    list.removeAll { $0 < windowCutoff }
+                    recentStarts[event.containerID] = list
+                }
                 // Container started again, so any old non-zero exit alert clears.
                 activeByKey.removeValue(forKey: AlertKey(containerID: event.containerID, rule: .nonZeroExit))
             case .exited:
@@ -233,6 +246,9 @@ public struct ResourceAlertEngine: Sendable {
 
         // Prune expired Harbor-stop markers.
         harborIssuedStops = harborIssuedStops.filter {
+            now.timeIntervalSince($0.value) <= ResourceAlertSettings.harborStopGraceSeconds
+        }
+        harborIssuedStarts = harborIssuedStarts.filter {
             now.timeIntervalSince($0.value) <= ResourceAlertSettings.harborStopGraceSeconds
         }
 
@@ -460,6 +476,7 @@ public struct ResourceAlertEngine: Sendable {
         memoryBreach.removeAll(keepingCapacity: false)
         recentStarts.removeAll(keepingCapacity: false)
         harborIssuedStops.removeAll(keepingCapacity: false)
+        harborIssuedStarts.removeAll(keepingCapacity: false)
         activeByKey.removeAll(keepingCapacity: false)
     }
 

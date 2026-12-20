@@ -28,18 +28,6 @@ struct MenuBarContent: View {
             Button { store.startEngine() } label: { Label("Start engine", systemImage: "play.circle") }
                 .disabled(store.isBusy("engine"))
         }
-        if !store.activeAlerts.isEmpty {
-            Divider()
-            Text(store.activeAlerts.count == 1 ? "Alerts (1)" : "Alerts (\(store.activeAlerts.count))")
-            ForEach(store.activeAlerts) { alert in
-                Button {
-                    show()
-                    store.focus(.container(alert.containerID), subTab: .stats, forceTrace: true)
-                } label: {
-                    Label("\(alert.title) · \(alert.detail)", systemImage: alert.sfSymbol)
-                }
-            }
-        }
         if store.engine.isRunning {
             Divider()
             let running = store.containers.filter(\.running)

@@ -1809,17 +1809,33 @@ struct SlowRefreshScope: OptionSet {
         return job
     }
 
+    /// Tells the alert engine about container stops and starts Harbor itself runs (`container stop|kill|delete|rm|start …`),
+    /// so a stop does not raise a non-zero exit alert and the user's own starts do not count as a restart loop.
+    /// `--all`/`-a` covers every known container.
+    private func markHarborIssuedLifecycle(_ args: [String]) {
+        guard let verb = args.first?.lowercased() else { return }
+        let isStop = ["stop", "kill", "delete", "rm"].contains(verb)
+        let isStart = verb == "start"
+        guard isStop || isStart else { return }
+        let knownIDs = containers.map(\.id)
+        let known = Set(knownIDs)
+        let rest = args.dropFirst()
+        let affected = rest.contains(where: { $0 == "--all" || $0 == "-a" })
+            ? knownIDs
+            : rest.filter { known.contains($0) }
+        guard !affected.isEmpty else { return }
+        if isStop {
+            alertEngine.markHarborIssuedStops(containerIDs: affected)
+        } else {
+            for id in affected { alertEngine.markHarborIssuedStart(containerID: id) }
+        }
+    }
+
     @discardableResult
     func perform(_ title: String, command: Command, subject: String? = nil, cliPreview: String? = nil, showOutput: Bool = false,
                  timeout: TimeInterval = 120, target: SwitchboardResourceID? = nil) -> Job? {
-        if command.executable == config.container,
-           let verb = command.arguments.first?.lowercased(),
-           ["stop", "kill", "delete", "rm"].contains(verb) {
-            let knownIDs = Set(containers.map(\.id))
-            let affected = command.arguments.dropFirst().filter { knownIDs.contains($0) }
-            if !affected.isEmpty {
-                alertEngine.markHarborIssuedStops(containerIDs: Array(affected))
-            }
+        if command.executable == config.container {
+            markHarborIssuedLifecycle(command.arguments)
         }
         let preview = cliPreview ?? (command.executable == config.container
             ? "container " + command.arguments.map(Command.quote).joined(separator: " ")
@@ -2028,6 +2044,7 @@ struct SlowRefreshScope: OptionSet {
     }
     func restart(_ container: ContainerRow) {
         if container.running { alertEngine.markHarborIssuedStop(containerID: container.id) }
+        alertEngine.markHarborIssuedStart(containerID: container.id)
         let snapshot = config
         run("Restart \(container.name)", subject: container.id, cliPreview: "container stop \(Command.quote(container.id)) && container start \(Command.quote(container.id))", target: .container(container.id)) { [self] job in
             if container.running { try await stream(snapshot.nativeCommand(["stop", container.id]), into: job, timeout: 120) }
@@ -2293,13 +2310,7 @@ struct SlowRefreshScope: OptionSet {
         case .rawCLI(let args):
             let preview = parsed.cliPreview
             let runNow: @MainActor () -> Void = {
-                if let verb = args.first?.lowercased(), ["stop", "kill", "delete", "rm"].contains(verb) {
-                    let knownIDs = Set(self.containers.map(\.id))
-                    let affected = args.dropFirst().filter { knownIDs.contains($0) }
-                    if !affected.isEmpty {
-                        self.alertEngine.markHarborIssuedStops(containerIDs: Array(affected))
-                    }
-                }
+                self.markHarborIssuedLifecycle(args)
                 if parsed.runsInTerminal {
                     let isAdminDNS = args.count >= 3 && args[0].lowercased() == "system"
                         && args[1].lowercased() == "dns"
