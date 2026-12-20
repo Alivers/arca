@@ -3,6 +3,47 @@ import AppKit
 import Charts
 import HarborCore
 
+private enum StatsChartKind: Hashable {
+    case cpu, memory, network, processes
+}
+
+/// Small observable hover state read ONLY by `StatsHoverOverlayView` so mouse movement never rebuilds the 4 `Chart` mark hierarchies.
+@MainActor @Observable
+private final class StatsHoverModel {
+    var hoveredChart: StatsChartKind? = nil
+    var snappedPoint: StatsChartPoint? = nil
+
+    func update(date: Date?, chart: StatsChartKind?, in series: StatsSeries) {
+        guard let date, let chart, !series.points.isEmpty else {
+            clear()
+            return
+        }
+        let snapLimit = max(series.range.gapThresholdSeconds * 0.5, series.range.duration * 0.015)
+        let nearest = StatsHistory.nearestPoint(to: date, in: series.points, maxDistance: snapLimit)
+        if hoveredChart != chart { hoveredChart = chart }
+        if snappedPoint?.id != nearest?.id { snappedPoint = nearest }
+    }
+
+    func updateForSnapshot(fraction: Double?, in series: StatsSeries) {
+        guard let fraction, !series.points.isEmpty else {
+            if hoveredChart != nil || snappedPoint != nil { clear() }
+            return
+        }
+        let span = series.endDate.timeIntervalSince(series.startDate)
+        let targetDate = series.startDate.addingTimeInterval(span * fraction)
+        let snapLimit = max(series.range.gapThresholdSeconds * 0.5, series.range.duration * 0.05)
+        let nearest = StatsHistory.nearestPoint(to: targetDate, in: series.points, maxDistance: snapLimit)
+        if hoveredChart != .cpu { hoveredChart = .cpu }
+        if snappedPoint?.id != nearest?.id { snappedPoint = nearest }
+    }
+
+    func clear(ifChart chart: StatsChartKind? = nil) {
+        if let chart, hoveredChart != chart { return }
+        if hoveredChart != nil { hoveredChart = nil }
+        if snappedPoint != nil { snappedPoint = nil }
+    }
+}
+
 /// Adaptive CPU, memory, network, and process charts for a container or cluster node,
 /// supporting live ~1.5 s sampling and persisted SQLite history (1H / 6H / 24H / 7D).
 struct ContainerStatsView: View {
@@ -41,10 +82,6 @@ struct ContainerStatsView: View {
         self.isClusterNode = isClusterNode
     }
 
-    private enum ChartKind: Hashable {
-        case cpu, memory, network, processes
-    }
-
     private struct TargetKey: Hashable {
         let id: String
         let running: Bool
@@ -67,13 +104,11 @@ struct ContainerStatsView: View {
     @ViewState<Bool> private var userChoseRange = false
     @ViewState<String> private var loadedTargetID = ""
     @ViewState<StatsSeries> private var historySeries: StatsSeries = .empty(range: .oneHour)
-    @ViewState<[StatsSample]> private var liveSamples: [StatsSample] = []
     @ViewState<StatsSeries> private var liveSeries: StatsSeries = .empty(range: .live)
     @ViewState<Bool> private var historyLoadedOnce = false
     @ViewState<String?> private var liveFailure: String? = nil
     @ViewState<Date?> private var latestRecordedDate: Date? = nil
-    @ViewState<Date?> private var hoveredDate: Date? = nil
-    @ViewState<ChartKind?> private var hoveredChart: ChartKind? = nil
+    @ViewState<StatsHoverModel> private var hoverModel = StatsHoverModel()
 
     private var activeSeries: StatsSeries {
         selectedRange == .live ? liveSeries : historySeries
@@ -83,26 +118,10 @@ struct ContainerStatsView: View {
         activeSeries.memoryLimitBytes ?? memoryLimitBytes
     }
 
-    private var snappedHoverPoint: StatsChartPoint? {
-        guard !activeSeries.points.isEmpty else { return nil }
-        if let hoveredDate {
-            let snapLimit = max(activeSeries.range.gapThresholdSeconds * 0.5, activeSeries.range.duration * 0.015)
-            return StatsHistory.nearestPoint(to: hoveredDate, in: activeSeries.points, maxDistance: snapLimit)
-        }
-        if SnapshotMode.isSampleMode, let frac = store.snapshotStatsHoverFraction {
-            let span = activeSeries.endDate.timeIntervalSince(activeSeries.startDate)
-            let targetDate = activeSeries.startDate.addingTimeInterval(span * frac)
-            let snapLimit = max(activeSeries.range.gapThresholdSeconds * 0.5, activeSeries.range.duration * 0.05)
-            return StatsHistory.nearestPoint(to: targetDate, in: activeSeries.points, maxDistance: snapLimit)
-        }
-        return nil
-    }
-
     private var lineWidth: CGFloat { contrast == .increased ? 1.75 : 1.25 }
     private var gridColor: Color { contrast == .increased ? .sbBorder : .sbHairline }
     private var separatorColor: Color { contrast == .increased ? .sbBorder : .sbHairline }
     private var limitLineColor: Color { contrast == .increased ? .sbWire : .sbRail }
-    private var crosshairColor: Color { contrast == .increased ? .sbWire : .sbBorder }
 
     private var areaGradient: LinearGradient {
         LinearGradient(
@@ -139,42 +158,90 @@ struct ContainerStatsView: View {
         .onChange(of: store.snapshotStatsRange) { _, overrideRange in
             guard SnapshotMode.isSampleMode, let overrideRange else { return }
             userChoseRange = true
-            hoveredDate = nil
-            hoveredChart = nil
+            hoverModel.clear()
             selectedRange = overrideRange
+        }
+        .onChange(of: store.snapshotStatsHoverFraction) { _, frac in
+            guard SnapshotMode.isSampleMode else { return }
+            hoverModel.updateForSnapshot(fraction: frac, in: activeSeries)
+        }
+        .onChange(of: activeSeries) { _, next in
+            if SnapshotMode.isSampleMode {
+                hoverModel.updateForSnapshot(fraction: store.snapshotStatsHoverFraction, in: next)
+            } else if next.isEmpty {
+                hoverModel.clear()
+            }
         }
     }
 
     // MARK: - Top Row: Range Control + Compact Inline Readouts
 
     private var topReadoutBar: some View {
+        let isRangeSummary = selectedRange.usesHistory || !running
         let latest = activeSeries.latest
-        let cpuVal = latest.map { StatsHistory.formatCPU($0.cpuPercent) } ?? "—"
+
+        let cpuVal: String = {
+            if isRangeSummary {
+                return activeSeries.cpuAvg.map { "avg \(StatsHistory.formatCPU($0))" } ?? "—"
+            }
+            return latest?.cpuPercent.map(StatsHistory.formatCPU) ?? "—"
+        }()
         let cpuSub: String? = {
-            if let peak = activeSeries.cpuPeak, let cur = latest?.cpuPercent, peak > cur + 2 {
-                return "pk \(StatsHistory.formatCPU(peak))"
+            if let peak = activeSeries.cpuPeak {
+                if isRangeSummary {
+                    return "pk \(StatsHistory.formatCPU(peak))"
+                }
+                if let cur = latest?.cpuPercent, peak > cur + 2 {
+                    return "pk \(StatsHistory.formatCPU(peak))"
+                }
             }
             if let cpuCores { return "\(cpuCores)c" }
             return nil
         }()
 
-        let memVal = latest.map { StatsHistory.formatBytesCompact(Double($0.memoryUsageBytes)) } ?? "—"
+        let memVal: String = {
+            if isRangeSummary {
+                return activeSeries.memoryAvgBytes.map { "avg \(StatsHistory.formatBytesCompact(Double($0)))" } ?? "—"
+            }
+            return latest.map { StatsHistory.formatBytesCompact(Double($0.memoryUsageBytes)) } ?? "—"
+        }()
         let memSub: String? = {
             if let limit = effectiveMemoryLimit {
                 return "/ \(StatsHistory.formatBytesCompact(Double(limit)))"
             }
-            if let peak = activeSeries.memoryPeakBytes, peak > (latest?.memoryUsageBytes ?? 0) {
+            if let peak = activeSeries.memoryPeakBytes, peak > 0 {
                 return "pk \(StatsHistory.formatBytesCompact(Double(peak)))"
             }
             return nil
         }()
 
-        let rxVal = latest?.networkRxRate.map(StatsHistory.formatRate) ?? "—"
-        let txVal = latest?.networkTxRate.map(StatsHistory.formatRate) ?? "—"
-        let pidsVal = latest?.numProcesses.map { String(Int($0.rounded())) } ?? "—"
+        let rxVal: String = {
+            if isRangeSummary {
+                return activeSeries.networkRxAvg.map(StatsHistory.formatRate) ?? "—"
+            }
+            return latest?.networkRxRate.map(StatsHistory.formatRate) ?? "—"
+        }()
+        let txVal: String = {
+            if isRangeSummary {
+                return activeSeries.networkTxAvg.map(StatsHistory.formatRate) ?? "—"
+            }
+            return latest?.networkTxRate.map(StatsHistory.formatRate) ?? "—"
+        }()
+
+        let pidsVal: String = {
+            if isRangeSummary {
+                return activeSeries.pidsAvg.map { "avg \(Int($0.rounded()))" } ?? "—"
+            }
+            return latest?.numProcesses.map { String(Int($0.rounded())) } ?? "—"
+        }()
         let pidsSub: String? = {
-            if let peak = activeSeries.pidsPeak, let cur = latest?.numProcesses, peak > UInt64(cur.rounded()) {
-                return "pk \(peak)"
+            if let peak = activeSeries.pidsPeak {
+                if isRangeSummary {
+                    return "pk \(peak)"
+                }
+                if let cur = latest?.numProcesses, peak > UInt64(cur.rounded()) {
+                    return "pk \(peak)"
+                }
             }
             return nil
         }()
@@ -184,8 +251,7 @@ struct ContainerStatsView: View {
                 ForEach(StatsTimeRange.allCases) { range in
                     SBSegmentButton(label: range.rawValue, active: selectedRange == range) {
                         userChoseRange = true
-                        hoveredDate = nil
-                        hoveredChart = nil
+                        hoverModel.clear()
                         selectedRange = range
                     }
                 }
@@ -207,14 +273,14 @@ struct ContainerStatsView: View {
                     .truncationMode(.tail)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
                 inlineReadout(label: "CPU", value: cpuVal, secondary: cpuSub)
                 readoutDivider
                 inlineReadout(label: "MEM", value: memVal, secondary: memSub)
                 readoutDivider
-                inlineNetworkReadout(rx: rxVal, tx: txVal)
+                inlineNetworkReadout(rx: rxVal, tx: txVal, prefixAvg: isRangeSummary && (activeSeries.networkRxAvg != nil || activeSeries.networkTxAvg != nil))
                 readoutDivider
                 inlineReadout(label: "PIDS", value: pidsVal, secondary: pidsSub)
             }
@@ -248,9 +314,9 @@ struct ContainerStatsView: View {
         }
     }
 
-    private func inlineNetworkReadout(rx: String, tx: String) -> some View {
+    private func inlineNetworkReadout(rx: String, tx: String, prefixAvg: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text("NET")
+            Text(prefixAvg ? "NET AVG" : "NET")
                 .font(SBFont.microLabel)
                 .tracking(0.55)
                 .foregroundStyle(Color.sbInk3)
@@ -270,7 +336,8 @@ struct ContainerStatsView: View {
     private var chartArea: some View {
         GeometryReader { geo in
             let availH = geo.size.height
-            let useTwoByTwo = availH >= 205
+            // 2x2 grid requires ~110 pt per row (>= 220 pt total) so headers + Y ticks + X labels never clip even at 1120x700.
+            let useTwoByTwo = availH >= 220
 
             if selectedRange == .live && !running {
                 stoppedLiveEmptyState
@@ -341,17 +408,17 @@ struct ContainerStatsView: View {
 
     private var historyEmptyState: some View {
         HStack(spacing: 8) {
-            if !historyLoadedOnce {
-                ProgressView().controlSize(.small)
-                Text("Loading \(selectedRange.rawValue) history…")
-                    .font(SBFont.secondary)
-                    .foregroundStyle(Color.sbInk2)
-            } else if !store.statsRetention.isEnabled && !SnapshotMode.isSampleMode {
+            if !store.statsRetention.isEnabled && !SnapshotMode.isSampleMode {
                 Text("Stats history is turned off in Settings. Switch to Live or enable retention to record history.")
                     .font(SBFont.secondary)
                     .foregroundStyle(Color.sbInk2)
                     .lineLimit(1)
                     .truncationMode(.tail)
+            } else if !historyLoadedOnce {
+                ProgressView().controlSize(.small)
+                Text("Loading \(selectedRange.rawValue) history…")
+                    .font(SBFont.secondary)
+                    .foregroundStyle(Color.sbInk2)
             } else if let latest = latestRecordedDate {
                 let rec = StatsTimeRange.recommendedHistoryRange(for: latest)
                 Text("No stats recorded in the last \(selectedRange.longLabel). History records while Harbor is running.")
@@ -410,13 +477,15 @@ struct ContainerStatsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Individual Charts (Hairline-Separated, No Heavy Boxes)
+    // MARK: - Individual Charts (Hairline-Separated, Zero Series Redraws on Hover)
 
     private func cpuChart(compact: Bool) -> some View {
+        let cpuPoints = activeSeries.points.filter { $0.cpuPercent != nil }
         let coreCeiling = Double(max(1, cpuCores ?? 1)) * 100.0
         let peakTarget = ceil(((activeSeries.cpuPeak ?? 0) * 1.1) / 50.0) * 50.0
         let yMax = max(coreCeiling, peakTarget, 100)
         let yTicks: [Double] = [0, yMax / 2, yMax]
+        let xTicks = StatsHistory.xAxisTicks(from: activeSeries.startDate, to: activeSeries.endDate, range: activeSeries.range, compact: compact)
         let meta: String = {
             if let cpuCores {
                 return compact ? "\(cpuCores)c · \(cpuCores * 100)%" : "\(cpuCores) \(cpuCores == 1 ? "core" : "cores") · \(cpuCores * 100)% max"
@@ -424,74 +493,83 @@ struct ContainerStatsView: View {
             return "100% = 1 core"
         }()
 
-        return chartFrame(kind: .cpu, title: "CPU", trailing: {
+        return chartFrame(title: "CPU", trailing: {
             Text(meta)
                 .font(SBFont.chartAxis)
                 .foregroundStyle(Color.sbInk3)
                 .lineLimit(1)
         }) {
-            Chart {
-                ForEach(activeSeries.points) { pt in
-                    AreaMark(
-                        x: .value("Time", pt.timestamp),
-                        y: .value("CPU", pt.cpuPercent),
-                        series: .value("Segment", pt.segmentID)
-                    )
-                    .foregroundStyle(areaGradient)
-                    .interpolationMethod(.linear)
+            if cpuPoints.isEmpty {
+                Text("Waiting for CPU delta…")
+                    .font(SBFont.secondary)
+                    .foregroundStyle(Color.sbInk3)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Chart {
+                    ForEach(cpuPoints) { pt in
+                        if let cpu = pt.cpuPercent {
+                            AreaMark(
+                                x: .value("Time", pt.timestamp),
+                                y: .value("CPU", cpu),
+                                series: .value("Segment", pt.segmentID)
+                            )
+                            .foregroundStyle(areaGradient)
+                            .interpolationMethod(.linear)
 
-                    LineMark(
-                        x: .value("Time", pt.timestamp),
-                        y: .value("CPU", pt.cpuPercent),
-                        series: .value("Segment", pt.segmentID)
-                    )
-                    .foregroundStyle(Color.sbAccent)
-                    .lineStyle(StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
-                    .interpolationMethod(.linear)
-
-                    if activeSeries.singlePointSegments.contains(pt.segmentID) {
-                        PointMark(x: .value("Time", pt.timestamp), y: .value("CPU", pt.cpuPercent))
-                            .symbolSize(16)
+                            LineMark(
+                                x: .value("Time", pt.timestamp),
+                                y: .value("CPU", cpu),
+                                series: .value("Segment", pt.segmentID)
+                            )
                             .foregroundStyle(Color.sbAccent)
-                    }
-                }
-                if let hp = snappedHoverPoint {
-                    RuleMark(x: .value("Hover", hp.timestamp))
-                        .foregroundStyle(crosshairColor)
-                        .lineStyle(StrokeStyle(lineWidth: 1))
-                    PointMark(x: .value("Hover", hp.timestamp), y: .value("CPU", hp.cpuPercent))
-                        .symbolSize(24)
-                        .foregroundStyle(Color.sbAccent)
-                }
-            }
-            .chartXScale(domain: activeSeries.startDate...activeSeries.endDate)
-            .chartYScale(domain: 0...yMax)
-            .chartYAxis {
-                AxisMarks(position: .leading, values: yTicks) { value in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.75))
-                        .foregroundStyle(gridColor)
-                    AxisValueLabel {
-                        if let v = value.as(Double.self) {
-                            Text("\(Int(v.rounded()))%")
-                                .font(SBFont.chartAxis)
-                                .foregroundStyle(Color.sbInk3)
+                            .lineStyle(StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+                            .interpolationMethod(.linear)
+
+                            if activeSeries.singlePointSegments.contains(pt.segmentID) {
+                                PointMark(x: .value("Time", pt.timestamp), y: .value("CPU", cpu))
+                                    .symbolSize(16)
+                                    .foregroundStyle(Color.sbAccent)
+                            }
                         }
                     }
                 }
+                .chartXScale(domain: activeSeries.startDate...activeSeries.endDate)
+                .chartYScale(domain: 0...yMax)
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: yTicks) { value in
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.75))
+                            .foregroundStyle(gridColor)
+                        AxisValueLabel {
+                            if let v = value.as(Double.self) {
+                                Text("\(Int(v.rounded()))%")
+                                    .font(SBFont.chartAxis)
+                                    .foregroundStyle(Color.sbInk3)
+                            }
+                        }
+                    }
+                }
+                .chartXAxis { xAxisMarks(values: xTicks) }
+                .chartOverlay { proxy in
+                    StatsHoverOverlayView(
+                        proxy: proxy,
+                        kind: .cpu,
+                        series: activeSeries,
+                        hoverModel: hoverModel,
+                        primaryY: { $0.cpuPercent },
+                        secondaryY: nil
+                    )
+                }
             }
-            .chartXAxis { xAxisMarks(compact: compact) }
-            .chartOverlay { proxy in hoverOverlay(proxy: proxy, kind: .cpu) }
         }
     }
 
     private func memoryChart(compact: Bool) -> some View {
         let limit = effectiveMemoryLimit.map { Double($0) }
         let peak = Double(activeSeries.memoryPeakBytes ?? 0)
-        // Leave slight headroom above `limit` when it is the ceiling so the dashed limit hairline never overlaps a solid gridline.
-        let yMax = max((limit ?? 0) * 1.08, peak * 1.15, 1_048_576)
-        let yTicks: [Double] = [0, yMax / 2, yMax]
+        let scale = StatsHistory.memoryAxisScale(peakBytes: peak, limitBytes: limit)
+        let xTicks = StatsHistory.xAxisTicks(from: activeSeries.startDate, to: activeSeries.endDate, range: activeSeries.range, compact: compact)
 
-        return chartFrame(kind: .memory, title: "MEMORY", trailing: {
+        return chartFrame(title: "MEMORY", trailing: {
             if let peakBytes = activeSeries.memoryPeakBytes, peakBytes > 0 {
                 Text("peak \(StatsHistory.formatBytesCompact(Double(peakBytes)))")
                     .font(SBFont.chartAxis)
@@ -534,20 +612,12 @@ struct ContainerStatsView: View {
                                 .foregroundStyle(Color.sbInk3)
                         }
                 }
-                if let hp = snappedHoverPoint {
-                    RuleMark(x: .value("Hover", hp.timestamp))
-                        .foregroundStyle(crosshairColor)
-                        .lineStyle(StrokeStyle(lineWidth: 1))
-                    PointMark(x: .value("Hover", hp.timestamp), y: .value("Memory", Double(hp.memoryUsageBytes)))
-                        .symbolSize(24)
-                        .foregroundStyle(Color.sbAccent)
-                }
             }
             .chartXScale(domain: activeSeries.startDate...activeSeries.endDate)
-            .chartYScale(domain: 0...yMax)
+            .chartYScale(domain: 0...scale.domainMax)
             .chartYAxis {
-                AxisMarks(position: .leading, values: yTicks) { value in
-                    if let v = value.as(Double.self), let limit, abs(v - limit) <= yMax * 0.03 {
+                AxisMarks(position: .leading, values: scale.ticks) { value in
+                    if let v = value.as(Double.self), let limit, abs(v - limit) <= scale.domainMax * 0.025 {
                         AxisValueLabel {
                             Text(StatsHistory.formatBytesCompact(v))
                                 .font(SBFont.chartAxis)
@@ -566,8 +636,17 @@ struct ContainerStatsView: View {
                     }
                 }
             }
-            .chartXAxis { xAxisMarks(compact: compact) }
-            .chartOverlay { proxy in hoverOverlay(proxy: proxy, kind: .memory) }
+            .chartXAxis { xAxisMarks(values: xTicks) }
+            .chartOverlay { proxy in
+                StatsHoverOverlayView(
+                    proxy: proxy,
+                    kind: .memory,
+                    series: activeSeries,
+                    hoverModel: hoverModel,
+                    primaryY: { Double($0.memoryUsageBytes) },
+                    secondaryY: nil
+                )
+            }
         }
     }
 
@@ -576,8 +655,9 @@ struct ContainerStatsView: View {
         let maxRate = max(activeSeries.networkRxPeak ?? 0, activeSeries.networkTxPeak ?? 0)
         let yMax = max(maxRate * 1.15, 1_024)
         let yTicks: [Double] = [0, yMax / 2, yMax]
+        let xTicks = StatsHistory.xAxisTicks(from: activeSeries.startDate, to: activeSeries.endDate, range: activeSeries.range, compact: compact)
 
-        return chartFrame(kind: .network, title: "NETWORK", trailing: {
+        return chartFrame(title: "NETWORK", trailing: {
             HStack(spacing: 8) {
                 HStack(spacing: 3) {
                     Rectangle().fill(Color.sbAccent).frame(width: 9, height: 1.5)
@@ -639,21 +719,6 @@ struct ContainerStatsView: View {
                             }
                         }
                     }
-                    if let hp = snappedHoverPoint {
-                        RuleMark(x: .value("Hover", hp.timestamp))
-                            .foregroundStyle(crosshairColor)
-                            .lineStyle(StrokeStyle(lineWidth: 1))
-                        if let rx = hp.networkRxRate {
-                            PointMark(x: .value("Hover", hp.timestamp), y: .value("In", rx))
-                                .symbolSize(24)
-                                .foregroundStyle(Color.sbAccent)
-                        }
-                        if let tx = hp.networkTxRate {
-                            PointMark(x: .value("Hover", hp.timestamp), y: .value("Out", tx))
-                                .symbolSize(20)
-                                .foregroundStyle(Color.sbInk2)
-                        }
-                    }
                 }
                 .chartXScale(domain: activeSeries.startDate...activeSeries.endDate)
                 .chartYScale(domain: 0...yMax)
@@ -670,8 +735,17 @@ struct ContainerStatsView: View {
                         }
                     }
                 }
-                .chartXAxis { xAxisMarks(compact: compact) }
-                .chartOverlay { proxy in hoverOverlay(proxy: proxy, kind: .network) }
+                .chartXAxis { xAxisMarks(values: xTicks) }
+                .chartOverlay { proxy in
+                    StatsHoverOverlayView(
+                        proxy: proxy,
+                        kind: .network,
+                        series: activeSeries,
+                        hoverModel: hoverModel,
+                        primaryY: { $0.networkRxRate },
+                        secondaryY: { $0.networkTxRate }
+                    )
+                }
             }
         }
     }
@@ -681,8 +755,9 @@ struct ContainerStatsView: View {
         let peak = Double(activeSeries.pidsPeak ?? 0)
         let yMax = max(ceil(peak * 1.25 / 2.0) * 2.0, 4)
         let yTicks: [Double] = [0, yMax / 2, yMax]
+        let xTicks = StatsHistory.xAxisTicks(from: activeSeries.startDate, to: activeSeries.endDate, range: activeSeries.range, compact: compact)
 
-        return chartFrame(kind: .processes, title: "PROCESSES", trailing: {
+        return chartFrame(title: "PROCESSES", trailing: {
             if let peak = activeSeries.pidsPeak {
                 Text("peak \(peak) pids")
                     .font(SBFont.chartAxis)
@@ -723,16 +798,6 @@ struct ContainerStatsView: View {
                             }
                         }
                     }
-                    if let hp = snappedHoverPoint {
-                        RuleMark(x: .value("Hover", hp.timestamp))
-                            .foregroundStyle(crosshairColor)
-                            .lineStyle(StrokeStyle(lineWidth: 1))
-                        if let pids = hp.numProcesses {
-                            PointMark(x: .value("Hover", hp.timestamp), y: .value("PIDs", pids))
-                                .symbolSize(24)
-                                .foregroundStyle(Color.sbAccent)
-                        }
-                    }
                 }
                 .chartXScale(domain: activeSeries.startDate...activeSeries.endDate)
                 .chartYScale(domain: 0...yMax)
@@ -749,14 +814,22 @@ struct ContainerStatsView: View {
                         }
                     }
                 }
-                .chartXAxis { xAxisMarks(compact: compact) }
-                .chartOverlay { proxy in hoverOverlay(proxy: proxy, kind: .processes) }
+                .chartXAxis { xAxisMarks(values: xTicks) }
+                .chartOverlay { proxy in
+                    StatsHoverOverlayView(
+                        proxy: proxy,
+                        kind: .processes,
+                        series: activeSeries,
+                        hoverModel: hoverModel,
+                        primaryY: { $0.numProcesses },
+                        secondaryY: nil
+                    )
+                }
             }
         }
     }
 
     private func chartFrame<Trailing: View, Content: View>(
-        kind: ChartKind,
         title: String,
         @ViewBuilder trailing: () -> Trailing,
         @ViewBuilder content: () -> Content
@@ -782,8 +855,8 @@ struct ContainerStatsView: View {
     }
 
     @AxisContentBuilder
-    private func xAxisMarks(compact: Bool) -> some AxisContent {
-        AxisMarks(values: .automatic(desiredCount: compact ? 3 : 4)) { value in
+    private func xAxisMarks(values: [Date]) -> some AxisContent {
+        AxisMarks(values: values) { value in
             AxisTick(length: 3, stroke: StrokeStyle(lineWidth: 0.75))
                 .foregroundStyle(gridColor)
             AxisValueLabel {
@@ -796,113 +869,15 @@ struct ContainerStatsView: View {
         }
     }
 
-    // MARK: - Synced Hover Crosshair & Tooltip
-
-    private func hoverOverlay(proxy: ChartProxy, kind: ChartKind) -> some View {
-        GeometryReader { geo in
-            ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .fill(Color.clear)
-                    .contentShape(.rect)
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let location):
-                            guard let plotFrame = proxy.plotFrame else { return }
-                            let plotRect = geo[plotFrame]
-                            let relativeX = location.x - plotRect.minX
-                            guard relativeX >= 0, relativeX <= plotRect.width,
-                                  let date = proxy.value(atX: relativeX, as: Date.self) else {
-                                hoveredDate = nil
-                                hoveredChart = nil
-                                return
-                            }
-                            hoveredDate = date
-                            hoveredChart = kind
-                        case .ended:
-                            if hoveredChart == kind {
-                                hoveredDate = nil
-                                hoveredChart = nil
-                            }
-                        }
-                    }
-
-                let showSnapshotTooltip = SnapshotMode.isSampleMode && store.snapshotStatsHoverFraction != nil && kind == .cpu
-                if (hoveredChart == kind || showSnapshotTooltip),
-                   let hp = snappedHoverPoint,
-                   let plotFrame = proxy.plotFrame,
-                   let xInPlot = proxy.position(forX: hp.timestamp) {
-                    let plotRect = geo[plotFrame]
-                    let anchorX = plotRect.minX + xInPlot
-                    let tooltipWidth: CGFloat = 158
-                    let placeLeft = anchorX + 10 + tooltipWidth > geo.size.width - 4
-                    let rawX = placeLeft ? anchorX - tooltipWidth - 10 : anchorX + 10
-                    let clampedX = min(max(4, rawX), max(4, geo.size.width - tooltipWidth - 4))
-
-                    hoverTooltip(for: hp)
-                        .frame(width: tooltipWidth, alignment: .leading)
-                        .offset(x: clampedX, y: max(2, plotRect.minY + 2))
-                        .allowsHitTesting(false)
-                }
-            }
-        }
-    }
-
-    private func hoverTooltip(for pt: StatsChartPoint) -> some View {
-        VStack(alignment: .leading, spacing: 2.5) {
-            Text(StatsDateFormatting.tooltipLabel(for: pt.timestamp, range: activeSeries.range))
-                .font(SBFont.chartAxis)
-                .foregroundStyle(Color.sbInk3)
-
-            tooltipRow("CPU", StatsHistory.formatCPU(pt.cpuPercent))
-            tooltipRow("MEM", StatsHistory.formatBytesCompact(Double(pt.memoryUsageBytes)))
-            if pt.networkRxRate != nil || pt.networkTxRate != nil {
-                tooltipRow(
-                    "NET",
-                    "↓\(pt.networkRxRate.map(StatsHistory.formatRate) ?? "—") ↑\(pt.networkTxRate.map(StatsHistory.formatRate) ?? "—")"
-                )
-            }
-            if let br = pt.blockReadRate, let bw = pt.blockWriteRate, br > 0 || bw > 0 {
-                tooltipRow("BLK", "R \(StatsHistory.formatRate(br)) W \(StatsHistory.formatRate(bw))")
-            }
-            if let pids = pt.numProcesses {
-                tooltipRow("PIDS", "\(Int(pids.rounded()))")
-            }
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 5)
-        .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .strokeBorder(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1)
-        }
-        .shadow(color: Color.sbControlShadow, radius: 4, y: 1)
-    }
-
-    private func tooltipRow(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(SBFont.chartAxis)
-                .foregroundStyle(Color.sbInk3)
-                .frame(width: 28, alignment: .leading)
-            Text(value)
-                .font(SBFont.monoSmallMedium)
-                .foregroundStyle(Color.sbInk)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-    }
-
     // MARK: - Data Loading & Live Sampling
 
     private func initializeTarget() async {
         let targetChanged = loadedTargetID != targetID
         loadedTargetID = targetID
-        hoveredDate = nil
-        hoveredChart = nil
+        hoverModel.clear()
         liveFailure = nil
 
         if targetChanged {
-            liveSamples = []
             liveSeries = .empty(range: .live)
             historySeries = .empty(range: selectedRange.usesHistory ? selectedRange : .oneHour)
             historyLoadedOnce = false
@@ -945,51 +920,52 @@ struct ContainerStatsView: View {
     }
 
     /// Runs ~1.5 s live sampling ONLY while the Stats tab is visible, the range is Live, and the target is running.
+    /// Keeps samples local to this task invocation so target switches can never mix samples across containers.
     private func runLiveLoop() async {
         guard selectedRange == .live, running else { return }
         liveFailure = nil
+        liveSeries = .empty(range: .live)
 
         if SnapshotMode.isSampleMode {
-            liveSeries = await store.queryStatsHistory(
+            let sample = await store.queryStatsHistory(
                 containerID: targetID,
                 range: .live,
                 cpuCores: cpuCores,
                 memoryLimitBytes: memoryLimitBytes
             )
+            if !Task.isCancelled { liveSeries = sample }
             return
         }
 
-        // Seed liveSamples from the trailing 2 minutes of stored/buffered 10 s polling so Live never flashes blank or drops history on tick 1.
-        if liveSamples.isEmpty {
-            let seededRaw = await store.recentRawStatsSamples(
-                containerID: targetID,
-                seconds: StatsTimeRange.live.duration + 15
+        let activeTargetID = targetID
+        var localSamples = await store.recentRawStatsSamples(
+            containerID: activeTargetID,
+            seconds: StatsTimeRange.live.duration + 15
+        )
+        if Task.isCancelled { return }
+        if !localSamples.isEmpty {
+            let now = Date()
+            liveSeries = StatsHistory.buildSeries(
+                fromRaw: localSamples,
+                range: .live,
+                startDate: now.addingTimeInterval(-StatsTimeRange.live.duration),
+                endDate: now
             )
-            if !Task.isCancelled && !seededRaw.isEmpty {
-                let now = Date()
-                liveSamples = seededRaw
-                liveSeries = StatsHistory.buildSeries(
-                    fromRaw: liveSamples,
-                    range: .live,
-                    startDate: now.addingTimeInterval(-StatsTimeRange.live.duration),
-                    endDate: now
-                )
-            }
         }
 
         while !Task.isCancelled {
             do {
-                guard let current = try await store.readLiveStats(id: targetID) else {
+                guard let current = try await store.readLiveStats(id: activeTargetID) else {
                     if Task.isCancelled { return }
-                    throw HarborError.message("The CLI returned no statistics for \(targetName).")
+                    throw HarborError.message("No statistics returned for \(targetName).")
                 }
                 if Task.isCancelled { return }
                 let now = Date()
                 let cutoff = now.addingTimeInterval(-StatsTimeRange.live.duration)
-                liveSamples.append(StatsSample(from: current, at: now))
-                liveSamples.removeAll { $0.timestamp < cutoff.addingTimeInterval(-12) }
+                localSamples.append(StatsSample(from: current, at: now))
+                localSamples.removeAll { $0.timestamp < cutoff.addingTimeInterval(-15) }
                 liveSeries = StatsHistory.buildSeries(
-                    fromRaw: liveSamples,
+                    fromRaw: localSamples,
                     range: .live,
                     startDate: cutoff,
                     endDate: now
@@ -1002,6 +978,133 @@ struct ContainerStatsView: View {
                 continue
             }
             try? await Task.sleep(for: .milliseconds(1500))
+        }
+    }
+}
+
+/// Separate hover overlay layer that reads `StatsHoverModel` without triggering redraws of the underlying `Chart` series.
+private struct StatsHoverOverlayView: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let proxy: ChartProxy
+    let kind: StatsChartKind
+    let series: StatsSeries
+    let hoverModel: StatsHoverModel
+    let primaryY: (StatsChartPoint) -> Double?
+    let secondaryY: ((StatsChartPoint) -> Double?)?
+
+    private var crosshairColor: Color { contrast == .increased ? .sbWire : .sbBorder }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(Color.clear)
+                    .contentShape(.rect)
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let location):
+                            guard let plotFrame = proxy.plotFrame else { return }
+                            let plotRect = geo[plotFrame]
+                            let relativeX = location.x - plotRect.minX
+                            guard relativeX >= 0, relativeX <= plotRect.width,
+                                  let date = proxy.value(atX: relativeX, as: Date.self) else {
+                                hoverModel.clear(ifChart: kind)
+                                return
+                            }
+                            hoverModel.update(date: date, chart: kind, in: series)
+                        case .ended:
+                            hoverModel.clear(ifChart: kind)
+                        }
+                    }
+
+                if let hp = hoverModel.snappedPoint,
+                   let plotFrame = proxy.plotFrame,
+                   let xInPlot = proxy.position(forX: hp.timestamp) {
+                    let plotRect = geo[plotFrame]
+                    let anchorX = plotRect.minX + xInPlot
+
+                    Rectangle()
+                        .fill(crosshairColor)
+                        .frame(width: 1, height: plotRect.height)
+                        .position(x: anchorX, y: plotRect.midY)
+                        .allowsHitTesting(false)
+
+                    if let yVal = primaryY(hp), let yInPlot = proxy.position(forY: yVal) {
+                        Circle()
+                            .fill(Color.sbAccent)
+                            .frame(width: 5.5, height: 5.5)
+                            .position(x: anchorX, y: plotRect.minY + yInPlot)
+                            .allowsHitTesting(false)
+                    }
+
+                    if let yVal2 = secondaryY?(hp), let yInPlot2 = proxy.position(forY: yVal2) {
+                        Circle()
+                            .fill(Color.sbInk2)
+                            .frame(width: 4.5, height: 4.5)
+                            .position(x: anchorX, y: plotRect.minY + yInPlot2)
+                            .allowsHitTesting(false)
+                    }
+
+                    if hoverModel.hoveredChart == kind {
+                        let tooltipWidth: CGFloat = 158
+                        let placeLeft = anchorX + 10 + tooltipWidth > geo.size.width - 4
+                        let rawX = placeLeft ? anchorX - tooltipWidth - 10 : anchorX + 10
+                        let clampedX = min(max(4, rawX), max(4, geo.size.width - tooltipWidth - 4))
+
+                        hoverTooltip(for: hp)
+                            .frame(width: tooltipWidth, alignment: .leading)
+                            .offset(x: clampedX, y: max(2, plotRect.minY + 2))
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+        }
+    }
+
+    private func hoverTooltip(for pt: StatsChartPoint) -> some View {
+        VStack(alignment: .leading, spacing: 2.5) {
+            Text(StatsDateFormatting.tooltipLabel(for: pt.timestamp, range: series.range))
+                .font(SBFont.chartAxis)
+                .foregroundStyle(Color.sbInk3)
+
+            if let cpu = pt.cpuPercent {
+                tooltipRow("CPU", StatsHistory.formatCPU(cpu))
+            }
+            tooltipRow("MEM", StatsHistory.formatBytesCompact(Double(pt.memoryUsageBytes)))
+            if pt.networkRxRate != nil || pt.networkTxRate != nil {
+                tooltipRow(
+                    "NET",
+                    "↓\(pt.networkRxRate.map(StatsHistory.formatRate) ?? "—") ↑\(pt.networkTxRate.map(StatsHistory.formatRate) ?? "—")"
+                )
+            }
+            if let br = pt.blockReadRate, let bw = pt.blockWriteRate, br > 0 || bw > 0 {
+                tooltipRow("BLK", "R \(StatsHistory.formatRate(br)) W \(StatsHistory.formatRate(bw))")
+            }
+            if let pids = pt.numProcesses {
+                tooltipRow("PIDS", "\(Int(pids.rounded()))")
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1)
+        }
+        .shadow(color: Color.sbControlShadow, radius: 4, y: 1)
+    }
+
+    private func tooltipRow(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(SBFont.chartAxis)
+                .foregroundStyle(Color.sbInk3)
+                .frame(width: 28, alignment: .leading)
+            Text(value)
+                .font(SBFont.monoSmallMedium)
+                .foregroundStyle(Color.sbInk)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
     }
 }
@@ -1033,6 +1136,12 @@ private enum StatsDateFormatting {
         return f
     }()
 
+    private static let weekdayOnly: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE"
+        return f
+    }()
+
     private static let weekdayHHmm: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "EEE HH:mm"
@@ -1040,7 +1149,16 @@ private enum StatsDateFormatting {
     }()
 
     static func axisLabel(for date: Date, range: StatsTimeRange) -> String {
-        range.showsWeekdayOnAxis ? weekdayHHmm.string(from: date) : hhmm.string(from: date)
+        switch range {
+        case .live:
+            return hhmmss.string(from: date)
+        case .oneHour, .sixHours:
+            return hhmm.string(from: date)
+        case .twentyFourHours:
+            return weekdayHHmm.string(from: date)
+        case .sevenDays:
+            return weekdayOnly.string(from: date)
+        }
     }
 
     static func tooltipLabel(for date: Date, range: StatsTimeRange) -> String {

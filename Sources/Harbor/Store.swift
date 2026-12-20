@@ -126,12 +126,12 @@ struct ChangeEvent: Identifiable, Equatable {
 
 /// Rolling CPU & memory telemetry for running containers in Column 01.
 struct ContainerMetricSample: Equatable {
-    var cpuPercent: Double
+    var cpuPercent: Double?
     var memoryBytes: UInt64
     var history: [Double]
 
     var compactLabel: String {
-        let cpu = "\(Int(cpuPercent.rounded()))%"
+        let cpu = cpuPercent.map { "\(Int($0.rounded()))%" } ?? "—"
         let mem = SystemDiskUsage.formatCompact(Int64(memoryBytes))
         return "\(cpu) · \(mem)"
     }
@@ -410,6 +410,8 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private let xpcStatsSource: XPCStatsSource?
     @ObservationIgnored private let fallbackStatsSource: FallbackStatsSource?
     @ObservationIgnored private let statsSource: any StatsSource
+    /// Held only while background menu-bar stats recording is active so App Nap does not coalesce the 10 s timer past the 1H gap threshold.
+    @ObservationIgnored private var backgroundStatsActivity: NSObjectProtocol?
 
     private static let statsLogger = Logger(subsystem: "dev.local.harbor", category: "stats")
 
@@ -451,6 +453,7 @@ struct SlowRefreshScope: OptionSet {
                 self.pollTask?.cancel()
                 self.statsPollTask?.cancel()
                 self.jobs.forEach { $0.cancel() }
+                self.endBackgroundStatsActivity()
                 self.xpcStatsSource?.invalidate()
                 self.statsDatabase?.flushSynchronouslyForTermination(retention: self.statsRetention)
             }
@@ -461,6 +464,12 @@ struct SlowRefreshScope: OptionSet {
                 let now = Date()
                 self.lastVisitDate = now
                 UserDefaults.standard.set(now, forKey: Preference.lastVisit)
+                self.updateBackgroundStatsActivity(isActive: false)
+            }
+        })
+        observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateBackgroundStatsActivity(isActive: true)
             }
         })
         if SnapshotMode.isSampleMode {
@@ -1065,6 +1074,7 @@ struct SlowRefreshScope: OptionSet {
             if imageError != nil { imageError = nil }
             if imageWarning != nil { imageWarning = nil }
             lastSlowRefresh = .distantPast
+            updateBackgroundStatsActivity()
             return
         }
 
@@ -1075,6 +1085,7 @@ struct SlowRefreshScope: OptionSet {
             containers = rows
             rebuildTopology()
         }
+        updateBackgroundStatsActivity()
         if containerError != listFailure { containerError = listFailure }
         if !preserveImages {
             if images != imageRows { images = imageRows }
@@ -1179,29 +1190,66 @@ struct SlowRefreshScope: OptionSet {
         guard !targetIDs.isEmpty else { return }
 
         let snapshot = config
-        guard let rows = try? await statsSource.readStats(ids: targetIDs),
+        guard let rows = try? await statsSource.readStats(ids: targetIDs, consumer: .history),
               config == snapshot,
               engine.isRunning else { return }
 
         await recordStatsRows(rows, at: Date())
     }
 
-    /// Reads one target's live stats via the shared `StatsSource` (used by the Stats tab's Live range while visible).
+    /// Reads one target's live stats via the shared `StatsSource` with its own `.live` delta baseline
+    /// so ~1.5 s Live sampling never shortens the 10 s history loop's CPU measurement window.
     func readLiveStats(id: String) async throws -> ContainerStats? {
         guard !SnapshotMode.isSampleMode else { return nil }
-        return try await statsSource.readStats(ids: [id]).first { $0.id == id }
+        return try await statsSource.readStats(ids: [id], consumer: .live).first { $0.id == id }
+    }
+
+    /// Prevents App Nap from coalescing the 10 s background stats timer while Harbor is inactive with the menu bar extra
+    /// shown, retention enabled, and at least one container running; allows idle system and display sleep.
+    func updateBackgroundStatsActivity(isActive: Bool? = nil) {
+        guard !SnapshotMode.isSampleMode else { return }
+        let appActive = isActive ?? NSApplication.shared.isActive
+        let shouldHold = !appActive
+            && engine.isRunning
+            && Preference.enabled(Preference.menuBarExtra)
+            && statsRetention.isEnabled
+            && containers.contains(where: \.running)
+
+        if shouldHold {
+            if backgroundStatsActivity == nil {
+                backgroundStatsActivity = ProcessInfo.processInfo.beginActivity(
+                    options: [.userInitiatedAllowingIdleSystemSleep],
+                    reason: "Sample container stats history every 10 s in menu-bar background mode"
+                )
+            }
+        } else {
+            endBackgroundStatsActivity()
+        }
+    }
+
+    private func endBackgroundStatsActivity() {
+        if let token = backgroundStatsActivity {
+            ProcessInfo.processInfo.endActivity(token)
+            backgroundStatsActivity = nil
+        }
     }
 
     private func recordStatsRows(_ rows: [ContainerStats], at timestamp: Date) async {
         guard !rows.isEmpty else { return }
         var nextMetrics = liveMetrics
         for stat in rows {
-            let cpu = stat.cpuPercent ?? 0
+            let cpu = stat.cpuPercent
             let mem = stat.memoryUsageBytes ?? 0
             var hist = nextMetrics[stat.id]?.history ?? []
-            hist.append(cpu)
-            if hist.count > 12 { hist.removeFirst(hist.count - 12) }
-            nextMetrics[stat.id] = ContainerMetricSample(cpuPercent: cpu, memoryBytes: mem, history: hist)
+            if let cpu {
+                hist.append(cpu)
+                if hist.count > 12 { hist.removeFirst(hist.count - 12) }
+            }
+            nextMetrics[stat.id] = ContainerMetricSample(
+                cpuPercent: cpu ?? nextMetrics[stat.id]?.cpuPercent,
+                memoryBytes: mem,
+                history: hist
+            )
         }
         if liveMetrics != nextMetrics { liveMetrics = nextMetrics }
 
@@ -1217,6 +1265,7 @@ struct SlowRefreshScope: OptionSet {
     func setStatsRetention(_ retention: StatsRetention) {
         statsRetention = retention
         UserDefaults.standard.set(retention.rawValue, forKey: Preference.statsRetention)
+        updateBackgroundStatsActivity()
         guard let statsDatabase else { return }
         Task {
             await statsDatabase.applyRetention(retention)

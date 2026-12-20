@@ -583,7 +583,9 @@ struct SettingsView: View {
                 HStack {
                     Text("Show Harbor in the menu bar").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
                     Spacer()
-                    Toggle("", isOn: $showMenuBarExtra).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    Toggle("", isOn: $showMenuBarExtra)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .onChange(of: showMenuBarExtra) { _, _ in store.updateBackgroundStatsActivity() }
                 }
                 Rectangle().fill(Color.sbHairline).frame(height: 1)
                 HStack {
@@ -697,6 +699,7 @@ private struct StatsHistorySection: View {
     @AppStorage(Preference.statsRetention) private var retentionRaw = StatsRetention.sevenDays.rawValue
     @ViewState<StatsStorageSummary> private var storageSummary = StatsStorageSummary()
     @ViewState<Bool> private var confirmClear = false
+    @ViewState<Bool> private var confirmTurnOff = false
     @ViewState<Bool> private var clearing = false
 
     private var retention: StatsRetention {
@@ -714,8 +717,12 @@ private struct StatsHistorySection: View {
                 SBSegmentedGroup(spacing: 1) {
                     ForEach(StatsRetention.allCases) { option in
                         SBSegmentButton(label: option.label, active: retention == option) {
-                            retentionRaw = option.rawValue
-                            store.setStatsRetention(option)
+                            if option == .off && retention != .off {
+                                confirmTurnOff = true
+                            } else if option != retention {
+                                retentionRaw = option.rawValue
+                                store.setStatsRetention(option)
+                            }
                         }
                     }
                 }
@@ -730,11 +737,21 @@ private struct StatsHistorySection: View {
                     confirmClear = true
                 }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                .disabled(clearing)
+                .disabled(clearing || storageSummary.isEmpty)
             }
         }
         .task(id: store.statsHistoryRevision) {
             storageSummary = await store.statsStorageSummary()
+        }
+        .alert("Turn off stats history?", isPresented: $confirmTurnOff) {
+            Button("Cancel", role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
+            Button("Turn off") {
+                retentionRaw = StatsRetention.off.rawValue
+                store.setStatsRetention(.off)
+            }
+        } message: {
+            Text("This stops recording and deletes all stored stats history.")
         }
         .alert("Clear stats history?", isPresented: $confirmClear) {
             Button("Cancel", role: .cancel) {}

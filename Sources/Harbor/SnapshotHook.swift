@@ -491,27 +491,9 @@ enum SnapshotSampleData {
             t += step
         }
 
-        let segmented = StatsHistory.segment(points, gapThreshold: range.gapThresholdSeconds)
-        let pts = segmented.points
-        let hasEdgeGap: Bool = {
-            guard let first = pts.first, let last = pts.last else { return false }
-            return first.timestamp.timeIntervalSince(startDate) > range.gapThresholdSeconds
-                || now.timeIntervalSince(last.timestamp) > range.gapThresholdSeconds
-        }()
-        return StatsSeries(
-            points: pts,
-            range: range,
-            startDate: startDate,
-            endDate: now,
-            cpuPeak: pts.map(\.cpuPeakPercent).max(),
-            memoryPeakBytes: pts.map(\.memoryPeakBytes).max(),
-            memoryLimitBytes: memLimit,
-            networkRxPeak: pts.compactMap(\.networkRxRate).max(),
-            networkTxPeak: pts.compactMap(\.networkTxRate).max(),
-            pidsPeak: pts.compactMap(\.numProcessesPeak).max(),
-            hasGaps: segmented.hasGaps || hasEdgeGap,
-            singlePointSegments: segmented.singlePointSegments
-        )
+        var series = StatsHistory.finalizeSeries(points, range: range, startDate: startDate, endDate: now)
+        series.memoryLimitBytes = memLimit
+        return series
     }
 }
 
@@ -521,7 +503,7 @@ enum SnapshotSampleData {
 /// - Sample mode (`HARBOR_SNAPSHOT_DIR` + `HARBOR_SNAPSHOT_SAMPLE=1`): runs zero `container` commands, writes no
 ///   files outside `HARBOR_SNAPSHOT_DIR`, and renders populated overview (`1440x900` & `1280x800`), active trace
 ///   (`1440x900`), and Deck Stats tab captures (`std-1h`, `tall-24h` with gap + synced hover crosshair, `tall-7d`,
-///   `min-1h`, `stopped` at `1440x900`, plus `std-1280x800`) in dark and light, then exits.
+///   `stopped` at `1440x900`, plus `std-1280x800`) in dark and light, then exits.
 private struct SnapshotHookModifier: ViewModifier {
     let store: Store
     @ViewState<Bool> private var started = false
@@ -625,21 +607,14 @@ private struct SnapshotHookModifier: ViewModifier {
         await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-24h-dark.png"))
         await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-24h-light.png"))
 
-        // State 5: Deck Stats tab — Tall / 7D (2x2 grid with weekday + time x-axis).
+        // State 5: Deck Stats tab — Tall / 7D (2x2 grid with daily weekday x-axis).
         store.snapshotStatsHoverFraction = nil
         store.snapshotStatsRange = .sevenDays
         store.deckHeight = .tall
         await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-7d-dark.png"))
         await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-7d-light.png"))
 
-        // State 6: Deck Stats tab — Min / 1H.
-        store.snapshotStatsHoverFraction = nil
-        store.snapshotStatsRange = .oneHour
-        store.deckHeight = .min
-        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-min-1h-dark.png"))
-        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-min-1h-light.png"))
-
-        // State 7: Deck Stats tab — stopped container (db-migrate) at Std showing stored history.
+        // State 6: Deck Stats tab — stopped container (db-migrate) at Std showing stored history.
         store.snapshotStatsHoverFraction = nil
         store.snapshotStatsRange = .sixHours
         store.focus(.container("db-migrate"), subTab: .stats, noTrace: true)
