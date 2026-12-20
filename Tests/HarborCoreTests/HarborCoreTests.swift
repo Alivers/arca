@@ -2830,6 +2830,14 @@ final class HarborCoreTests {
         )
         XCTAssertEqual(errRes, .failure(.serverError("container not found")))
 
+        // -1 is upstream's "no waiter" sentinel, not an exit: it must not be reported as one.
+        let noWaiter = XPCExitWaitProtocol.decodeReply(
+            containerID: "web",
+            fields: XPCExitWaitReplyFields(exitCode: -1, exitedAtNanos: exactEpoch * 1_000_000_000),
+            now: fallbackNow
+        )
+        if case .success = noWaiter { XCTFail("exitCode -1 must not decode as an exit") }
+
         // 4) Missing exitCode returns `.unknownShape`.
         let missingCode = XPCExitWaitProtocol.decodeReply(
             containerID: "bad",

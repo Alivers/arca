@@ -80,6 +80,12 @@ public enum XPCExitWaitProtocol {
         guard let rawCode = fields.exitCode else {
             return .failure(.unknownShape("missing int64 exitCode in containerWait reply"))
         }
+        // Upstream answers -1 at once when the runtime has no exit waiter for the process
+        // (`RuntimeService.waitForExit`); real exit statuses are 0...255, so -1 is "unknown", never an exit.
+        // Reporting it would mark a running container as exited and, after the re-arm, loop exit/restart events.
+        guard rawCode >= 0 else {
+            return .failure(.unknownShape("no exit status (\(rawCode)) in containerWait reply"))
+        }
         let exitedAt: Date
         if let nanos = fields.exitedAtNanos, nanos > 0 {
             exitedAt = Date(timeIntervalSince1970: Double(nanos) / 1_000_000_000.0)
