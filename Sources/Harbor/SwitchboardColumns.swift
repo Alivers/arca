@@ -147,6 +147,7 @@ private struct CollapsedColumnRail: View {
 private struct ColumnHeaderBar<LeadingExtra: View>: View {
     let title: String
     let meta: String
+    var shortMeta: String? = nil
     let collapseHelp: String
     let onCollapse: () -> Void
     @ViewBuilder var leadingExtra: () -> LeadingExtra
@@ -155,18 +156,25 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
         HStack(spacing: 8) {
             SBSectionHeader(title)
                 .fixedSize()
+                .help(meta.isEmpty ? "" : meta)
+                .accessibilityValue(meta)
 
             leadingExtra()
 
-            Spacer(minLength: 4)
-
             if !meta.isEmpty {
-                Text(meta)
-                    .font(SBFont.secondary.monospacedDigit())
-                    .foregroundStyle(Color.sbInk2)
-                    .contentTransition(.numericText())
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                ViewThatFits(in: .horizontal) {
+                    metaText(meta)
+                    if let shortMeta, !shortMeta.isEmpty, shortMeta != meta {
+                        metaText(shortMeta)
+                    }
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                .contentShape(.rect)
+                .help(meta)
+                .accessibilityHidden(true)
+            } else {
+                Spacer(minLength: 4)
             }
 
             Button(action: onCollapse) {
@@ -175,6 +183,7 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
                     .symbolRenderingMode(.hierarchical)
             }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                .fixedSize()
                 .help(collapseHelp)
                 .accessibilityLabel(collapseHelp)
         }
@@ -183,6 +192,15 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.sbHairline).frame(height: 1)
         }
+    }
+
+    private func metaText(_ text: String) -> some View {
+        Text(text)
+            .font(SBFont.secondary.monospacedDigit())
+            .foregroundStyle(Color.sbInk2)
+            .contentTransition(.numericText())
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
@@ -239,6 +257,7 @@ private struct NetworksContainersColumn: View {
             ColumnHeaderBar(
                 title: "01 · Networks & Containers",
                 meta: "\(upCount)/\(totalCount) running",
+                shortMeta: "\(upCount)/\(totalCount)",
                 collapseHelp: "Collapse Networks & Containers"
             ) {
                 store.toggleColumn(.containers)
@@ -743,9 +762,13 @@ private struct ClustersMachinesColumn: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            let shortClusterMeta: String = store.totalClusterNodes > 0 || store.machines.isEmpty
+                ? "\(store.runningClusterNodes)/\(store.totalClusterNodes) k8s"
+                : "\(store.runningMachinesCount)/\(store.machines.count) VM"
             ColumnHeaderBar(
                 title: "03 · Clusters & VMs",
                 meta: "\(store.runningClusterNodes)/\(store.totalClusterNodes) k8s · \(store.runningMachinesCount)/\(store.machines.count) VM",
+                shortMeta: shortClusterMeta,
                 collapseHelp: "Collapse Clusters & VMs"
             ) {
                 store.toggleColumn(.clusters)
