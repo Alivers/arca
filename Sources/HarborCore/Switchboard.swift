@@ -135,22 +135,55 @@ public struct NetworkRecord: Identifiable, Hashable, Sendable {
     public var ipv4Subnet: String { subnet }
     public var ipv4Gateway: String { gateway }
 
-    /// Usable container host addresses in the IPv4 subnet (2^(32 - prefix) minus network, gateway, and broadcast).
-    /// Nil when the IPv4 subnet is missing, malformed, or narrower than `/30`.
+    /// Container addresses the engine can hand out in the IPv4 subnet. Apple Container's network service allocates
+    /// from `lower + 2` with `upper - lower - 3` slots (`DefaultNetworkService`), so a /24 holds 252: the network
+    /// address, the gateway (`.1`), `.254` and the broadcast address are never leased.
+    /// Nil when the IPv4 subnet is missing or malformed, or holds no container addresses (narrower than `/29`).
     public var usableIPv4Hosts: Int? { Self.usableIPv4Hosts(for: subnet) }
 
     public static func usableIPv4Hosts(for cidr: String) -> Int? {
-        let trimmed = cidr.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return nil }
-        let octets = parts[0].split(separator: ".", omittingEmptySubsequences: false)
-        guard octets.count == 4, octets.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } && UInt8($0) != nil }) else {
-            return nil
-        }
-        guard !parts[1].isEmpty, parts[1].allSatisfy({ $0.isASCII && $0.isNumber }),
-              let prefix = Int(parts[1]), (1...30).contains(prefix) else { return nil }
+        guard let (_, prefix) = parseIPv4CIDR(cidr), (1...29).contains(prefix) else { return nil }
         let total = UInt64(1) << UInt64(32 - prefix)
-        return Int(total - 3)
+        return Int(total - 4)
+    }
+
+    /// IPv4 addresses the engine currently leases on this network. The network service gives each running attachment
+    /// an address and takes it back when the container stops, so stopped members do not count. Cluster nodes are
+    /// hidden from `container list`, so running nodes whose address lies in this subnet are added.
+    public func ipv4LeaseCount(containers: [ContainerRow], clusters: [ClusterRecord]) -> Int {
+        let attached = containers.filter { ctr in
+            guard ctr.running else { return false }
+            let nets = ctr.details?.networks.map(\.name) ?? []
+            return nets.isEmpty ? name == "default" : nets.contains(name)
+        }.count
+        guard let (base, prefix) = Self.parseIPv4CIDR(subnet) else { return attached }
+        let mask: UInt32 = prefix == 0 ? 0 : ~UInt32(0) << UInt32(32 - prefix)
+        let nodes = clusters.flatMap(\.nodes).filter { node in
+            node.running && node.addresses.contains { address in
+                Self.parseIPv4(String(address.split(separator: "/").first ?? "")).map { $0 & mask == base & mask } ?? false
+            }
+        }.count
+        return attached + nodes
+    }
+
+    /// Parses `a.b.c.d/p` into the address value and prefix length (0...32).
+    static func parseIPv4CIDR(_ cidr: String) -> (UInt32, Int)? {
+        let parts = cidr.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, let address = parseIPv4(String(parts[0])),
+              !parts[1].isEmpty, parts[1].allSatisfy({ $0.isASCII && $0.isNumber }),
+              let prefix = Int(parts[1]), (0...32).contains(prefix) else { return nil }
+        return (address, prefix)
+    }
+
+    static func parseIPv4(_ text: String) -> UInt32? {
+        let octets = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4 else { return nil }
+        var value: UInt32 = 0
+        for octet in octets {
+            guard !octet.isEmpty, octet.allSatisfy({ $0.isASCII && $0.isNumber }), let byte = UInt8(octet) else { return nil }
+            value = value << 8 | UInt32(byte)
+        }
+        return value
     }
 
     public func ipPoolLabel(used: Int) -> String? {
@@ -188,31 +221,8 @@ public struct NetworkRecord: Identifiable, Hashable, Sendable {
             let plugin = (config["plugin"] as? String)
                 ?? ((config["pluginInfo"] as? [String: Any])?["plugin"] as? String)
                 ?? ""
-            let options: [String: String]
-            if let rawOpts = config["options"] as? [String: Any] {
-                var parsed: [String: String] = [:]
-                for (k, v) in rawOpts {
-                    if let s = v as? String {
-                        parsed[k] = s
-                    } else {
-                        #if canImport(Darwin)
-                        if let n = v as? NSNumber {
-                            if CFGetTypeID(n) == CFBooleanGetTypeID() {
-                                parsed[k] = n.boolValue ? "true" : "false"
-                            } else {
-                                parsed[k] = n.stringValue
-                            }
-                        }
-                        #else
-                        if let b = v as? Bool { parsed[k] = b ? "true" : "false" }
-                        else if let n = v as? NSNumber { parsed[k] = n.stringValue }
-                        #endif
-                    }
-                }
-                options = parsed
-            } else {
-                options = [:]
-            }
+            // `NetworkConfiguration.options` is `[String: String]` in Apple Container 1.8.0.
+            let options = (config["options"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
             let builtin = labels["com.apple.container.resource.role"] == "builtin" || name == "default"
             return NetworkRecord(
                 name: name, subnet: subnet, gateway: gateway, ipv6Subnet: ipv6Subnet,

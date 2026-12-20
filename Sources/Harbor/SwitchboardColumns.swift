@@ -321,7 +321,7 @@ private struct NetworkRailSection: View {
         let labelColor: Color = netTraced ? .sbAccent : .sbInk
         let headerBg: Color = netTraced ? .sbAccentSoft : (netSelected ? .sbSelected : .clear)
         let summaryText = "\(upInNet)/\(allMembers.count) up"
-        let ipPoolText = network.ipPoolLabel(used: allMembers.count)
+        let ipPoolText = network.ipPoolLabel(used: store.ipv4Leases(on: network))
 
         VStack(alignment: .leading, spacing: 4) {
             // Clean network header line (no dashed box or kind tag)

@@ -1635,28 +1635,25 @@ final class HarborCoreTests {
         XCTAssertTrue(defNet.isBuiltin)
         XCTAssertEqual(defNet.labels, ["com.apple.container.resource.role": "builtin"])
         XCTAssertEqual(defNet.options, [:])
-        XCTAssertEqual(defNet.usableIPv4Hosts, 253)
-        XCTAssertEqual(defNet.ipPoolLabel(used: 4), "4/253 IPs")
+        XCTAssertEqual(defNet.usableIPv4Hosts, 252)
+        XCTAssertEqual(defNet.ipPoolLabel(used: 4), "4/252 IPs")
         XCTAssertEqual(defNet.ipPoolFraction(used: 0), 0)
 
-        // Distinguish numeric 0/1 from boolean false/true in network options, and fall back to configuration.subnet/subnetV6.
-        let extraNetJSON = #"[{"configuration":{"mode":"none","name":"tiny","subnet":"10.10.0.0/30","subnetV6":"fd00:1::/64","options":{"enabled":true,"disabled":false,"vlan":0,"priority":1,"mtu":1500},"pluginInfo":{"plugin":"custom-plugin"}},"id":"tiny","status":{}}]"#
+        // Options are `[String: String]` upstream (anything else is dropped), and fall back to configuration.subnet/subnetV6.
+        let extraNetJSON = #"[{"configuration":{"mode":"none","name":"tiny","subnet":"10.10.0.0/30","subnetV6":"fd00:1::/64","options":{"enabled":true,"vlan":0,"mtu":"1500","vmnet":"shared"},"pluginInfo":{"plugin":"custom-plugin"}},"id":"tiny","status":{}}]"#
         let tinyNet = try XCTUnwrap(try NetworkRecord.parseJSON(extraNetJSON).first)
         XCTAssertEqual(tinyNet.mode, "none")
         XCTAssertEqual(tinyNet.ipv4Subnet, "10.10.0.0/30")
         XCTAssertEqual(tinyNet.ipv6Subnet, "fd00:1::/64")
         XCTAssertEqual(tinyNet.plugin, "custom-plugin")
         XCTAssertFalse(tinyNet.isBuiltin)
-        XCTAssertEqual(tinyNet.options["enabled"], "true")
-        XCTAssertEqual(tinyNet.options["disabled"], "false")
-        XCTAssertEqual(tinyNet.options["vlan"], "0")
-        XCTAssertEqual(tinyNet.options["priority"], "1")
-        XCTAssertEqual(tinyNet.options["mtu"], "1500")
-        XCTAssertEqual(tinyNet.usableIPv4Hosts, 1)
-        XCTAssertEqual(tinyNet.ipPoolLabel(used: 1), "1/1 IPs")
+        XCTAssertEqual(tinyNet.options, ["mtu": "1500", "vmnet": "shared"])
+        // A /30 leaves the engine no container addresses (`upper - lower - 3` = 0), so no pool is shown.
+        XCTAssertNil(tinyNet.usableIPv4Hosts)
+        XCTAssertNil(tinyNet.ipPoolLabel(used: 0))
 
-        XCTAssertEqual(NetworkRecord.usableIPv4Hosts(for: "10.0.0.0/29"), 5)
-        XCTAssertEqual(NetworkRecord.usableIPv4Hosts(for: "172.16.0.0/16"), 65533)
+        XCTAssertEqual(NetworkRecord.usableIPv4Hosts(for: "10.0.0.0/29"), 4)
+        XCTAssertEqual(NetworkRecord.usableIPv4Hosts(for: "172.16.0.0/16"), 65532)
         XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: "0.0.0.0/0"))
         XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: "192.168.64.0/31"))
         XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: "192.168.64.1/32"))
@@ -1665,6 +1662,24 @@ final class HarborCoreTests {
         XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: "999.0.0.0/24"))
         XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: "fdab::/64"))
         XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: ""))
+
+        // Leases: only running attachments hold an address; hidden cluster nodes in the subnet add theirs.
+        let leaseCtrs = [
+            ContainerRow(id: "a", name: "a", image: "x", state: "running", status: "", ports: ""),
+            ContainerRow(id: "b", name: "b", image: "x", state: "stopped", status: "", ports: ""),
+            ContainerRow(id: "c", name: "c", image: "x", state: "running", status: "", ports: "",
+                         details: { var d = ContainerDetails(); d.networks = [.init(name: "backend", address: "192.168.65.2")]; return d }())
+        ]
+        let leaseCluster = ClusterRecord(
+            name: "dev", kubernetesVersion: "v1.32.2", state: .degraded,
+            nodes: [
+                .init(name: "dev", roles: ["control-plane"], state: "running", addresses: ["192.168.64.7"]),
+                .init(name: "dev-worker-1", roles: ["worker"], state: "stopped", addresses: ["192.168.64.8"]),
+                .init(name: "dev-worker-2", roles: ["worker"], state: "running", addresses: ["192.168.65.9"])
+            ]
+        )
+        XCTAssertEqual(defNet.ipv4LeaseCount(containers: leaseCtrs, clusters: [leaseCluster]), 2)
+        XCTAssertEqual(defNet.ipv4LeaseCount(containers: leaseCtrs, clusters: []), 1)
 
         // Exact Apple Container 1.8.0 container network attachment shapes (with mtu and without mtu).
         let ctrNetJSON = #"""

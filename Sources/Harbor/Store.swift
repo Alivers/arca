@@ -543,6 +543,11 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
+    /// IPv4 addresses leased on a network right now (running members plus running cluster nodes in its subnet).
+    func ipv4Leases(on network: NetworkRecord) -> Int {
+        network.ipv4LeaseCount(containers: containers, clusters: clusters)
+    }
+
     func containers(on networkName: String) -> [ContainerRow] {
         containers.filter { ctr in
             let nets = ctr.details?.networks.map(\.name) ?? []

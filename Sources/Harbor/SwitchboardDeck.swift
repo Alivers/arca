@@ -1310,10 +1310,10 @@ private struct DeckOverviewPane: View {
             ]
         case .network(let netName):
             let net = store.effectiveNetworks.first { $0.name == netName }
-            let memberCount = store.containers(on: netName).count
+            let leaseCount = net.map(store.ipv4Leases(on:)) ?? 0
             let ipsUsedValue: String = {
-                if let total = net?.usableIPv4Hosts { return "\(memberCount) / \(total)" }
-                return "\(memberCount)"
+                if let total = net?.usableIPv4Hosts { return "\(leaseCount) / \(total)" }
+                return "\(leaseCount)"
             }()
             let ipv6Text = net?.ipv6Subnet.isEmpty == false ? net!.ipv6Subnet : "—"
             let pluginText = net?.plugin.isEmpty == false ? net!.plugin : "—"
@@ -1328,7 +1328,7 @@ private struct DeckOverviewPane: View {
                     key: "IPs used",
                     value: ipsUsedValue,
                     valueColor: .sbInk,
-                    meterFraction: net?.ipPoolFraction(used: memberCount)
+                    meterFraction: net?.ipPoolFraction(used: leaseCount)
                 ),
                 .init(key: "created", value: createdText, valueColor: .sbInk2),
                 .init(key: "plugin", value: pluginText, valueColor: .sbInk2),
