@@ -90,17 +90,22 @@ struct Compose {
         for step in plan.steps {
             switch step.kind {
             case .makeFolder(let path): print("mkdir -p " + Command.quote(path))
-            case .waitHealthy(let name, let test, _, let timeout):
+            case .waitHealthy(let name, let test, _, _, let timeout):
                 print("# wait up to \(Int(timeout)) s until this succeeds: container exec \(name) " + test.map(Command.quote).joined(separator: " "))
             case .command, .runToCompletion: print("container " + step.arguments.map(Command.quote).joined(separator: " "))
             }
         }
     }
 
-    /// Runs each step; stops at the first failure with its status.
-    func execute(_ plan: ComposePlan) async {
+    /// Runs each step; stops at the first failure with its status. On Ctrl-C, `onInterrupt` runs first (a foreground
+    /// `up` stops what it started).
+    func execute(_ plan: ComposePlan, onInterrupt: () -> Void = {}) async {
+        func interrupted(_ message: String) -> Never {
+            onInterrupt()
+            fail(message, code: 130)
+        }
         for step in plan.steps {
-            if composeInterrupts > 0 { fail("interrupted; the steps above ran, the rest didn't.", code: 130) }
+            if composeInterrupts > 0 { interrupted("interrupted; the steps above ran, the rest didn't.") }
             switch step.kind {
             case .makeFolder(let path):
                 if !globals.quiet { say(step.summary.lowercasedFirst + ".") }
@@ -110,23 +115,28 @@ struct Compose {
             case .command:
                 if !globals.quiet { show(step.arguments) }
                 let status = run(container, ["container"] + step.arguments)
+                if composeInterrupts > 0 { interrupted("interrupted during: \(step.summary.lowercasedFirst).") }
                 if status != 0 { fail("stopped: \(step.summary.lowercasedFirst) failed with status \(status).", code: status) }
             case .runToCompletion:
                 if !globals.quiet { show(step.arguments) }
                 let status = run(container, ["container"] + step.arguments)
+                if composeInterrupts > 0 { interrupted("interrupted while \(step.service ?? "a service") ran.") }
                 if status != 0 {
                     fail("\(step.service ?? "a service") exited with status \(status), so the services that wait for it to complete weren't started.",
                          code: status)
                 }
-            case .waitHealthy(let name, let test, let interval, let timeout):
+            case .waitHealthy(let name, let test, let interval, let checkTimeout, let timeout):
                 if !globals.quiet { say(step.summary.lowercasedFirst + "…") }
                 let deadline = Date().addingTimeInterval(timeout)
                 var last = ""
                 while true {
-                    if composeInterrupts > 0 { fail("interrupted while waiting for \(name).", code: 130) }
-                    let result = try? await Runner.run(config.nativeCommand(["exec", name] + test), timeout: max(5, interval * 5))
+                    if composeInterrupts > 0 { interrupted("interrupted while waiting for \(name).") }
+                    let result = try? await Runner.run(config.nativeCommand(["exec", name] + test), timeout: checkTimeout)
                     if result?.status == 0 { break }
                     last = result?.combined.trimmingCharacters(in: .whitespacesAndNewlines) ?? last
+                    if await allStopped([name]) {
+                        fail("\(name) exited while waiting for it to become healthy; arca compose logs \(step.service ?? name) shows why.")
+                    }
                     if Date() > deadline {
                         fail("\(name) didn't become healthy within \(Int(timeout)) s" + (last.isEmpty ? "." : "; the check last said: \(last.suffix(300))"))
                     }
@@ -151,12 +161,20 @@ struct Compose {
         printNotes(plan.notes)
         if dryRun { printPlan(plan); exit(0) }
         fflush(stdout)
-        await execute(plan)
         let services = (try? ComposePlanner.order(project, services: command.up.services, profiles: command.up.profiles)) ?? []
+        let all = services.map { (label: $0.name, container: ComposePlanner.containerName($0, project: project)) }
+        func stopAll() {
+            say("stopping \(project.name)… (Ctrl-C again to stop waiting)")
+            for stop in ComposePlanner.stopCommands(all.map { ($0.container, $0.label) }, file: project, timeout: nil) {
+                if !globals.quiet { show(stop) }
+                _ = run(container, ["container"] + stop)
+            }
+        }
+        // Without -d, Ctrl-C stops the project, also while it is still starting.
+        await execute(plan, onInterrupt: command.detach ? {} : stopAll)
         // Services others wait on to complete have exited by now; follow the rest.
         let finished = Set(plan.steps.filter { $0.kind == .runToCompletion }.compactMap(\.service))
-        let followed = services.filter { !finished.contains($0.name) }
-            .map { (label: $0.name, container: ComposePlanner.containerName($0, project: project)) }
+        let followed = all.filter { !finished.contains($0.label) }
         if command.detach || followed.isEmpty {
             if !globals.quiet { say("\(project.name) is up: \(followed.map(\.container).joined(separator: ", ")).") }
             exit(0)
@@ -169,11 +187,7 @@ struct Compose {
             if !globals.quiet { say("every container of \(project.name) has stopped.") }
             exit(0)
         }
-        say("stopping \(project.name)… (Ctrl-C again to stop waiting)")
-        for stop in ComposePlanner.stopCommands(followed.map { ($0.container, $0.label) }, file: project, timeout: nil) {
-            if !globals.quiet { show(stop) }
-            _ = run(container, ["container"] + stop)
-        }
+        stopAll()
         exit(130)
     }
 

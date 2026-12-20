@@ -1750,6 +1750,10 @@ final class ArcaCoreTests {
         refuses("    ports: [\"80\"]\n")
         refuses("    volumes: [\"/data\"]\n")
         refuses("    networks:\n      n:\n        ipv4_address: 10.0.0.5\nnetworks:\n  n: {}\n")
+        refuses("    secrets: [token]\n")
+        refuses("    deploy: {replicas: 0}\n")
+        refuses("  A: {image: x}\n")
+        refuses("    container_name: \"-bad\"\n")
         XCTAssertThrowsError(try ComposeLoader.load(text: "services:\n  a: {image: x}\n", file: "c.yaml", directory: "/w",
                                                     projectName: "!!", environment: [:], dotEnv: nil))
 
@@ -1818,11 +1822,23 @@ final class ArcaCoreTests {
         XCTAssertEqual(Array(db.prefix(4)), ["run", "--detach", "--name", "demo-db"])
         XCTAssertTrue(db.contains("demo_default,alias=db.demo") && db.contains("--dns-search"))
         XCTAssertTrue(db.contains("type=volume,source=demo_pgdata,target=/var/lib/postgresql/data"))
-        XCTAssertEqual(plan.steps[4].kind, .waitHealthy(container: "demo-db", test: ["sh", "-c", "pg_isready"], interval: 2, timeout: 30))
+        XCTAssertEqual(plan.steps[4].kind, .waitHealthy(container: "demo-db", test: ["sh", "-c", "pg_isready"], interval: 2, checkTimeout: 30, timeout: 30))
         XCTAssertEqual(plan.steps[5].kind, .runToCompletion)
         XCTAssertFalse(plan.steps[5].arguments.contains("--detach"))
         XCTAssertTrue(plan.steps[6].arguments.contains("8080:80"))
         XCTAssertThrowsError(try ComposePlanner.up(project, state: ComposeState(), fileExists: { _ in (true, false) }))
+        // The engine's default DNS domain and search list follow the project (--dns-search replaces them).
+        let withDNS = try ComposePlanner.up(project, state: ComposeState(dnsDefaults: ContainerDNSDefaults(domain: "test", searchDomains: ["corp.example"])),
+                                            fileExists: noFolders)
+        let searches = withDNS.steps[3].arguments.enumerated().filter { $0.offset > 0 && withDNS.steps[3].arguments[$0.offset - 1] == "--dns-search" }.map(\.element)
+        XCTAssertEqual(searches, ["demo", "corp.example", "test"])
+        // A project network whose subnet changed in the file isn't reused silently.
+        var moved = try ComposeLoader.load(text: "services:\n  a: {image: x, networks: [n]}\nnetworks:\n  n: {ipam: {config: [{subnet: 192.168.9.0/24}]}}\n",
+                                           file: "/p/c.yaml", directory: "/p", projectName: "p", environment: [:], dotEnv: nil)
+        let old = ComposeState(networks: [NetworkRecord(name: "p_n", subnet: "192.168.8.0/24", labels: [ComposeLabels.project: "p"])])
+        XCTAssertThrowsError(try ComposePlanner.up(moved, state: old, fileExists: noFolders))
+        moved.networks[0].subnets = ["192.168.8.0/24"]
+        XCTAssertEqual(try ComposePlanner.up(moved, state: old, fileExists: noFolders).steps.first?.summary, "Start p-a")
 
         // A second up: unchanged containers are kept (a stopped one is started), a changed one is recreated.
         func row(_ service: String, running: Bool, hash: String) -> ContainerRow {

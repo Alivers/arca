@@ -488,11 +488,15 @@ public enum ComposeLoader {
                 throw ArcaError.message("\(at): \(key): is not supported by arca.")
             }
             if let replicas = value["deploy"]?["replicas"]?.string ?? value["scale"]?.string, replicas != "1" {
-                throw ArcaError.message("\(at): more than one replica is not supported (container names are unique).")
+                throw ArcaError.message("\(at): replicas/scale \(replicas) is not supported; arca runs exactly one container per service (names are unique).")
+            }
+            // Without them the container would start missing the files it expects.
+            for key in ["secrets", "configs"] where value[key] != nil {
+                throw ArcaError.message("\(at).\(key) is not supported by arca yet; mount the files with volumes: (a folder) instead.")
             }
             if value["restart"] != nil { warn("\(at).restart is ignored: arca has no daemon to restart containers.") }
             for key in ["hostname", "domainname", "extra_hosts", "logging", "expose", "mac_address", "security_opt", "cgroup_parent",
-                        "oom_score_adj", "mem_reservation", "memswap_limit", "healthcheck_disabled", "links", "external_links", "secrets", "configs"]
+                        "oom_score_adj", "mem_reservation", "memswap_limit", "healthcheck_disabled", "links", "external_links"]
             where value[key] != nil {
                 warn("\(at).\(key) is ignored.")
             }
@@ -702,6 +706,20 @@ public enum ComposeLoader {
         if usesDefaultNetwork, networks.first(where: { $0.key == "default" }) == nil {
             networks.append(ComposeNetwork(key: "default", name: ComposeNames.resource(project: name, key: "default"), external: false,
                                            hostOnly: false, subnets: [], labels: []))
+        }
+        // Names the engine would refuse halfway through `up`: aliases come from DNS labels, so `a.b` and `a-b` clash.
+        var labels: [String: String] = [:]
+        for service in services {
+            let label = ComposeNames.dnsLabel(service.name)
+            guard !label.isEmpty else { throw ArcaError.message("services.\(service.name): the name has no letters or digits for a DNS name.") }
+            if let other = labels.updateValue(service.name, forKey: label) {
+                throw ArcaError.message("services \(other) and \(service.name) get the same DNS name (\(label)); rename one.")
+            }
+            let containerName = service.containerName ?? ComposeNames.container(project: name, service: service.name)
+            guard containerName.count <= 63, containerName.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9_.-]+$"#, options: .regularExpression) != nil else {
+                throw ArcaError.message("services.\(service.name): container name \(containerName) isn't allowed by Apple Container "
+                                        + "(letters, digits, _ . -, up to 63); set container_name: or a shorter -p.")
+            }
         }
         return ComposeProject(name: name, directory: directory, file: file, services: services, networks: networks, volumes: volumes,
                               secrets: secrets, warnings: warnings)

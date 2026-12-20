@@ -33,8 +33,11 @@ public struct ComposeState: Sendable {
     public var networks: [NetworkRecord]
     public var volumes: [VolumeRecord]
     public var images: [ImageRow]
-    public init(containers: [ContainerRow] = [], networks: [NetworkRecord] = [], volumes: [VolumeRecord] = [], images: [ImageRow] = []) {
-        self.containers = containers; self.networks = networks; self.volumes = volumes; self.images = images
+    /// The engine's `[container.dns]` defaults: `--dns-search` replaces them, so the planner appends them.
+    public var dnsDefaults: ContainerDNSDefaults
+    public init(containers: [ContainerRow] = [], networks: [NetworkRecord] = [], volumes: [VolumeRecord] = [], images: [ImageRow] = [],
+                dnsDefaults: ContainerDNSDefaults = ContainerDNSDefaults()) {
+        self.containers = containers; self.networks = networks; self.volumes = volumes; self.images = images; self.dnsDefaults = dnsDefaults
     }
 
     public func projectContainers(_ project: String) -> [ContainerRow] {
@@ -47,11 +50,13 @@ public struct ComposeState: Sendable {
         let networkJSON = try await Runner.checked(config.nativeCommand(["network", "list", "--format", "json"]), timeout: 20)
         let volumeJSON = try await Runner.checked(config.nativeCommand(["volume", "list", "--format", "json"]), timeout: 20)
         let imageResult = try await Runner.run(config.nativeCommand(["image", "list", "--format", "json"]), timeout: 60)
+        let properties = try? await Runner.checked(config.nativeCommand(["system", "property", "list", "--format", "json"]), timeout: 20)
         return ComposeState(containers: try NativeParser.containers(containerJSON),
                             networks: try NetworkRecord.parseJSON(networkJSON),
                             volumes: try VolumeRecord.parseJSON(volumeJSON),
                             images: try NativeParser.imageListing(output: imageResult.output, errorOutput: imageResult.errorOutput,
-                                                                  status: imageResult.status).rows)
+                                                                  status: imageResult.status).rows,
+                            dnsDefaults: properties.map { ContainerDNSDefaults.inUse(properties: $0) } ?? ContainerDNSDefaults())
     }
 }
 
@@ -64,7 +69,8 @@ public struct ComposeStep: Equatable, Sendable {
         /// Run in the foreground and require exit status 0 (`service_completed_successfully`).
         case runToCompletion
         /// Poll `container exec <container> <test>` until it exits 0 (`service_healthy`).
-        case waitHealthy(container: String, test: [String], interval: TimeInterval, timeout: TimeInterval)
+        /// `test` runs every `interval` and may take `checkTimeout`; the service fails after `timeout` (or once it exits).
+        case waitHealthy(container: String, test: [String], interval: TimeInterval, checkTimeout: TimeInterval, timeout: TimeInterval)
         /// Create a missing bind-mount folder (docker compose does the same).
         case makeFolder(String)
     }
@@ -154,7 +160,8 @@ public enum ComposePlanner {
     /// contents of the service's env files (`--env-file` passes only their paths, so an edited file would otherwise
     /// keep the old container).
     public static func runArguments(_ service: ComposeService, project: ComposeProject, presets: [SizePreset] = SizePreset.builtIn,
-                                    detach: Bool = true, envFileText: (String) -> String? = ComposePlanner.readText)
+                                    detach: Bool = true, envFileText: (String) -> String? = ComposePlanner.readText,
+                                    dnsDefaults: ContainerDNSDefaults = ContainerDNSDefaults())
         throws -> (arguments: [String], hash: String, notes: [String]) {
         let at = "services.\(service.name)"
         var notes: [String] = []
@@ -186,7 +193,12 @@ public enum ComposePlanner {
             guard aliases.count <= 32 else { throw ArcaError.message("\(at).networks.\(use.key) has more than 32 aliases.") }
             flags += ["--network", ([network.name] + aliases.map { "alias=\($0)" }).joined(separator: ",")]
         }
-        for search in [projectLabel] + service.dnsSearch { flags += ["--dns-search", search] }
+        // `--dns-search` replaces the engine's default search list and domain (and the last `search` line wins over
+        // `domain` in resolv.conf), so they follow the project to keep resolving other containers' short names.
+        var searches: [String] = []
+        for search in [projectLabel] + service.dnsSearch + dnsDefaults.searchDomains + [dnsDefaults.domain]
+        where !search.isEmpty && !searches.contains(search) { searches.append(search) }
+        for search in searches { flags += ["--dns-search", search] }
         for server in service.dns { flags += ["--dns", server] }
         for option in service.dnsOptions { flags += ["--dns-option", option] }
         for port in service.ports { flags += ["--publish", port] }
@@ -271,6 +283,12 @@ public enum ComposePlanner {
                     throw ArcaError.message("Network \(network.name) belongs to project \(owner!); pass -p to choose another project name.")
                 }
                 if owner == nil { notes.append("Using the existing network \(network.name) (not created by arca, so down keeps it).") }
+                // A network can't be changed in place; like docker compose, stop rather than run on the old subnet.
+                let have = [existing.subnet, existing.ipv6Subnet].filter { !$0.isEmpty }
+                if owner == project.name, let wanted = network.subnets.first(where: { !have.contains($0) }) {
+                    throw ArcaError.message("Network \(network.name) exists with subnet \(have.joined(separator: ", ")), but the file asks for \(wanted); "
+                                            + "arca down removes the project's networks, then arca up creates them again.")
+                }
                 continue
             }
             var args = ["network", "create", "--label", "\(ComposeLabels.project)=\(project.name)", "--label", "\(ComposeLabels.network)=\(network.key)"]
@@ -338,7 +356,8 @@ public enum ComposePlanner {
         for service in services {
             let name = containerName(service, project: project)
             let completes = services.contains { other in other.dependsOn.contains { $0.service == service.name && $0.condition == .completed } }
-            let run = try runArguments(service, project: project, presets: presets, detach: !completes, envFileText: envFileText)
+            let run = try runArguments(service, project: project, presets: presets, detach: !completes, envFileText: envFileText,
+                                      dnsDefaults: state.dnsDefaults)
             notes += run.notes
             let existing = state.containers.first { $0.id == name }
             var needsRun = true
@@ -372,7 +391,8 @@ public enum ComposePlanner {
             if awaitsHealth, let check = service.healthcheck, !check.test.isEmpty {
                 // Poll at the configured interval, but at least every 2 s; give up after start_period + interval × retries (at least 30 s).
                 let window = max(30, check.startPeriod + check.interval * Double(max(1, check.retries)))
-                steps.append(ComposeStep(kind: .waitHealthy(container: name, test: check.test, interval: min(check.interval, 2), timeout: window),
+                steps.append(ComposeStep(kind: .waitHealthy(container: name, test: check.test, interval: min(check.interval, 2),
+                                                                   checkTimeout: max(1, check.timeout), timeout: window),
                                          arguments: [], summary: "Wait for \(name) to be healthy", service: service.name))
             }
         }
@@ -627,7 +647,8 @@ public struct ComposeCommand: Equatable, Sendable {
 
         Each service is one container, <project>-<service>, on the project's networks (<project>_default unless the
         file names others). Containers find each other by service name: each gets the alias <service>.<project>
-        (<service>.<network>.<project> on its other networks) and --dns-search <project>. Containers can't share a
+        (<service>.<network>.<project> on its other networks; DNS answers aren't per network, so list the network
+        that services share with it first) and --dns-search <project>. Containers can't share a
         network namespace (each is its own VM), so network_mode: service:… and localhost between services don't work.
         Without -d, up follows the logs and stops the project on Ctrl-C. A container is recreated only when its
         configuration changed. restart: policies are ignored (no daemon). -n prints the commands without running them.
