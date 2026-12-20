@@ -103,12 +103,19 @@ public enum NativeParser {
             // Attestation manifests appear as unknown/unknown variants; they are not part of the image's size.
             let variants = (row["variants"] as? [[String: Any]] ?? []).filter { (($0["platform"] as? [String: Any])?["os"] as? String) != "unknown" }
             let size = variants.reduce(Int64(0)) { $0 + (($1["size"] as? NSNumber)?.int64Value ?? 0) }
+            let platforms: [ImageVariant] = variants.compactMap { variant in
+                guard let platform = variant["platform"] as? [String: Any], let os = platform["os"] as? String,
+                      let arch = platform["architecture"] as? String else { return nil }
+                let name = [os, arch, platform["variant"] as? String].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "/")
+                return ImageVariant(platform: name, digest: variant["digest"] as? String ?? "",
+                                    size: (variant["size"] as? NSNumber)?.int64Value ?? 0)
+            }
             let (repository, tag) = ImageReference.split(reference)
             // The CLI reports the Unix epoch when no variant records a creation time.
             let created = date(config["creationDate"]).flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
             return ImageRow(reference: reference, repository: repository, tag: tag, digest: digest,
                             size: size > 0 ? ByteCountFormatter.string(fromByteCount: size, countStyle: .file) : "—",
-                            sizeBytes: size > 0 ? size : nil, created: created)
+                            sizeBytes: size > 0 ? size : nil, created: created, variants: platforms)
         }
     }
     /// `image list --format json`. Since 1.8.0 the CLI leaves out images it cannot read, logs a

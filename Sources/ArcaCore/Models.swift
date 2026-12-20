@@ -97,15 +97,49 @@ public struct ImageRow: Identifiable, Hashable, Sendable {
     /// Raw byte size summed across non-attestation variants from `image list --format json`, or nil when unknown.
     public var sizeBytes: Int64?
     public var created: Date?
+    /// Per-platform content in the store (attestation manifests left out), from `image list --format json`.
+    public var variants: [ImageVariant] = []
     public var id: String { reference }
     /// True when the image reference carries no tag (dangling / digest-only).
     public var isDangling: Bool {
         let t = tag.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty || t == "<none>" || reference.hasPrefix("sha256:")
     }
-    public init(reference: String, repository: String, tag: String, digest: String, size: String, sizeBytes: Int64? = nil, created: Date? = nil) {
+    public init(reference: String, repository: String, tag: String, digest: String, size: String, sizeBytes: Int64? = nil, created: Date? = nil,
+                variants: [ImageVariant] = []) {
         self.reference = reference; self.repository = repository; self.tag = tag; self.digest = digest
-        self.size = size; self.sizeBytes = sizeBytes; self.created = created
+        self.size = size; self.sizeBytes = sizeBytes; self.created = created; self.variants = variants
+    }
+}
+/// One platform of an image whose manifest and config are in the store. `image list` only reports platforms it can
+/// read, so an image pulled for one platform has one variant even when its index lists many.
+public struct ImageVariant: Hashable, Sendable {
+    /// `os/arch` or `os/arch/variant`, as `--platform` takes it.
+    public var platform: String
+    /// The platform manifest's digest (also the name of its unpacked snapshot directory, without `sha256:`).
+    public var digest: String
+    /// Manifest, config and compressed layer bytes.
+    public var size: Int64
+    public init(platform: String, digest: String, size: Int64) { self.platform = platform; self.digest = digest; self.size = size }
+
+    /// Whether this variant is what `--platform platform` selects: same OS and architecture, and the same variant when
+    /// `platform` names one (arm64 without a variant is v8).
+    public func matches(_ platform: String) -> Bool {
+        let want = Self.parts(platform), have = Self.parts(self.platform)
+        guard want.os == have.os, want.arch == have.arch else { return false }
+        guard let wanted = want.variant else { return true }
+        return wanted == have.variant
+    }
+
+    static func parts(_ text: String) -> (os: String, arch: String, variant: String?) {
+        let pieces = text.lowercased().split(separator: "/").map(String.init)
+        let os = pieces.first ?? ""
+        var arch = pieces.count > 1 ? pieces[1] : ""
+        var variant = pieces.count > 2 ? pieces[2] : nil
+        if arch == "aarch64" { arch = "arm64" }
+        if arch == "x86_64" || arch == "x86-64" { arch = "amd64" }
+        if arch == "arm64" && variant == nil { variant = "v8" }
+        return (os, arch, variant)
     }
 }
 /// Image references as typed by users and printed by the CLI.

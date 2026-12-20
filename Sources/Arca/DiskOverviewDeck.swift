@@ -92,6 +92,12 @@ struct DiskDeckContent: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+                let slim = store.imageSlimPlan()
+                if !slim.isEmpty {
+                    DiskOtherPlatformsStrip(plan: slim, busy: store.isBusy("prune-images") || store.isBusy("prune-all"),
+                                            engineRunning: store.engine.isRunning, onSlim: confirmSlimImages)
+                }
+
                 DiskMachinesReadOnlyStrip(category: ov.machinesAndNodes)
             }
         }
@@ -146,6 +152,44 @@ struct DiskDeckContent: View {
             selectedVolumes.removeAll()
             selectedContainers.removeAll()
             store.pruneAllSafe(commands: commands)
+        }
+    }
+
+    private func confirmSlimImages() {
+        let plan = store.imageSlimPlan(readSnapshots: true)
+        guard !plan.isEmpty else { return }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("arca-slim-" + UUID().uuidString, isDirectory: true)
+        let commands = plan.commands { folder.appendingPathComponent("image-\($0).tar").path }
+        if let problem = plan.spaceProblem(availableBytes: store.hostDisk?.availableBytes) {
+            store.showToast("Can't slim: \(problem)")
+            return
+        }
+        var notes = ["Tags stay and nothing is downloaded again; each image's digest changes because its index then lists one platform."]
+        if !plan.danglingAlsoPruned.isEmpty {
+            notes.append("container image prune also deletes \(plan.danglingAlsoPruned.count) untagged image\(plan.danglingAlsoPruned.count == 1 ? "" : "s").")
+        }
+        if let unlisted = plan.unlistedNote {
+            notes.append("\(unlisted) If any of them is untagged, container image prune deletes it too.")
+        }
+        if !plan.skipped.isEmpty {
+            notes.append("Skipped: " + plan.skipped.map { "\($0.reference) (\($0.reason))" }.joined(separator: "; ") + ".")
+        }
+        notes.append("Needs about \(DiskOverview.formatBytes(plan.peakExtraBytes)) free while it runs.")
+        let msg = DiskOverview.confirmationMessage(
+            lead: "Keeps only \(plan.platform) in \(plan.entries.count) image\(plan.entries.count == 1 ? "" : "s").",
+            itemNames: plan.entries.map { "\($0.name) (−\(DiskOverview.formatBytes($0.droppedBytes)))" },
+            freedBytes: plan.totalBytes,
+            freedPrefix: "Frees about",
+            note: notes.joined(separator: " "),
+            commands: commands
+        )
+        store.confirm(
+            title: "Remove other platforms from \(plan.entries.count == 1 ? plan.entries[0].name : "\(plan.entries.count) images")?",
+            message: msg,
+            confirmTitle: "Slim",
+            destructive: true
+        ) {
+            store.slimImages(plan, commands: commands, folder: folder)
         }
     }
 
@@ -1200,6 +1244,48 @@ private struct DiskCheckbox: View {
 }
 
 // MARK: - Quiet Read-Only Footer Strip (Machines & Cluster Nodes)
+
+/// Images pulled for every platform: how much the other platforms take, and `Slim` (`arca image slim --all`).
+private struct DiskOtherPlatformsStrip: View {
+    let plan: ImageSlimPlan
+    let busy: Bool
+    let engineRunning: Bool
+    let onSlim: () -> Void
+
+    var body: some View {
+        let names = plan.entries.map(\.name)
+        let tooltip = plan.entries.map { entry in
+            "\(entry.name): keeps \(entry.keep.platform), drops \(entry.dropped.map(\.platform).joined(separator: ", ")) "
+                + "(\(DiskOverview.formatBytes(entry.droppedBytes)) compressed)"
+        }.joined(separator: "\n")
+        HStack(spacing: 8) {
+            SBSectionHeader("Other platforms")
+                .fixedSize()
+            Text(DiskOverview.formatBytes(plan.totalBytes) + "+")
+                .font(SBFont.monoSmallMedium)
+                .foregroundStyle(Color.sbInk2)
+                .fixedSize()
+            Text("\(names.count) image\(names.count == 1 ? "" : "s") also hold platforms other than \(plan.platform): "
+                 + DiskOverview.formatItemList(names))
+                .font(SBFont.secondary)
+                .foregroundStyle(Color.sbInk2)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            Button("Slim", action: onSlim)
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .disabled(busy || !engineRunning)
+                .help("Keep only \(plan.platform): save it, load it back under the same tags, then container image prune")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 4)
+        .background(Color.sbSurface)
+        .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+        .help(tooltip)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Other platforms: \(DiskOverview.formatBytes(plan.totalBytes)) or more in \(names.count) images")
+    }
+}
 
 private struct DiskMachinesReadOnlyStrip: View {
     let category: DiskOverview.CategoryBreakdown

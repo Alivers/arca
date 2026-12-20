@@ -1694,6 +1694,171 @@ final class ArcaCoreTests {
         XCTAssertEqual(second[0].1.netRx, 100); XCTAssertEqual(second[0].1.seconds, 2)
     }
 
+    func testImageSlimPlan() throws {
+        // `image list --format json` (1.8.0): per-platform variants, attestation manifests as unknown/unknown.
+        let json = """
+        [{"id":"aaa","configuration":{"name":"docker.io/library/rust:1.90","creationDate":"2026-11-01T00:00:00Z",
+          "descriptor":{"digest":"sha256:aaa","mediaType":"application/vnd.oci.image.index.v1+json","size":9000}},
+          "variants":[
+            {"platform":{"os":"linux","architecture":"amd64"},"digest":"sha256:m-amd64","size":600000000,"config":{}},
+            {"platform":{"os":"linux","architecture":"arm64","variant":"v8"},"digest":"sha256:m-arm64","size":500000000,"config":{}},
+            {"platform":{"os":"linux","architecture":"ppc64le"},"digest":"sha256:m-ppc","size":550000000,"config":{}},
+            {"platform":{"os":"unknown","architecture":"unknown"},"digest":"sha256:att","size":1000,"config":{}}]},
+         {"id":"aaa","configuration":{"name":"docker.io/library/rust:latest","creationDate":"2026-11-01T00:00:00Z",
+          "descriptor":{"digest":"sha256:aaa","mediaType":"application/vnd.oci.image.index.v1+json","size":9000}},
+          "variants":[
+            {"platform":{"os":"linux","architecture":"amd64"},"digest":"sha256:m-amd64","size":600000000,"config":{}},
+            {"platform":{"os":"linux","architecture":"arm64","variant":"v8"},"digest":"sha256:m-arm64","size":500000000,"config":{}},
+            {"platform":{"os":"linux","architecture":"ppc64le"},"digest":"sha256:m-ppc","size":550000000,"config":{}}]},
+         {"id":"bbb","configuration":{"name":"docker.io/library/alpine:3","creationDate":"2026-11-01T00:00:00Z",
+          "descriptor":{"digest":"sha256:bbb","mediaType":"application/vnd.oci.image.index.v1+json","size":900}},
+          "variants":[{"platform":{"os":"linux","architecture":"arm64","variant":"v8"},"digest":"sha256:a-arm64","size":4000000,"config":{}}]},
+         {"id":"ccc","configuration":{"name":"docker.io/library/nginx:1.29","creationDate":"2026-11-01T00:00:00Z",
+          "descriptor":{"digest":"sha256:ccc","mediaType":"application/vnd.oci.image.index.v1+json","size":900}},
+          "variants":[
+            {"platform":{"os":"linux","architecture":"amd64"},"digest":"sha256:n-amd64","size":70000000,"config":{}},
+            {"platform":{"os":"linux","architecture":"arm64","variant":"v8"},"digest":"sha256:n-arm64","size":68000000,"config":{}}]},
+         {"id":"ddd","configuration":{"name":"docker.io/library/redis@sha256:ddd","creationDate":"2026-11-01T00:00:00Z",
+          "descriptor":{"digest":"sha256:ddd","mediaType":"application/vnd.oci.image.index.v1+json","size":900}},
+          "variants":[
+            {"platform":{"os":"linux","architecture":"amd64"},"digest":"sha256:r-amd64","size":50000000,"config":{}},
+            {"platform":{"os":"linux","architecture":"arm64","variant":"v8"},"digest":"sha256:r-arm64","size":48000000,"config":{}}]},
+         {"id":"eee","configuration":{"name":"docker.io/library/legacy:1","creationDate":"2026-11-01T00:00:00Z",
+          "descriptor":{"digest":"sha256:eee","mediaType":"application/vnd.oci.image.index.v1+json","size":900}},
+          "variants":[
+            {"platform":{"os":"linux","architecture":"amd64"},"digest":"sha256:l-amd64","size":30000000,"config":{}},
+            {"platform":{"os":"linux","architecture":"386"},"digest":"sha256:l-386","size":30000000,"config":{}}]}]
+        """
+        let images = try NativeParser.images(json)
+        XCTAssertEqual(images[0].variants.map(\.platform), ["linux/amd64", "linux/arm64/v8", "linux/ppc64le"])
+        XCTAssertEqual(images[0].sizeBytes, 1_650_000_000)
+        XCTAssertTrue(images[0].variants[1].matches("linux/arm64"))
+        XCTAssertTrue(images[0].variants[1].matches("linux/aarch64/v8"))
+        XCTAssertFalse(images[0].variants[0].matches("linux/arm64"))
+        XCTAssertTrue(images[4].isDangling)
+
+        var amd = ContainerDetails(); amd.platform = "linux/amd64"
+        var arm = ContainerDetails(); arm.platform = "linux/arm64"
+        let containers = [
+            ContainerRow(id: "web", name: "web", image: "nginx:1.29", state: "running", status: "", ports: "", details: amd),
+            ContainerRow(id: "build", name: "build", image: "rust:1.90", state: "stopped", status: "", ports: "", details: arm),
+        ]
+        let snapshots = ["m-amd64": Int64(2_000_000_000), "m-ppc": 0]
+
+        // --all: only multi-platform tagged images. rust's two tags go together; nginx runs on amd64, so it is skipped
+        // with a hint; legacy has no arm64.
+        let all = ImageSlimPlan.make(images: images, containers: containers, options: try ImageSlimOptions.parse(["--all"]),
+                                     hostArchitecture: "arm64", snapshotBytes: { snapshots[$0] })
+        XCTAssertEqual(all.entries.count, 1)
+        let rust = all.entries[0]
+        XCTAssertEqual(rust.references, ["docker.io/library/rust:1.90", "docker.io/library/rust:latest"])
+        XCTAssertEqual(rust.keep.platform, "linux/arm64/v8")
+        XCTAssertEqual(rust.dropped.map(\.platform), ["linux/amd64", "linux/ppc64le"])
+        XCTAssertEqual(rust.droppedBytes, 1_150_000_000 + 2_000_000_000)
+        XCTAssertEqual(rust.users, ["build"])
+        XCTAssertEqual(all.skipped.map(\.reference), ["docker.io/library/nginx:1.29", "docker.io/library/legacy:1"])
+        XCTAssertTrue(all.skipped[0].reason.contains("--platform linux/amd64 keeps that one"))
+        XCTAssertTrue(all.skipped[1].reason.contains("has no linux/arm64 content"))
+        XCTAssertEqual(all.danglingAlsoPruned, ["docker.io/library/redis@sha256:ddd"])
+        XCTAssertEqual(all.peakExtraBytes, 1_000_000_000)
+        // Save the kept platform, load it back in place, then one prune; never image delete or prune --all.
+        XCTAssertEqual(all.commands { "/tmp/s/image-\($0).tar" }, [
+            ["image", "save", "--platform", "linux/arm64/v8", "--output", "/tmp/s/image-0.tar",
+             "docker.io/library/rust:1.90", "docker.io/library/rust:latest"],
+            ["image", "load", "--input", "/tmp/s/image-0.tar"],
+            ["image", "prune"],
+        ])
+        let report = all.report()
+        XCTAssertTrue(report.contains("keeps linux/arm64/v8"))
+        XCTAssertTrue(report.contains("drops 2 platforms"))
+        XCTAssertTrue(report.contains("also deletes 1 untagged image"))
+        XCTAssertTrue(report.contains("Tags stay; digests change."))
+        XCTAssertTrue(report.contains("used by build on linux/arm64/v8, which is kept"))
+        XCTAssertFalse(all.hasMissing)
+        var partial = all
+        partial.unlistedNote = "1 image could not be read and is not listed."
+        XCTAssertTrue(partial.report().contains("is not listed. If any of them is untagged, container image prune deletes it too."))
+
+        // Named images: short names match, the other tag joins, unknown sizes stay unknown.
+        let named = ImageSlimPlan.make(images: images, containers: [], options: try ImageSlimOptions.parse(["rust:latest", "alpine:3", "nope:1", "redis@sha256:ddd"]),
+                                       hostArchitecture: "arm64")
+        XCTAssertEqual(named.entries.map(\.alsoTagged), [["docker.io/library/rust:1.90"]])
+        XCTAssertNil(named.entries[0].droppedSnapshotBytes)
+        XCTAssertEqual(named.entries[0].droppedBytes, 1_150_000_000)
+        XCTAssertEqual(named.skipped.map { String($0.reason.prefix(14)) }, ["no such image", "already only l", "untagged; cont"])
+        XCTAssertTrue(named.hasMissing)
+        // Keeping amd64 for nginx works, since its container runs on amd64.
+        let nginx = ImageSlimPlan.make(images: images, containers: containers,
+                                       options: try ImageSlimOptions.parse(["nginx:1.29", "--platform", "linux/amd64"]), hostArchitecture: "arm64")
+        XCTAssertEqual(nginx.entries.first?.keep.platform, "linux/amd64")
+        XCTAssertEqual(nginx.entries.first?.dropped.map(\.platform), ["linux/arm64/v8"])
+        // A cluster sharing the image store stops everything.
+        let held = ImageSlimPlan.make(images: images, containers: [], options: try ImageSlimOptions.parse(["--all"]), hostArchitecture: "arm64",
+                                      imageHold: PrunePlan.imageHold(clusters: nil))
+        XCTAssertTrue(held.isEmpty)
+        XCTAssertTrue(held.report().hasPrefix("Nothing slimmed"))
+        XCTAssertEqual(held.commands { _ in "x" }, [])
+        // Not enough room for the largest image's archive and its load.
+        XCTAssertNotNil(all.spaceProblem(availableBytes: 1_200_000_000))
+        XCTAssertNil(all.spaceProblem(availableBytes: 20_000_000_000))
+        XCTAssertNil(all.spaceProblem(availableBytes: nil))
+
+        // Two indexes listing the same amd64 manifest (tags pushed separately): slimming one frees nothing of that
+        // platform, since the other index keeps its blobs and snapshot; slimming both frees it once.
+        let shared = [
+            ImageRow(reference: "docker.io/library/py:3.12", repository: "docker.io/library/py", tag: "3.12", digest: "sha256:i1", size: "",
+                     variants: [ImageVariant(platform: "linux/arm64/v8", digest: "sha256:p-arm", size: 100),
+                                ImageVariant(platform: "linux/amd64", digest: "sha256:p-amd", size: 1000),
+                                ImageVariant(platform: "linux/s390x", digest: "sha256:p-s390", size: 10)]),
+            ImageRow(reference: "docker.io/library/py:3.12-slim", repository: "docker.io/library/py", tag: "3.12-slim", digest: "sha256:i2", size: "",
+                     variants: [ImageVariant(platform: "linux/arm64/v8", digest: "sha256:p-arm", size: 100),
+                                ImageVariant(platform: "linux/amd64", digest: "sha256:p-amd", size: 1000)]),
+        ]
+        let sizes = ["p-amd": Int64(5000), "p-s390": 50]
+        let one = ImageSlimPlan.make(images: shared, containers: [], options: try ImageSlimOptions.parse(["py:3.12"]),
+                                     hostArchitecture: "arm64", snapshotBytes: { sizes[$0] })
+        XCTAssertEqual(one.entries.first?.retained.map(\.platform), ["linux/amd64"])
+        XCTAssertEqual(one.entries.first?.droppedBytes, 10 + 50)
+        XCTAssertTrue(one.report().contains("linux/amd64 stays in the store: another image lists the same content"))
+        let both = ImageSlimPlan.make(images: shared, containers: [], options: try ImageSlimOptions.parse(["--all"]),
+                                      hostArchitecture: "arm64", snapshotBytes: { sizes[$0] })
+        XCTAssertEqual(both.entries.map(\.droppedBytes), [Int64(1000 + 5000 + 10 + 50), 0])
+        XCTAssertEqual(both.totalBytes, 6060)
+        XCTAssertTrue(both.entries.allSatisfy { $0.retained.isEmpty })
+
+        // Options and routing.
+        XCTAssertThrowsError(try ImageSlimOptions.parse([]))
+        XCTAssertThrowsError(try ImageSlimOptions.parse(["--all", "rust"]))
+        XCTAssertThrowsError(try ImageSlimOptions.parse(["rust", "--platform", "arm64"]))
+        XCTAssertThrowsError(try ImageSlimOptions.parse(["rust", "--bogus"]))
+        XCTAssertEqual(try ImageSlimOptions.parse(["--platform=linux/amd64", "-f", "rust"]),
+                       ImageSlimOptions(references: ["rust"], platform: "linux/amd64", force: true))
+        let defaults = CLIDefaults()
+        let routed = try ArcaCLI.route(["image", "slim", "-n", "rust"], defaults: defaults, environment: [:])
+        XCTAssertEqual(routed.route, .imageSlim(ImageSlimOptions(references: ["rust"])))
+        XCTAssertTrue(routed.globals.dryRun)
+        XCTAssertEqual(try ArcaCLI.route(["i", "slim", "--all"], defaults: defaults, environment: [:]).route, .imageSlim(ImageSlimOptions(all: true)))
+        // CONTAINER_DEFAULT_PLATFORM is what `container run` picks, so it is the default kept platform; --platform wins.
+        XCTAssertEqual(try ArcaCLI.route(["image", "slim", "--all"], defaults: defaults, environment: ["CONTAINER_DEFAULT_PLATFORM": "linux/amd64"]).route,
+                       .imageSlim(ImageSlimOptions(all: true, platform: "linux/amd64")))
+        XCTAssertEqual(try ArcaCLI.route(["image", "slim", "--all", "--platform", "linux/arm64"], defaults: defaults,
+                                         environment: ["CONTAINER_DEFAULT_PLATFORM": "linux/amd64"]).route,
+                       .imageSlim(ImageSlimOptions(all: true, platform: "linux/arm64")))
+        XCTAssertEqual(try ArcaCLI.route(["image", "slim", "--help"], defaults: defaults, environment: [:]).route, .text(ImageSlimOptions.usage))
+        XCTAssertEqual(try ArcaCLI.route(["image", "ls"], defaults: defaults, environment: [:]).route, .container(["image", "ls"]))
+
+        // Snapshot sizes: unknown without a snapshots folder, zero for a platform never unpacked.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("arca-slim-check-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertNil(ImageSnapshotSizes.bytes(appRoot: root.path, digestHex: "abc"))
+        let folder = root.appendingPathComponent("snapshots/abc")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(count: 64 * 1024).write(to: folder.appendingPathComponent("snapshot"))
+        XCTAssertTrue((ImageSnapshotSizes.bytes(appRoot: root.path, digestHex: "abc") ?? 0) >= 64 * 1024)
+        XCTAssertEqual(ImageSnapshotSizes.bytes(appRoot: root.path, digestHex: "def"), 0)
+        XCTAssertNil(ImageSnapshotSizes.bytes(appRoot: root.path, digestHex: ".."))
+    }
+
     func testPrunePlanAndContainerResourceDefaults() throws {
         var webDetails = ContainerDetails()
         webDetails.mounts = [.init(kind: "volume", source: "pgdata", destination: "/data", readOnly: false)]
@@ -4313,6 +4478,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testDockerCommandRoutes()
         try suite.testArcaCLIRoutesAndRunFlags()
         try suite.testPrunePlanAndContainerResourceDefaults()
+        try suite.testImageSlimPlan()
         try suite.testStatsQueryUsageAndMemoryAuto()
         suite.testInspectSearchAndJSONPath()
         try suite.testStatsHistoryCoreLogic()
@@ -4334,6 +4500,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testPreparedStatsSeriesFilteringScalesAndEvents()
         suite.testDeckTabsCloseWhenResourcesAreGone()
         try suite.testLegacyHarborMigration()
-        print("PASS: 66 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
+        print("PASS: 67 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
     }
 }
