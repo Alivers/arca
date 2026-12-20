@@ -1672,6 +1672,136 @@ final class HarborCoreTests {
         XCTAssertTrue(try await cliSource.readStats(ids: []).isEmpty)
     }
 
+    func testXPCStatsDecodingDeltaMathAndFallback() async throws {
+        // 1) Fixture JSON decoding of `ContainerResource.ContainerStats` from XPC `statistics` data key.
+        let fixture1 = Data(#"{"id":"web-api","memoryUsageBytes":188743680,"memoryLimitBytes":536870912,"cpuUsageUsec":10000000,"networkRxBytes":1200000,"networkTxBytes":450000,"blockReadBytes":81920,"blockWriteBytes":40960,"numProcesses":14}"#.utf8)
+        let decoded1 = try XPCStatsProtocol.decodeStatistics(fixture1, expectedID: "web-api")
+        XCTAssertEqual(decoded1.id, "web-api")
+        XCTAssertEqual(decoded1.memoryUsageBytes, 188_743_680)
+        XCTAssertEqual(decoded1.memoryLimitBytes, 536_870_912)
+        XCTAssertEqual(decoded1.cpuUsageUsec, 10_000_000)
+        XCTAssertEqual(decoded1.networkRxBytes, 1_200_000)
+        XCTAssertEqual(decoded1.networkTxBytes, 450_000)
+        XCTAssertEqual(decoded1.blockReadBytes, 81_920)
+        XCTAssertEqual(decoded1.blockWriteBytes, 40_960)
+        XCTAssertEqual(decoded1.numProcesses, 14)
+        XCTAssertNil(decoded1.cpuUtilization)
+
+        // Unknown / malformed shapes throw so FallbackStatsSource switches cleanly to CLI.
+        XCTAssertThrowsError(try XPCStatsProtocol.decodeStatistics(Data(), expectedID: "web-api"))
+        XCTAssertThrowsError(try XPCStatsProtocol.decodeStatistics(Data("[]".utf8), expectedID: "web-api"))
+        XCTAssertThrowsError(try XPCStatsProtocol.decodeStatistics(Data(#"{"id":"other","cpuUsageUsec":10}"#.utf8), expectedID: "web-api"))
+        XCTAssertThrowsError(try XPCStatsProtocol.decodeStatistics(Data(#"{"id":"web-api","unexpectedField":42}"#.utf8), expectedID: "web-api"))
+        XCTAssertThrowsError(try XPCStatsProtocol.decodeStatistics(Data(#"{"id":"web-api","cpuUsageUsec":"not-a-number"}"#.utf8), expectedID: "web-api"))
+
+        // 2) CPU % delta math from consecutive cumulative `cpuUsageUsec` readings (100% = 1 core).
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+        var tracker = XPCStatsDeltaTracker()
+
+        // First sample has no prior baseline -> cpuUtilization stays nil.
+        let s0 = tracker.apply(to: decoded1, at: t0)
+        XCTAssertNil(s0.cpuUtilization)
+
+        // 10 s later: +15,000,000 usec across 10 s wall clock = 1.5 cores = 150%.
+        let fixture2 = Data(#"{"id":"web-api","memoryUsageBytes":190000000,"memoryLimitBytes":536870912,"cpuUsageUsec":25000000,"networkRxBytes":1320000,"networkTxBytes":510000,"numProcesses":15}"#.utf8)
+        let s1 = tracker.apply(to: try XPCStatsProtocol.decodeStatistics(fixture2), at: t0.addingTimeInterval(10))
+        XCTAssertEqual(s1.cpuUtilization, 1.5)
+        XCTAssertEqual(s1.cpuPercent, 150)
+
+        // Near-simultaneous read (50 ms later, e.g. Live + 10 s poll overlap) reuses last CPU without jittering or shifting baseline.
+        let sOverlap = tracker.apply(to: try XPCStatsProtocol.decodeStatistics(fixture2), at: t0.addingTimeInterval(10.05))
+        XCTAssertEqual(sOverlap.cpuUtilization, 1.5)
+
+        // Counter reset after container restart (currUsec < prevUsec) -> 0%, never negative.
+        let fixtureReset = Data(#"{"id":"web-api","memoryUsageBytes":64000000,"cpuUsageUsec":200000,"numProcesses":4}"#.utf8)
+        let sReset = tracker.apply(to: try XPCStatsProtocol.decodeStatistics(fixtureReset), at: t0.addingTimeInterval(20))
+        XCTAssertEqual(sReset.cpuUtilization, 0)
+        XCTAssertEqual(sReset.cpuPercent, 0)
+
+        // Gap > maxInterval -> nil instead of smearing CPU across downtime.
+        XCTAssertNil(XPCStatsDeltaTracker.cpuUtilization(earlierUsec: 1_000_000, laterUsec: 5_000_000, interval: 300, maxInterval: 120))
+
+        // 3) FallbackStatsSource: falls back to CLI on unreachable service or undecodable reply, logs fallback ONCE.
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _logs: [String] = []
+            private var _primaryCalls = 0
+            private var _fallbackCalls = 0
+            func log(_ s: String) { lock.lock(); _logs.append(s); lock.unlock() }
+            func incPrimary() { lock.lock(); _primaryCalls += 1; lock.unlock() }
+            func incFallback() { lock.lock(); _fallbackCalls += 1; lock.unlock() }
+            var logs: [String] { lock.lock(); defer { lock.unlock() }; return _logs }
+            var primaryCalls: Int { lock.lock(); defer { lock.unlock() }; return _primaryCalls }
+            var fallbackCalls: Int { lock.lock(); defer { lock.unlock() }; return _fallbackCalls }
+        }
+        struct FailingPrimary: StatsSource {
+            let counter: Counter
+            let error: Error
+            func readStats(ids: [String]) async throws -> [ContainerStats] {
+                counter.incPrimary()
+                throw error
+            }
+        }
+        struct WorkingFallback: StatsSource {
+            let counter: Counter
+            let row: ContainerStats
+            func readStats(ids: [String]) async throws -> [ContainerStats] {
+                counter.incFallback()
+                return [row]
+            }
+        }
+
+        let c1 = Counter()
+        let fallbackSource = FallbackStatsSource(
+            primary: FailingPrimary(counter: c1, error: XPCStatsError.serviceUnavailable("connection invalid")),
+            fallback: { WorkingFallback(counter: c1, row: s1) },
+            onFallback: { c1.log($0) }
+        )
+        let r1 = try await fallbackSource.readStats(ids: ["web-api"])
+        XCTAssertEqual(r1.first?.id, "web-api")
+        XCTAssertTrue(fallbackSource.isUsingFallback)
+        XCTAssertEqual(c1.primaryCalls, 1)
+        XCTAssertEqual(c1.fallbackCalls, 1)
+        XCTAssertEqual(c1.logs.count, 1)
+
+        // Second call goes straight to fallback without retrying failed XPC or logging again.
+        _ = try await fallbackSource.readStats(ids: ["web-api"])
+        XCTAssertEqual(c1.primaryCalls, 1)
+        XCTAssertEqual(c1.fallbackCalls, 2)
+        XCTAssertEqual(c1.logs.count, 1)
+
+        // Undecodable reply shape also triggers minimal CLI fallback and logs once.
+        let c2 = Counter()
+        let decodeFallback = FallbackStatsSource(
+            primary: FailingPrimary(counter: c2, error: XPCStatsError.unknownShape("missing statistics data")),
+            fallback: { WorkingFallback(counter: c2, row: s1) },
+            onFallback: { c2.log($0) }
+        )
+        _ = try await decodeFallback.readStats(ids: ["web-api"])
+        _ = try await decodeFallback.readStats(ids: ["web-api"])
+        XCTAssertEqual(c2.primaryCalls, 1)
+        XCTAssertEqual(c2.fallbackCalls, 2)
+        XCTAssertEqual(c2.logs.count, 1)
+
+        #if canImport(XPC)
+        // 4) Real C XPC transport against a nonexistent Mach service cleanly fails and triggers single-logged fallback.
+        let c3 = Counter()
+        let missingXPC = XPCStatsSource(serviceName: "dev.local.harbor.missing.\(UUID().uuidString)", requestTimeout: 1)
+        let realFallback = FallbackStatsSource(
+            primary: missingXPC,
+            fallback: { WorkingFallback(counter: c3, row: s1) },
+            onPrimaryReset: { missingXPC.reset() },
+            onFallback: { c3.log($0) }
+        )
+        let r3 = try await realFallback.readStats(ids: ["web-api"])
+        XCTAssertEqual(r3.first?.id, "web-api")
+        XCTAssertTrue(realFallback.isUsingFallback)
+        XCTAssertEqual(c3.fallbackCalls, 1)
+        XCTAssertEqual(c3.logs.count, 1)
+        missingXPC.invalidate()
+        #endif
+    }
+
     func testStatsDatabasePersistence() async throws {
         #if canImport(SQLite3)
         let fm = FileManager.default
@@ -1859,7 +1989,8 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testInspectSearchAndJSONPath()
         try suite.testStatsHistoryCoreLogic()
         try await suite.testStatsSourceAbstraction()
+        try await suite.testXPCStatsDecodingDeltaMathAndFallback()
         try await suite.testStatsDatabasePersistence()
-        print("PASS: 48 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping), StatsSource abstraction, SQLite WAL stats persistence")
+        print("PASS: 49 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL stats persistence")
     }
 }

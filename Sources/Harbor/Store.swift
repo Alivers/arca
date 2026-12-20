@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import OSLog
 import UniformTypeIdentifiers
 import UserNotifications
 import HarborCore
@@ -222,6 +223,25 @@ enum Preference {
     func note(_ line: String) { output += (output.isEmpty || output.hasSuffix("\n") ? "" : "\n") + line + "\n" }
 }
 
+/// Thread-safe snapshot of `RuntimeConfig` read by off-main-actor `FallbackStatsSource` when falling back to CLI.
+private final class StatsConfigBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _config: RuntimeConfig
+
+    init(config: RuntimeConfig) {
+        self._config = config
+    }
+
+    var config: RuntimeConfig {
+        lock.lock(); defer { lock.unlock() }
+        return _config
+    }
+
+    func update(config: RuntimeConfig) {
+        lock.lock(); _config = config; lock.unlock()
+    }
+}
+
 /// Slow-tier resources polled every 45 s plus on-demand when opened or touched by a job.
 struct SlowRefreshScope: OptionSet {
     let rawValue: Int
@@ -383,11 +403,43 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var toastToken = 0
     @ObservationIgnored private let statsDatabase: StatsDatabase?
-    @ObservationIgnored private let statsSourceFactory: @Sendable (RuntimeConfig) -> any StatsSource
+    @ObservationIgnored private let statsConfigBox: StatsConfigBox
+    @ObservationIgnored private let xpcStatsSource: XPCStatsSource?
+    @ObservationIgnored private let fallbackStatsSource: FallbackStatsSource?
+    @ObservationIgnored private let statsSource: any StatsSource
 
-    init(statsSourceFactory: @escaping @Sendable (RuntimeConfig) -> any StatsSource = { CLIStatsSource(config: $0) }) {
-        config = UserDefaults.standard.data(forKey: "runtime").flatMap { try? JSONDecoder().decode(RuntimeConfig.self, from: $0) } ?? RuntimeConfig()
-        self.statsSourceFactory = statsSourceFactory
+    private static let statsLogger = Logger(subsystem: "dev.local.harbor", category: "stats")
+
+    init(statsSource customSource: (any StatsSource)? = nil) {
+        let initialConfig = UserDefaults.standard.data(forKey: "runtime").flatMap { try? JSONDecoder().decode(RuntimeConfig.self, from: $0) } ?? RuntimeConfig()
+        config = initialConfig
+        let configBox = StatsConfigBox(config: initialConfig)
+        statsConfigBox = configBox
+
+        if let customSource {
+            xpcStatsSource = nil
+            fallbackStatsSource = nil
+            statsSource = customSource
+        } else if SnapshotMode.isSampleMode {
+            xpcStatsSource = nil
+            fallbackStatsSource = nil
+            statsSource = CLIStatsSource(config: initialConfig)
+        } else {
+            let xpc = XPCStatsSource()
+            let logger = Self.statsLogger
+            let wrapped = FallbackStatsSource(
+                primary: xpc,
+                fallback: { CLIStatsSource(config: configBox.config) },
+                onPrimaryReset: { xpc.reset() },
+                onFallback: { message in
+                    logger.notice("\(message, privacy: .public)")
+                }
+            )
+            xpcStatsSource = xpc
+            fallbackStatsSource = wrapped
+            statsSource = wrapped
+        }
+
         statsDatabase = SnapshotMode.isSampleMode ? nil : StatsDatabase()
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
@@ -396,6 +448,7 @@ struct SlowRefreshScope: OptionSet {
                 self.pollTask?.cancel()
                 self.statsPollTask?.cancel()
                 self.jobs.forEach { $0.cancel() }
+                self.xpcStatsSource?.invalidate()
                 self.statsDatabase?.flushSynchronouslyForTermination(retention: self.statsRetention)
             }
         })
@@ -458,6 +511,8 @@ struct SlowRefreshScope: OptionSet {
     func applySettings(_ edited: RuntimeConfig) {
         guard edited != config else { return }
         config = edited; save()
+        statsConfigBox.update(config: edited)
+        fallbackStatsSource?.reset()
         Task { await refresh() }
     }
 
@@ -975,6 +1030,9 @@ struct SlowRefreshScope: OptionSet {
 
         if engine != state {
             engine = state
+            if state.isRunning {
+                fallbackStatsSource?.reset()
+            }
             if prevEngine != .checking {
                 recordChange(
                     tone: state.isRunning ? .ok : .bad,
@@ -1118,19 +1176,17 @@ struct SlowRefreshScope: OptionSet {
         guard !targetIDs.isEmpty else { return }
 
         let snapshot = config
-        let source = statsSourceFactory(snapshot)
-        guard let rows = try? await source.readStats(ids: targetIDs),
+        guard let rows = try? await statsSource.readStats(ids: targetIDs),
               config == snapshot,
               engine.isRunning else { return }
 
         await recordStatsRows(rows, at: Date())
     }
 
-    /// Reads one target's live stats via `StatsSource` (used by the Stats tab's Live range while visible).
+    /// Reads one target's live stats via the shared `StatsSource` (used by the Stats tab's Live range while visible).
     func readLiveStats(id: String) async throws -> ContainerStats? {
         guard !SnapshotMode.isSampleMode else { return nil }
-        let source = statsSourceFactory(config)
-        return try await source.readStats(ids: [id]).first { $0.id == id }
+        return try await statsSource.readStats(ids: [id]).first { $0.id == id }
     }
 
     private func recordStatsRows(_ rows: [ContainerStats], at timestamp: Date) async {
@@ -1327,6 +1383,8 @@ struct SlowRefreshScope: OptionSet {
     func adoptCLI(_ path: String) {
         guard config.container != path else { return }
         config.container = path; save()
+        statsConfigBox.update(config: config)
+        fallbackStatsSource?.reset()
     }
 
     func refreshVersion() async {
