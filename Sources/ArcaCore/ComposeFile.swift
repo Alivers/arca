@@ -368,8 +368,6 @@ public enum ComposeLoader {
     /// - Parameters:
     ///   - environment: the environment `arca` runs in; it wins over `.env` in the project folder.
     ///   - dotEnv: the text of `<directory>/.env`, if any.
-    ///   - readFile: reads a file the compose file names (env files), by absolute path.
-    ///   - profiles: `--profile` values; services with profiles only count when one matches.
     public static func load(text: String, file: String, directory: String, projectName: String?,
                             environment: [String: String], dotEnv: String?) throws -> ComposeProject {
         var variables: [String: String] = [:]
@@ -382,9 +380,10 @@ public enum ComposeLoader {
         var warnings: [String] = []
         func warn(_ text: String) { if !warnings.contains(text) { warnings.append(text) } }
 
-        // Project name: -p, then `name:`, then COMPOSE_PROJECT_NAME, then the folder.
+        // Project name, in docker compose's order: -p, then COMPOSE_PROJECT_NAME (environment or .env), then `name:`,
+        // then the folder.
         let folderName = URL(fileURLWithPath: directory).lastPathComponent
-        let rawName = projectName ?? root["name"]?.string ?? variables["COMPOSE_PROJECT_NAME"] ?? folderName
+        let rawName = projectName ?? variables["COMPOSE_PROJECT_NAME"].flatMap { $0.isEmpty ? nil : $0 } ?? root["name"]?.string ?? folderName
         let name = ComposeNames.project(rawName)
         guard ComposeNames.isValidProject(name) else {
             throw ArcaError.message("“\(rawName)” gives no usable project name; pass -p NAME.")
@@ -419,7 +418,8 @@ public enum ComposeLoader {
             for other in value.keys where !["name", "external", "internal", "ipam", "driver", "labels", "attachable", "enable_ipv6"].contains(other) && !other.hasPrefix("x-") {
                 warn("networks.\(key).\(other) is ignored.")
             }
-            let netName = (engineName ?? ComposeNames.resource(project: name, key: key))
+            // An external network without `name:` is looked up by its key as is (docker compose does the same).
+            let netName = engineName ?? (external ? key : ComposeNames.resource(project: name, key: key))
             guard netName.range(of: #"^[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?$"#, options: .regularExpression) != nil else {
                 throw ArcaError.message("Network name “\(netName)” isn't allowed by Apple Container (lower case letters, digits, . _ -, up to 63).")
             }
@@ -431,7 +431,9 @@ public enum ComposeLoader {
         var volumes: [ComposeVolume] = []
         for (key, value) in root["volumes"]?.map ?? [] {
             let external = try bool(value["external"], "volumes.\(key).external") || value["external"]?.map != nil
-            let engineName = value["name"]?.string ?? value["external"]?["name"]?.string ?? ComposeNames.resource(project: name, key: key)
+            // As for networks: an external volume without `name:` is the volume called like its key.
+            let engineName = value["name"]?.string ?? value["external"]?["name"]?.string
+                ?? (external ? key : ComposeNames.resource(project: name, key: key))
             for other in value.keys where !["name", "external", "labels", "driver"].contains(other) && !other.hasPrefix("x-") {
                 warn("volumes.\(key).\(other) is ignored.")
             }

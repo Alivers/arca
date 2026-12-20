@@ -1752,6 +1752,34 @@ final class ArcaCoreTests {
         refuses("    networks:\n      n:\n        ipv4_address: 10.0.0.5\nnetworks:\n  n: {}\n")
         XCTAssertThrowsError(try ComposeLoader.load(text: "services:\n  a: {image: x}\n", file: "c.yaml", directory: "/w",
                                                     projectName: "!!", environment: [:], dotEnv: nil))
+
+        // Project name order as in docker compose: -p, COMPOSE_PROJECT_NAME (environment or .env), name:, folder.
+        let named = "name: fromfile\nservices:\n  a: {image: x}\n"
+        XCTAssertEqual(try ComposeLoader.load(text: named, file: "/w/c.yaml", directory: "/w", projectName: nil,
+                                              environment: ["COMPOSE_PROJECT_NAME": "fromenv"], dotEnv: nil).name, "fromenv")
+        XCTAssertEqual(try ComposeLoader.load(text: named, file: "/w/c.yaml", directory: "/w", projectName: nil,
+                                              environment: [:], dotEnv: "COMPOSE_PROJECT_NAME=dotenv\n").name, "dotenv")
+        XCTAssertEqual(try ComposeLoader.load(text: named, file: "/w/c.yaml", directory: "/w", projectName: "flag",
+                                              environment: ["COMPOSE_PROJECT_NAME": "fromenv"], dotEnv: nil).name, "flag")
+        XCTAssertEqual(try ComposeLoader.load(text: named, file: "/w/c.yaml", directory: "/w", projectName: nil,
+                                              environment: [:], dotEnv: nil).name, "fromfile")
+
+        // External networks and volumes without name: are their key as is, not <project>_<key>.
+        let external = """
+        services:
+          a: {image: x, networks: [proxy, shared], volumes: ["certs:/certs", "data:/data"]}
+        networks:
+          proxy: {external: true}
+          shared: {external: true, name: edge}
+        volumes:
+          certs: {external: true}
+          data: {}
+        """
+        let ext = try ComposeLoader.load(text: external, file: "/w/c.yaml", directory: "/w", projectName: "p", environment: [:], dotEnv: nil)
+        XCTAssertEqual(ext.network("proxy")?.name, "proxy")
+        XCTAssertEqual(ext.network("shared")?.name, "edge")
+        XCTAssertEqual(ext.volume("certs")?.name, "certs")
+        XCTAssertEqual(ext.volume("data")?.name, "p_data")
     }
 
     func testComposePlans() throws {
@@ -1866,6 +1894,40 @@ final class ArcaCoreTests {
         XCTAssertEqual(Array(router.suffix(3)), ["alpine:3.21", "sleep", "infinity"])
         let server = try XCTUnwrap(labPlan.steps.first { $0.service == "server" }).arguments
         XCTAssertTrue(server.contains("lab_right,alias=server.lab,alias=web.lab"))
+
+        // An edited env_file changes the hash; an image this up rebuilds recreates the container even with the same hash.
+        let built = """
+        name: b
+        services:
+          api:
+            build: ./api
+            env_file: [./api.env]
+            stop_signal: SIGINT
+          worker: {image: alpine:3.21, stop_grace_period: 1m}
+        """
+        let b = try ComposeLoader.load(text: built, file: "/b/compose.yaml", directory: "/b", projectName: nil, environment: [:], dotEnv: nil)
+        let api = try XCTUnwrap(b.service("api"))
+        let hashA = try ComposePlanner.runArguments(api, project: b, envFileText: { _ in "A=1\n" }).hash
+        let hashB = try ComposePlanner.runArguments(api, project: b, envFileText: { _ in "A=2\n" }).hash
+        XCTAssertTrue(hashA != hashB)
+        var apiDetails = ContainerDetails()
+        apiDetails.labels = [ComposeLabels.project: "b", ComposeLabels.service: "api", ComposeLabels.configHash: hashA]
+        let apiState = ComposeState(containers: [ContainerRow(id: "b-api", name: "b-api", image: "b-api", state: "running", status: "",
+                                                              ports: "", details: apiDetails)],
+                                    networks: [NetworkRecord(name: "b_default", labels: [ComposeLabels.project: "b"])],
+                                    images: [ImageRow(reference: "b-api:latest", repository: "b-api", tag: "latest", digest: "", size: "")])
+        var only = ComposeUpOptions(); only.services = ["api"]
+        let kept = try ComposePlanner.up(b, state: apiState, options: only, fileExists: { _ in (true, true) }, envFileText: { _ in "A=1\n" })
+        XCTAssertTrue(kept.steps.isEmpty)
+        only.build = true
+        let rebuilt = try ComposePlanner.up(b, state: apiState, options: only, fileExists: { _ in (true, true) }, envFileText: { _ in "A=1\n" })
+        XCTAssertEqual(rebuilt.steps.map(\.summary), ["Build b-api", "Recreate b-api (its image is rebuilt)", "Start b-api"])
+
+        // stop: each service's grace period (10 s by default) and stop_signal, one command per distinct pair.
+        XCTAssertEqual(ComposePlanner.stopCommands([("b-api", "api"), ("b-worker", "worker"), ("b-x", nil)], file: b, timeout: nil),
+                       [["stop", "--time", "10", "--signal", "SIGINT", "b-api"], ["stop", "--time", "60", "b-worker"], ["stop", "--time", "10", "b-x"]])
+        XCTAssertEqual(ComposePlanner.stopCommands([("b-worker", "worker"), ("b-x", nil)], file: nil, timeout: 3),
+                       [["stop", "--time", "3", "b-worker", "b-x"]])
     }
 
     func testComposeCommandLine() throws {

@@ -147,9 +147,15 @@ public enum ComposePlanner {
         return options.commandArguments()
     }
 
-    /// `run -d --name … <flags> IMAGE [ARGS]`, with the config-hash label computed over everything else.
+    /// Reads an `env_file` for the config hash (nil when it can't be read).
+    public static func readText(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
+
+    /// `run -d --name … <flags> IMAGE [ARGS]`, with the config-hash label computed over everything else and the
+    /// contents of the service's env files (`--env-file` passes only their paths, so an edited file would otherwise
+    /// keep the old container).
     public static func runArguments(_ service: ComposeService, project: ComposeProject, presets: [SizePreset] = SizePreset.builtIn,
-                                    detach: Bool = true) throws -> (arguments: [String], hash: String, notes: [String]) {
+                                    detach: Bool = true, envFileText: (String) -> String? = ComposePlanner.readText)
+        throws -> (arguments: [String], hash: String, notes: [String]) {
         let at = "services.\(service.name)"
         var notes: [String] = []
         var flags: [String] = []
@@ -237,14 +243,16 @@ public enum ComposePlanner {
         let name = containerName(service, project: project)
         let head = ["run"] + (detach ? ["--detach"] : []) + ["--name", name]
         let body = flags + [imageName(service, project: project)] + trailing
-        let hash = ComposeLabels.hash(head.filter { $0 != "--detach" } + body)
+        let envFiles = service.envFiles.map { "env_file \($0)\n" + (envFileText($0) ?? "") }
+        let hash = ComposeLabels.hash(head.filter { $0 != "--detach" } + body + envFiles)
         return (head + ["--label", "\(ComposeLabels.configHash)=\(hash)"] + body, hash, notes)
     }
 
     /// `arca up`.
     public static func up(_ project: ComposeProject, state: ComposeState, options: ComposeUpOptions = ComposeUpOptions(),
                           presets: [SizePreset] = SizePreset.builtIn,
-                          fileExists: (String) -> (exists: Bool, isFolder: Bool) = ComposePlanner.fileInfo) throws -> ComposePlan {
+                          fileExists: (String) -> (exists: Bool, isFolder: Bool) = ComposePlanner.fileInfo,
+                          envFileText: (String) -> String? = ComposePlanner.readText) throws -> ComposePlan {
         let services = try order(project, services: options.services, profiles: options.profiles)
         var steps: [ComposeStep] = []
         var notes: [String] = []
@@ -304,13 +312,18 @@ public enum ComposePlanner {
             }
         }
 
-        // Builds and pulls.
+        // Builds and pulls. A service whose image is built here gets a new container, as with docker compose
+        // `up --build`: its `run` arguments don't change, so the config hash alone would keep the old image running.
+        var rebuilt: Set<String> = []
         for service in services {
             let image = imageName(service, project: project)
             let present = state.images.contains { ImageReference.sameImage($0.reference, image) }
             if let args = buildArguments(service, project: project) {
                 let wanted = !options.noBuild && (options.build || !present || service.pullPolicy == "build")
-                if wanted { steps.append(ComposeStep(kind: .command, arguments: args, summary: "Build \(image)", service: service.name)) }
+                if wanted {
+                    steps.append(ComposeStep(kind: .command, arguments: args, summary: "Build \(image)", service: service.name))
+                    rebuilt.insert(service.name)
+                }
                 else if !present { throw ArcaError.message("services.\(service.name): \(image) isn't built yet; drop --no-build.") }
             } else if service.pullPolicy == "always" {
                 let pull = ["image", "pull"] + (service.platform.map { ["--platform", $0] } ?? ["--platform", HostPlatform.platform]) + [image]
@@ -325,7 +338,7 @@ public enum ComposePlanner {
         for service in services {
             let name = containerName(service, project: project)
             let completes = services.contains { other in other.dependsOn.contains { $0.service == service.name && $0.condition == .completed } }
-            let run = try runArguments(service, project: project, presets: presets, detach: !completes)
+            let run = try runArguments(service, project: project, presets: presets, detach: !completes, envFileText: envFileText)
             notes += run.notes
             let existing = state.containers.first { $0.id == name }
             var needsRun = true
@@ -335,7 +348,8 @@ public enum ComposePlanner {
                     throw ArcaError.message("A container named \(name) already exists and isn't part of project \(project.name); delete or rename it.")
                 }
                 let current = labels[ComposeLabels.configHash] == run.hash
-                if options.noRecreate || (current && !options.forceRecreate) {
+                let imageBuilt = rebuilt.contains(service.name)
+                if options.noRecreate || (current && !options.forceRecreate && !imageBuilt) {
                     needsRun = false
                     if completes {
                         steps.append(ComposeStep(kind: .runToCompletion, arguments: ["start", "--attach", name], summary: "Run \(name) to completion", service: service.name))
@@ -346,7 +360,8 @@ public enum ComposePlanner {
                     }
                 } else {
                     steps.append(ComposeStep(kind: .command, arguments: ["delete", "--force", name],
-                                             summary: "Recreate \(name)" + (current ? "" : " (its configuration changed)"), service: service.name))
+                                             summary: "Recreate \(name)" + (!current ? " (its configuration changed)" : imageBuilt ? " (its image is rebuilt)" : ""),
+                                             service: service.name))
                 }
             }
             if needsRun {
@@ -386,16 +401,15 @@ public enum ComposePlanner {
     }
 
     /// `arca down`: everything labelled with the project, so it works without the file too. Running containers are
-    /// stopped first (with the longest `stop_grace_period` when the file is known), then deleted; networks after
+    /// stopped first (with each service's `stop_grace_period` and `stop_signal` when the file is known), then deleted; networks after
     /// them; volumes only with `-v`.
     public static func down(project name: String, state: ComposeState, file: ComposeProject?, options: DownOptions = DownOptions()) -> ComposePlan {
         var steps: [ComposeStep] = []
         let containers = state.projectContainers(name)
-        let running = containers.filter(\.running).map(\.id)
-        if !running.isEmpty {
-            let grace = options.timeout ?? file?.services.compactMap(\.stopGracePeriod).max()
-            steps.append(ComposeStep(kind: .command, arguments: ["stop"] + (grace.map { ["--time", String($0)] } ?? []) + running,
-                                     summary: "Stop \(running.joined(separator: ", "))", service: nil))
+        let running = containers.filter(\.running).map { (id: $0.id, service: $0.details?.labels[ComposeLabels.service]) }
+        for stop in stopCommands(running, file: file, timeout: options.timeout) {
+            let ids = stop.dropFirst(stop.count > 3 && stop[3] == "--signal" ? 5 : 3)
+            steps.append(ComposeStep(kind: .command, arguments: stop, summary: "Stop \(ids.joined(separator: ", "))", service: nil))
         }
         if !containers.isEmpty {
             steps.append(ComposeStep(kind: .command, arguments: ["delete", "--force"] + containers.map(\.id),
@@ -415,6 +429,28 @@ public enum ComposePlanner {
             notes.append("Kept volume\(volumes.count == 1 ? "" : "s") \(volumes.joined(separator: ", ")); -v deletes \(volumes.count == 1 ? "it" : "them").")
         }
         return ComposePlan(project: name, steps: steps, orphans: [], notes: notes)
+    }
+
+    /// Seconds `stop` waits before killing a service without `stop_grace_period` (docker compose's default; `container
+    /// stop` alone waits 5).
+    public static let defaultStopGrace = 10
+
+    /// `stop` commands for running containers: one per distinct (grace period, signal), each service with its own
+    /// `stop_grace_period` (or `timeout`, or `defaultStopGrace`) and `stop_signal` when the file is known (1.8.0's
+    /// `run` has no stop-signal flag, so it is given to `stop`).
+    public static func stopCommands(_ running: [(id: String, service: String?)], file: ComposeProject?, timeout: Int?) -> [[String]] {
+        var groups: [(grace: Int, signal: String?, ids: [String])] = []
+        for container in running {
+            let service = container.service.flatMap { file?.service($0) }
+            let grace = timeout ?? service?.stopGracePeriod ?? defaultStopGrace
+            let signal = service?.stopSignal
+            if let index = groups.firstIndex(where: { $0.grace == grace && $0.signal == signal }) {
+                groups[index].ids.append(container.id)
+            } else {
+                groups.append((grace, signal, [container.id]))
+            }
+        }
+        return groups.map { ["stop", "--time", String($0.grace)] + ($0.signal.map { ["--signal", $0] } ?? []) + $0.ids }
     }
 
     /// The containers of `services` (all when empty) that exist, by name.

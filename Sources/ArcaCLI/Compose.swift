@@ -63,10 +63,11 @@ struct Compose {
         }
     }
 
-    /// The project name without a file: `-p`, else this folder's name.
+    /// The project name without a file: `-p`, else COMPOSE_PROJECT_NAME, else this folder's name.
     func projectName(_ project: ComposeProject?) -> String {
         if let project { return project.name }
-        let raw = command.projectName ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath).lastPathComponent
+        let raw = command.projectName ?? environment["COMPOSE_PROJECT_NAME"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath).lastPathComponent
         let name = ComposeNames.project(raw)
         guard ComposeNames.isValidProject(name) else { fail("“\(raw)” gives no usable project name; pass -p NAME.") }
         return name
@@ -168,12 +169,11 @@ struct Compose {
             if !globals.quiet { say("every container of \(project.name) has stopped.") }
             exit(0)
         }
-        let running = followed.map(\.container)
-        let grace = project.services.compactMap(\.stopGracePeriod).max()
-        let stop = ["stop"] + (grace.map { ["--time", String($0)] } ?? []) + running
         say("stopping \(project.name)… (Ctrl-C again to stop waiting)")
-        if !globals.quiet { show(stop) }
-        _ = run(container, ["container"] + stop)
+        for stop in ComposePlanner.stopCommands(followed.map { ($0.container, $0.label) }, file: project, timeout: nil) {
+            if !globals.quiet { show(stop) }
+            _ = run(container, ["container"] + stop)
+        }
         exit(130)
     }
 
@@ -279,17 +279,16 @@ struct Compose {
     func lifecycle() async -> Never {
         let project = loadProject()
         let rows = targets(project, await readState())
-        let time = command.timeout.map { ["--time", $0] } ?? []
+        let stops = ComposePlanner.stopCommands(rows.filter(\.running).map { ($0.id, $0.details?.labels[ComposeLabels.service]) },
+                                                file: project, timeout: command.timeout.flatMap { Int($0) })
         switch command.verb {
         case .start:
             runAll(rows.filter { !$0.running }.map { ["start", $0.id] })
         case .stop:
-            let running = rows.filter(\.running).map(\.id)
-            if running.isEmpty { if !globals.quiet { say("nothing is running.") }; exit(0) }
-            runAll([["stop"] + time + running])
+            if stops.isEmpty { if !globals.quiet { say("nothing is running.") }; exit(0) }
+            runAll(stops)
         default:
-            let running = rows.filter(\.running).map(\.id)
-            runAll((running.isEmpty ? [] : [["stop"] + time + running]) + rows.map { ["start", $0.id] })
+            runAll(stops + rows.map { ["start", $0.id] })
         }
     }
 
@@ -308,7 +307,10 @@ struct Compose {
         var options = command.up
         options.services = command.services
         do {
-            let plan = try ComposePlanner.up(project, state: ComposeState(), options: options,
+            // External networks and volumes are taken to exist, or every file using one would fail here.
+            let externals = ComposeState(networks: project.networks.filter(\.external).map { NetworkRecord(name: $0.name, labels: [:]) },
+                                         volumes: project.volumes.filter(\.external).map { VolumeRecord(name: $0.name, labels: [:]) })
+            let plan = try ComposePlanner.up(project, state: externals, options: options,
                                              presets: CLIDefaults.load(environment: environment).sizePresets)
             print("# project \(project.name) (\(findFile()?.path ?? "")); what arca up runs on an engine without it:")
             printPlan(plan)
