@@ -341,6 +341,9 @@ private struct NetworkRailSection: View {
         let headerBg: Color = netTraced ? .sbAccentSoft : (netSelected ? .sbSelected : .clear)
         let summaryText = "\(upInNet)/\(allMembers.count) up"
         let ipPoolText = network.ipPoolLabel(used: store.ipv4Leases(on: network))
+        let liveNetRate = store.networkLiveRate(for: network.name)
+        let rateChipText = NetworkTrafficAggregator.headerRateChip(rxBytesPerSec: liveNetRate.rx, txBytesPerSec: liveNetRate.tx)
+        let rateChipHelp = "Live traffic: ↓\(StatsHistory.formatRate(liveNetRate.rx)) ↑\(StatsHistory.formatRate(liveNetRate.tx))"
 
         VStack(alignment: .leading, spacing: 4) {
             // Clean network header line (no dashed box or kind tag)
@@ -362,11 +365,24 @@ private struct NetworkRailSection: View {
                     store.selectNetwork(network.name)
                 } label: {
                     ViewThatFits(in: .horizontal) {
+                        if let rateChipText {
+                            networkHeaderContent(
+                                netTraced: netTraced,
+                                labelColor: labelColor,
+                                summaryText: summaryText,
+                                ipPoolText: ipPoolText,
+                                rateChipText: rateChipText,
+                                rateChipHelp: rateChipHelp,
+                                allowNameTruncation: false
+                            )
+                        }
                         networkHeaderContent(
                             netTraced: netTraced,
                             labelColor: labelColor,
                             summaryText: summaryText,
                             ipPoolText: ipPoolText,
+                            rateChipText: nil,
+                            rateChipHelp: nil,
                             allowNameTruncation: false
                         )
                         networkHeaderContent(
@@ -374,6 +390,8 @@ private struct NetworkRailSection: View {
                             labelColor: labelColor,
                             summaryText: summaryText,
                             ipPoolText: nil,
+                            rateChipText: nil,
+                            rateChipHelp: nil,
                             allowNameTruncation: true
                         )
                     }
@@ -451,6 +469,8 @@ private struct NetworkRailSection: View {
         labelColor: Color,
         summaryText: String,
         ipPoolText: String?,
+        rateChipText: String?,
+        rateChipHelp: String?,
         allowNameTruncation: Bool
     ) -> some View {
         HStack(spacing: 6) {
@@ -491,12 +511,24 @@ private struct NetworkRailSection: View {
                     .layoutPriority(2)
             }
             Spacer(minLength: 8)
+            if let rateChipText {
+                Text(rateChipText)
+                    .font(SBFont.chartAxis)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+                    .padding(.horizontal, 5)
+                    .frame(height: 16)
+                    .background(Color.sbControlFill, in: Capsule())
+                    .fixedSize()
+                    .layoutPriority(1)
+                    .help(rateChipHelp ?? rateChipText)
+            }
             Text(summaryText)
                 .font(SBFont.secondary.monospacedDigit())
                 .foregroundStyle(Color.sbInk2)
                 .lineLimit(1)
                 .fixedSize()
-                .layoutPriority(1)
+                .layoutPriority(2)
         }
     }
 
@@ -522,13 +554,16 @@ private struct ContainerRowCard: View {
         let faultCause = SwitchboardFault.containerCauseText(state: container.state)
         let bad = faultCause != nil
         let busy = store.isBusy(container.id)
-        let netInfo = container.details?.networks.first { $0.name == networkName } ?? container.details?.networks.first
+        let netInfo = container.details?.networks.first { $0.name == networkName }
         let (stateOrIP, isMonoIP): (String, Bool) = {
             if let faultCause { return (faultCause, false) }
-            if container.running, let addr = netInfo?.address, !addr.isEmpty {
-                let hostOnly = addr.split(separator: "/").first ?? Substring(addr)
-                let short = hostOnly.split(separator: ".").last.map { ".\($0)" } ?? String(hostOnly)
-                return (short, true)
+            if container.running {
+                if let addr = netInfo?.address, !addr.isEmpty {
+                    let hostOnly = addr.split(separator: "/").first ?? Substring(addr)
+                    let short = hostOnly.split(separator: ".").last.map { ".\($0)" } ?? String(hostOnly)
+                    return (short, true)
+                }
+                return ("", false)
             }
             return (container.state.lowercased(), false)
         }()
@@ -566,10 +601,12 @@ private struct ContainerRowCard: View {
                             .foregroundStyle(Color.sbInk)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        Text(stateOrIP)
-                            .font(isMonoIP ? SBFont.monoSmall : (bad ? SBFont.secondaryMedium : SBFont.secondary))
-                            .foregroundStyle(bad ? Color.sbBad : Color.sbInk2)
-                            .lineLimit(1)
+                        if !stateOrIP.isEmpty {
+                            Text(stateOrIP)
+                                .font(isMonoIP ? SBFont.monoSmall : (bad ? SBFont.secondaryMedium : SBFont.secondary))
+                                .foregroundStyle(bad ? Color.sbBad : Color.sbInk2)
+                                .lineLimit(1)
+                        }
                         Spacer(minLength: 4)
                     }
                     .contentShape(.rect)

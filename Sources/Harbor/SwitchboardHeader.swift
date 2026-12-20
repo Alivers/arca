@@ -66,7 +66,9 @@ private struct HeaderHealthBadge: View {
 
     var body: some View {
         let faults = store.activeFaults
-        if faults.isEmpty {
+        let alerts = store.activeAlerts
+        let count = faults.count + alerts.count
+        if count == 0 {
             HStack(spacing: 5) {
                 SBStatusGlyph(status: store.engine.isRunning ? .ok : .idle, size: 8, decorative: true)
                 Text(store.engine.isRunning ? "Healthy" : "Connecting…")
@@ -77,13 +79,13 @@ private struct HeaderHealthBadge: View {
             .fixedSize()
             .accessibilityIdentifier("header.healthyBadge")
         } else {
-            let count = faults.count
             let hasContainerFault = faults.contains { fault in
                 if case .container = fault.target { return true }
                 return false
             }
-            // The strip is gone, so this menu is where every fault keeps its one-click fix, including the ones not
-            // tied to a row (read errors, engine version) and cluster nodes outside Column 01.
+            let tooltipLines = faults.map { "\($0.name): \($0.reason)" } + alerts.map { "\($0.title) (\($0.detail))" }
+            // The strip is gone, so this menu is where every fault and active alert keeps its one-click action,
+            // including read errors, engine version, cluster nodes outside Column 01, and resource alerts.
             // The triangle sits outside the Menu: a toolbar Menu label drops custom shapes and re-templates any
             // image (even a non-template NSImage) in the accent colour, so only the text is the menu's label.
             HStack(spacing: 5) {
@@ -94,6 +96,16 @@ private struct HeaderHealthBadge: View {
                             Button(fault.primaryLabel) { store.runFaultAction(fault.primaryAction) }
                             if let label = fault.secondaryLabel, let action = fault.secondaryAction {
                                 Button(label) { store.runFaultAction(action) }
+                            }
+                        }
+                    }
+                    if !faults.isEmpty && !alerts.isEmpty {
+                        Divider()
+                    }
+                    ForEach(alerts) { alert in
+                        Section("\(alert.title) · \(alert.detail)") {
+                            Button("Open Stats") {
+                                store.focus(.container(alert.containerID), subTab: .stats, forceTrace: true)
                             }
                         }
                     }
@@ -112,7 +124,7 @@ private struct HeaderHealthBadge: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help(faults.map { "\($0.name): \($0.reason)" }.joined(separator: "\n"))
+                .help(tooltipLines.joined(separator: "\n"))
                 .accessibilityLabel(count == 1 ? "1 issue" : "\(count) issues")
                 .accessibilityIdentifier("header.issuesButton")
             }
