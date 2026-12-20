@@ -38,10 +38,19 @@ public enum LegacyMigration {
         guard fileManager.fileExists(atPath: legacy.path, isDirectory: &isDirectory), isDirectory.boolValue,
               !fileManager.fileExists(atPath: current.appendingPathComponent(databaseName).path) else { return [] }
         try fileManager.createDirectory(at: current, withIntermediateDirectories: true)
+        // The database itself moves last: once it is in the new folder the migration counts as done, so a move
+        // that fails halfway must not leave it there without the -wal file that may hold its newest pages.
+        let sidecars = Set(["-wal", "-shm", "-journal"].map { databaseName + $0 })
+        let names = try fileManager.contentsOfDirectory(atPath: legacy.path).sorted()
         var moved: [String] = []
-        for name in try fileManager.contentsOfDirectory(atPath: legacy.path).sorted() {
+        for name in names.filter({ $0 != databaseName }) + names.filter({ $0 == databaseName }) {
             let destination = current.appendingPathComponent(name)
-            guard !fileManager.fileExists(atPath: destination.path) else { continue }
+            if fileManager.fileExists(atPath: destination.path) {
+                // A -wal/-shm with no database next to it is left over (say, from a failed earlier move) and would be
+                // replayed into the moved database, so the old database's own copy replaces it. Anything else stays.
+                guard sidecars.contains(name) else { continue }
+                try fileManager.removeItem(at: destination)
+            }
             try fileManager.moveItem(at: legacy.appendingPathComponent(name), to: destination)
             moved.append(name)
         }

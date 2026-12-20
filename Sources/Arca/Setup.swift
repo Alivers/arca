@@ -262,24 +262,29 @@ struct TerminalLink {
 }
 
 /// Carries an install of the app's old name (Harbor) over once: settings, stats history and the Terminal `docker` link.
-/// Skipped while the snapshot hook or the perf harness runs, which must not touch the user's files.
+/// Sample snapshots touch no user files, so they skip it all. The perf harness and live snapshots skip the settings
+/// and the `docker` link, but they open the real stats database, so its folder still moves first: otherwise they
+/// would create an empty Arca database and Harbor's history would never be picked up.
 enum AppMigration {
     private static let logger = Logger(subsystem: "dev.local.arca", category: "migration")
 
     static func fromHarbor() {
+        guard !SnapshotMode.isSampleMode else { return }
+        if (ProcessInfo.processInfo.environment["ARCA_STATS_DB"] ?? "").isEmpty { moveStatsFolder() }
         guard SnapshotMode.outputDirectory == nil, !PerfMode.isEnabled else { return }
         let copied = LegacyMigration.migrateDefaults()
         if !copied.isEmpty { logger.notice("Copied \(copied.count) Harbor settings") }
-        let fm = FileManager.default
-        if let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            let folders = LegacyMigration.supportFolders(base: base)
-            do {
-                let moved = try LegacyMigration.migrateSupportFolder(from: folders.legacy, to: folders.current)
-                if !moved.isEmpty { logger.notice("Moved \(moved.joined(separator: ", "), privacy: .public) from Application Support/Harbor") }
-            } catch {
-                logger.error("Could not move Application Support/Harbor: \(error.localizedDescription, privacy: .public)")
-            }
-        }
         TerminalLink.docker.relinkLegacy()
+    }
+
+    private static func moveStatsFolder() {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let folders = LegacyMigration.supportFolders(base: base)
+        do {
+            let moved = try LegacyMigration.migrateSupportFolder(from: folders.legacy, to: folders.current)
+            if !moved.isEmpty { logger.notice("Moved \(moved.joined(separator: ", "), privacy: .public) from Application Support/Harbor") }
+        } catch {
+            logger.error("Could not move Application Support/Harbor: \(error.localizedDescription, privacy: .public)")
+        }
     }
 }
