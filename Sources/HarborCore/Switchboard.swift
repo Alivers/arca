@@ -1111,12 +1111,10 @@ public enum SwitchboardTrace {
 /// Real active runtime faults, counted by the header's `N issues` button and shown on their rows.
 public struct SwitchboardFault: Identifiable, Equatable, Sendable {
     public enum FixAction: Equatable, Sendable {
-        case startEngine
         case openEngineModal
         case focusLogs(SwitchboardResourceID)
         case focusInspect(SwitchboardResourceID)
         case writeKubeconfig(cluster: String)
-        case restartContainer(id: String)
         case refresh
     }
 
@@ -1903,8 +1901,6 @@ public enum SwitchboardPollTier: Equatable, Sendable {
     case activeFast
     /// Window active (every 45 s or on-demand): fast resources plus secondary system/host/machine/node reads.
     case activeFull
-    /// Decoupled 10 s stats sampling (active and menu-bar background): one batched stats read via `StatsSource`.
-    case stats
 
     public var commandPaths: [[String]] {
         switch self {
@@ -1929,8 +1925,6 @@ public enum SwitchboardPollTier: Equatable, Sendable {
                 ["machine", "list", "--format", "json"],
                 ["cluster", "list", "--nodes"]
             ]
-        case .stats:
-            return [["stats", "--format", "json", "--no-stream"]]
         }
     }
 

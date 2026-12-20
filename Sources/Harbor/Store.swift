@@ -1163,7 +1163,6 @@ struct SlowRefreshScope: OptionSet {
 
         if let netJSON, let parsed = try? NetworkRecord.parseJSON(netJSON), networks != parsed {
             networks = parsed
-            rebuildTopology()
         }
         if let volJSON, let parsed = try? VolumeRecord.parseJSON(volJSON) {
             let withUsage = await Task.detached(priority: .utility) {
@@ -1893,8 +1892,6 @@ struct SlowRefreshScope: OptionSet {
     /// Runs a fault's fix from the header's `N issues` menu.
     func runFaultAction(_ action: SwitchboardFault.FixAction) {
         switch action {
-        case .startEngine:
-            startEngine()
         case .openEngineModal:
             present(.engine)
         case .focusLogs(let target):
@@ -1903,8 +1900,6 @@ struct SlowRefreshScope: OptionSet {
             focus(target, subTab: .inspect, forceTrace: true)
         case .writeKubeconfig(let cluster):
             writeKubeconfig(cluster: cluster)
-        case .restartContainer(let id):
-            if let ctr = containers.first(where: { $0.id == id }) { restart(ctr) }
         case .refresh:
             Task { await refresh(slowScope: .all) }
         }

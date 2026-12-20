@@ -1002,14 +1002,12 @@ final class HarborCoreTests {
         XCTAssertNil(offline.builderStatus)
         XCTAssertNil(offline.systemStatus)
 
-        // 3) 30 s background menu-bar poll reads ONLY the container list; 10 s stats run on their own decoupled tier.
+        // 3) 30 s background menu-bar poll reads ONLY the container list; active fast/full tiers exclude stats.
         XCTAssertEqual(SwitchboardPollTier.backgroundMenuBar.commandPaths, [["list", "--all", "--format", "json"]])
         XCTAssertFalse(SwitchboardPollTier.backgroundMenuBar.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFast.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFast.commandPaths.contains(["image", "list", "--format", "json"]))
         XCTAssertFalse(SwitchboardPollTier.activeFast.commandPaths.contains(["stats", "--format", "json", "--no-stream"]))
-        XCTAssertEqual(SwitchboardPollTier.stats.commandPaths, [["stats", "--format", "json", "--no-stream"]])
-        XCTAssertFalse(SwitchboardPollTier.stats.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFull.commandPaths.contains(["system", "df", "--format", "json"]))
         XCTAssertTrue(SwitchboardPollTier.activeFull.commandPaths.contains(["cluster", "list", "--nodes"]))
 
