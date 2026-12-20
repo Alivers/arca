@@ -57,11 +57,16 @@ func run(_ executable: String, _ argv: [String]) -> Int32 {
 /// Calls `body` with spawn attributes that give the child an empty signal mask and default SIGINT/SIGTERM
 /// handling. Without them a child spawned from a Swift concurrency thread inherits that thread's mask, where every
 /// signal is blocked, so Ctrl-C and SIGTERM never reach it.
-func withSpawnAttributes<T>(_ body: (UnsafePointer<posix_spawnattr_t>) -> T) -> T {
+#if canImport(Darwin)
+typealias SpawnAttributes = posix_spawnattr_t?   // an opaque pointer on Darwin
+#else
+typealias SpawnAttributes = posix_spawnattr_t
+#endif
+func withSpawnAttributes<T>(_ body: (UnsafePointer<SpawnAttributes>) -> T) -> T {
     #if canImport(Darwin)
-    var attributes: posix_spawnattr_t?
+    var attributes: SpawnAttributes = nil
     #else
-    var attributes = posix_spawnattr_t()
+    var attributes = SpawnAttributes()
     #endif
     posix_spawnattr_init(&attributes)
     defer { posix_spawnattr_destroy(&attributes) }

@@ -99,12 +99,15 @@ struct Compose {
 
     /// Runs each step; stops at the first failure with its status. On Ctrl-C, `onInterrupt` runs first (a foreground
     /// `up` stops what it started).
-    func execute(_ plan: ComposePlan, onInterrupt: () -> Void = {}) async {
+    func execute(_ plan: ComposePlan, onInterrupt: ([ComposeStep]) -> Void = { _ in }) async {
+        // The steps begun so far, the interrupted one included (its `run` may already have created the container).
+        var begun: [ComposeStep] = []
         func interrupted(_ message: String) -> Never {
-            onInterrupt()
+            onInterrupt(begun)
             fail(message, code: 130)
         }
         for step in plan.steps {
+            begun.append(step)
             if composeInterrupts > 0 { interrupted("interrupted; the steps above ran, the rest didn't.") }
             switch step.kind {
             case .makeFolder(let path):
@@ -163,15 +166,28 @@ struct Compose {
         fflush(stdout)
         let services = (try? ComposePlanner.order(project, services: command.up.services, profiles: command.up.profiles)) ?? []
         let all = services.map { (label: $0.name, container: ComposePlanner.containerName($0, project: project)) }
+        // Only containers that exist: those there before `up`, and those its `run` steps created.
+        var existing = Set(state.containers.map(\.id))
         func stopAll() {
+            let targets = all.filter { existing.contains($0.container) }
+            guard !targets.isEmpty else { return }
             say("stopping \(project.name)… (Ctrl-C again to stop waiting)")
-            for stop in ComposePlanner.stopCommands(all.map { ($0.container, $0.label) }, file: project, timeout: nil) {
+            for stop in ComposePlanner.stopCommands(targets.map { ($0.container, $0.label) }, file: project, timeout: nil) {
                 if !globals.quiet { show(stop) }
                 _ = run(container, ["container"] + stop)
             }
         }
         // Without -d, Ctrl-C stops the project, also while it is still starting.
-        await execute(plan, onInterrupt: command.detach ? {} : stopAll)
+        await execute(plan, onInterrupt: { begun in
+            guard !command.detach else { return }
+            for step in begun where step.arguments.first == "run" {
+                if let service = step.service.flatMap(project.service) { existing.insert(ComposePlanner.containerName(service, project: project)) }
+            }
+            stopAll()
+        })
+        for step in plan.steps where step.arguments.first == "run" {
+            if let service = step.service.flatMap(project.service) { existing.insert(ComposePlanner.containerName(service, project: project)) }
+        }
         // Services others wait on to complete have exited by now; follow the rest.
         let finished = Set(plan.steps.filter { $0.kind == .runToCompletion }.compactMap(\.service))
         let followed = all.filter { !finished.contains($0.label) }
