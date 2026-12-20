@@ -378,11 +378,15 @@ public struct DiskOverview: Equatable, Sendable {
         }
 
         // Partition containers: exclude builder, cluster nodes, and machine containers from user containers.
+        // Apple Container marks machine and cluster-node containers with `com.apple.container.plugin`
+        // (`machine` / `cluster`), not with the resource role label; `container list` already hides them,
+        // so this is a second line of defence.
         let userContainers = containers.filter { ctr in
             let role = ctr.details?.labels["com.apple.container.resource.role"]
+            let plugin = ctr.details?.labels["com.apple.container.plugin"]
             if builderIDs.contains(ctr.id) || role == "builder" { return false }
-            if clusterNodeNames.contains(ctr.id) || role == "cluster" { return false }
-            if machineNames.contains(ctr.id) || role == "machine" { return false }
+            if clusterNodeNames.contains(ctr.id) || plugin == "cluster" { return false }
+            if machineNames.contains(ctr.id) || plugin == "machine" { return false }
             return true
         }
         let userContainerIDs = Set(userContainers.map(\.id))
@@ -732,7 +736,14 @@ public struct DiskOverview: Equatable, Sendable {
     }
 
     /// Exact sequence of `container` argv arrays for "Prune all safe":
-    /// stopped user containers by ID, unattached volumes, and unused images — never deletes the builder.
+    /// stopped user containers by ID, unattached volumes, then the listed unused images by reference and
+    /// `image prune` for dangling images and orphaned blobs — never deletes the builder.
+    ///
+    /// Deliberately not `image prune --all`: in Apple Container 1.8.0 that deletes every image no container
+    /// references, which includes the hidden init image (`vminit`, re-downloaded on the next container start)
+    /// and the builder image whenever no `buildkit` container exists. `image delete` skips both infra images.
+    /// The commands run in order and stop at the first failure, so images are only deleted after their stopped
+    /// containers are gone.
     public func safePruneCommands() -> [[String]] {
         var commands: [[String]] = []
         let stoppedIDs = containers.selectableItems.map(\.id)
@@ -742,8 +753,15 @@ public struct DiskOverview: Equatable, Sendable {
         if volumes.hasReclaimable || !volumesFreedByDeletingStoppedContainers.isEmpty {
             commands.append(["volume", "prune"])
         }
-        if images.hasReclaimable || !imagesFreedByDeletingStoppedContainers.isEmpty {
-            commands.append(["image", "prune", "--all"])
+        var seenRefs = Set<String>()
+        let imageRefs = (images.selectableItems + imagesFreedByDeletingStoppedContainers)
+            .map(\.id)
+            .filter { seenRefs.insert($0).inserted }
+        if !imageRefs.isEmpty {
+            commands.append(["image", "delete"] + imageRefs)
+        }
+        if images.hasReclaimable || !imageRefs.isEmpty {
+            commands.append(["image", "prune"])
         }
         return commands
     }

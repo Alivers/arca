@@ -1945,9 +1945,10 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
-    func pruneAllSafe() {
+    /// Runs the exact commands the confirmation showed (`DiskOverview.safePruneCommands()` at confirm time),
+    /// so a refresh while the alert is open cannot add containers or images the user never saw.
+    func pruneAllSafe(commands: [[String]]) {
         let snapshot = config
-        let commands = diskOverview.safePruneCommands()
         guard !commands.isEmpty else {
             showToast("Disk is already clean")
             return

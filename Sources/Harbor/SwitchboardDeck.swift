@@ -486,7 +486,7 @@ private struct ResourceDeckContent: View {
             case .unusedImages:
                 let pruneBusy = store.isBusy("prune-images") || store.isBusy("prune-all")
                 Button("Prune all unused") {
-                    store.confirm(title: "Prune all unused images?", message: "Runs container image prune --all. Active images stay protected.", confirmTitle: "Prune images", destructive: true) {
+                    store.confirm(title: "Prune all unused images?", message: "Runs container image prune --all. Active images stay protected. This also removes Apple Container's hidden init image (and the builder image if no builder exists); they are downloaded again the next time a container or build starts.", confirmTitle: "Prune images", destructive: true) {
                         store.pruneImages(all: true)
                     }
                 }

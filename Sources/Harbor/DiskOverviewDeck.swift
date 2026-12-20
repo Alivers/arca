@@ -125,7 +125,7 @@ struct DiskDeckContent: View {
         if ov.containers.reclaimableSizeUnknown {
             notes.append("Some stopped container bundle sizes are unavailable, so actual freed space may be higher.")
         }
-        notes.append("Active containers, mounted volumes, in-use images, the BuildKit build cache, Linux machines, and Kubernetes cluster nodes stay untouched.")
+        notes.append("Active containers, mounted volumes, in-use images, the BuildKit build cache, the init and builder images, Linux machines, and Kubernetes cluster nodes stay untouched.")
         let msg = DiskOverview.confirmationMessage(
             lead: "Removes stopped user containers, unattached volumes, and unused images.",
             itemNames: items,
@@ -145,7 +145,7 @@ struct DiskDeckContent: View {
             selectedImages.removeAll()
             selectedVolumes.removeAll()
             selectedContainers.removeAll()
-            store.pruneAllSafe()
+            store.pruneAllSafe(commands: commands)
         }
     }
 
@@ -207,6 +207,8 @@ struct DiskDeckContent: View {
         let note: String
         if !all && items.isEmpty && ov.images.reclaimableBytes > 0 {
             note = "No untagged images are listed; orphaned content layers and unpacked snapshots may still be reclaimed. Images in use stay protected."
+        } else if all {
+            note = "Images in use by containers, the builder, or cluster nodes stay protected. This also removes Apple Container's hidden init image (and the builder image if no builder exists); they are downloaded again the next time a container or build starts."
         } else {
             note = "Images in use by containers, the builder, or cluster nodes stay protected."
         }

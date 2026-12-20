@@ -1436,7 +1436,7 @@ private struct VolumesImagesColumn: View {
     private func confirmPruneUnusedImages() {
         store.confirm(
             title: "Prune all unused images?",
-            message: "Deletes every image not referenced by a container (container image prune --all). Active images stay protected.",
+            message: "Deletes every image not referenced by a container (container image prune --all). Active images stay protected. This also removes Apple Container's hidden init image (and the builder image if no builder exists); they are downloaded again the next time a container or build starts.",
             confirmTitle: "Prune images",
             destructive: true
         ) { store.pruneImages(all: true) }

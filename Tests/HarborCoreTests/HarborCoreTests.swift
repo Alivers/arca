@@ -2549,11 +2549,16 @@ final class HarborCoreTests {
         XCTAssertEqual(overview.wholeCategoryArguments(for: .buildCache), ["builder", "delete", "--force"])
 
         let safeCommands = overview.safePruneCommands()
+        // Never `image prune --all`: in 1.8.0 it also deletes the hidden init (vminit) image and, with no builder
+        // container, the builder image. Listed unused refs go to `image delete` (which skips infra images), then
+        // `image prune` clears dangling images and orphaned blobs.
         XCTAssertEqual(safeCommands, [
             ["delete", "job-old", "job-seed"],
             ["volume", "prune"],
-            ["image", "prune", "--all"]
+            ["image", "delete", "golang:1.23", "postgres:17"],
+            ["image", "prune"]
         ])
+        XCTAssertFalse(safeCommands.contains(where: { $0.contains("--all") }))
         XCTAssertFalse(safeCommands.contains(["prune"]))
         XCTAssertFalse(safeCommands.contains(where: { $0.first == "builder" }))
 
@@ -2631,7 +2636,29 @@ final class HarborCoreTests {
         )
         XCTAssertEqual(exclusiveOverview.volumesFreedByDeletingStoppedContainers.map(\.name), ["solo-vol"])
         XCTAssertEqual(exclusiveOverview.imagesFreedByDeletingStoppedContainers.map(\.name), ["solo-img:1"])
-        XCTAssertEqual(exclusiveOverview.safePruneCommands(), [["delete", "old-job"], ["volume", "prune"], ["image", "prune", "--all"]])
+        XCTAssertEqual(exclusiveOverview.safePruneCommands(), [["delete", "old-job"], ["volume", "prune"], ["image", "delete", "solo-img:1"], ["image", "prune"]])
+
+        // Machine and cluster-node containers carry `com.apple.container.plugin`, not a resource role; never user containers.
+        var machinePluginDetails = ContainerDetails()
+        machinePluginDetails.labels = ["com.apple.container.plugin": "machine"]
+        var clusterPluginDetails = ContainerDetails()
+        clusterPluginDetails.labels = ["com.apple.container.plugin": "cluster"]
+        let pluginOverview = DiskOverview.build(
+            diskUsage: nil,
+            containers: [
+                ContainerRow(id: "vm-a1b2c3d4", name: "vm-a1b2c3d4", image: "ubuntu:24.04", state: "stopped", status: "", ports: "", details: machinePluginDetails),
+                ContainerRow(id: "kind-worker-9", name: "kind-worker-9", image: "kindest/node:v1.32.2", state: "stopped", status: "", ports: "", details: clusterPluginDetails)
+            ],
+            volumes: [],
+            images: [],
+            clusters: [],
+            machines: [],
+            builder: nil,
+            bundleSizes: ["vm-a1b2c3d4": 10_000_000, "kind-worker-9": 20_000_000]
+        )
+        XCTAssertTrue(pluginOverview.containers.items.isEmpty)
+        XCTAssertNil(pluginOverview.wholeCategoryArguments(for: .containers))
+        XCTAssertEqual(Set(pluginOverview.machinesAndNodes.items.map(\.id)), ["vm-a1b2c3d4", "kind-worker-9"])
 
         // Real Mac shape: df reports 6 images / 12.53 GB / 11.86 GB reclaimable while image list hides 2 infra images and shows 4 (~3 GB).
         let realShapeDF = SystemDiskUsage(
