@@ -1867,6 +1867,29 @@ final class HarborCoreTests {
         XCTAssertEqual(cTimeout.primaryCalls, 2)
         XCTAssertEqual(cTimeout.fallbackCalls, 1)
 
+        // Repeated all-timeout reads (the apiserver never replies to an unknown route) latch fallback on the third in a row,
+        // so a renamed route costs three request timeouts rather than one per tick; a success in between resets the count.
+        let cRoute = Counter()
+        let routeSource = FallbackStatsSource(
+            primary: FlakyPrimary(counter: cRoute, error: XPCStatsError.timeout("web-api"), successRow: s1),
+            fallback: { WorkingFallback(counter: cRoute, row: s1) },
+            now: { cRoute.now },
+            onFallback: { cRoute.log($0) }
+        )
+        _ = try await routeSource.readStats(ids: ["web-api"])
+        cRoute.setFailPrimary(false)
+        _ = try await routeSource.readStats(ids: ["web-api"])
+        cRoute.setFailPrimary(true)
+        _ = try await routeSource.readStats(ids: ["web-api"])
+        _ = try await routeSource.readStats(ids: ["web-api"])
+        XCTAssertFalse(routeSource.isUsingFallback)
+        _ = try await routeSource.readStats(ids: ["web-api"])
+        XCTAssertTrue(routeSource.isUsingFallback)
+        XCTAssertEqual(cRoute.primaryCalls, 5)
+        _ = try await routeSource.readStats(ids: ["web-api"])
+        XCTAssertEqual(cRoute.primaryCalls, 5)
+        XCTAssertEqual(cRoute.fallbackCalls, 5)
+
         // Per-ID serverError does NOT latch fallback or call CLI fallback.
         let cServerErr = Counter()
         let serverErrSource = FallbackStatsSource(

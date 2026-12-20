@@ -17,7 +17,8 @@ public enum XPCStatsError: Error, LocalizedError, Equatable, Sendable {
     }
 
     /// Whether this error indicates a transport- or schema-level failure that should latch CLI fallback
-    /// until the retry cooldown expires (never true for per-container `.serverError` or a single transient `.timeout`).
+    /// until the retry cooldown expires (never true for per-container `.serverError`; `.timeout` latches only after
+    /// `FallbackStatsSource.timeoutLatchThreshold` consecutive all-timeout reads).
     public var shouldLatchFallback: Bool {
         switch self {
         case .serviceUnavailable, .unknownShape: true
@@ -168,6 +169,9 @@ public struct XPCStatsDeltaTracker: Equatable, Sendable {
 /// is unreachable or a reply cannot be decoded. Logs the fallback once and retries XPC after `retryInterval` (~5 min).
 public final class FallbackStatsSource: StatsSource, @unchecked Sendable {
     public static let defaultRetryInterval: TimeInterval = 300
+    /// Consecutive reads in which every requested ID timed out before fallback latches. The apiserver sends no reply at
+    /// all for a route it does not know, so a renamed or removed `containerStats` route shows up only as timeouts.
+    public static let timeoutLatchThreshold = 3
 
     private let primary: any StatsSource
     private let fallback: @Sendable () -> any StatsSource
@@ -179,6 +183,7 @@ public final class FallbackStatsSource: StatsSource, @unchecked Sendable {
     private let lock = NSLock()
     private var latchedFallbackAt: Date? = nil
     private var didLogFallback = false
+    private var consecutiveTimeouts = 0
 
     public init(
         primary: any StatsSource,
@@ -227,7 +232,9 @@ public final class FallbackStatsSource: StatsSource, @unchecked Sendable {
         }
 
         do {
-            return try await primary.readStats(ids: ids, consumer: consumer)
+            let rows = try await primary.readStats(ids: ids, consumer: consumer)
+            lock.lock(); consecutiveTimeouts = 0; lock.unlock()
+            return rows
         } catch {
             if Task.isCancelled { throw error }
             let xpcError = error as? XPCStatsError
@@ -235,7 +242,16 @@ public final class FallbackStatsSource: StatsSource, @unchecked Sendable {
                 // Per-ID server error (e.g. container stopped/not found) is not an XPC transport failure.
                 throw error
             }
-            let shouldLatch = xpcError?.shouldLatchFallback ?? true
+            var shouldLatch = xpcError?.shouldLatchFallback ?? true
+            if case .timeout = xpcError {
+                lock.lock()
+                consecutiveTimeouts += 1
+                if consecutiveTimeouts >= Self.timeoutLatchThreshold {
+                    consecutiveTimeouts = 0
+                    shouldLatch = true
+                }
+                lock.unlock()
+            }
             recordFallback(latch: shouldLatch, at: now(), message: "Harbor stats: falling back to CLI source (\(error.localizedDescription)).")
             return try await fallback().readStats(ids: ids, consumer: consumer)
         }
@@ -245,6 +261,7 @@ public final class FallbackStatsSource: StatsSource, @unchecked Sendable {
     public func reset() {
         lock.lock()
         latchedFallbackAt = nil
+        consecutiveTimeouts = 0
         lock.unlock()
         onPrimaryReset?()
     }
