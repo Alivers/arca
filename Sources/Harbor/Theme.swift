@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import HarborCore
 
 // Harbor Switchboard "Crisp" theme: high-contrast neutral greys, a single blue accent, and disciplined status tokens.
 // Every color token lives here; views never use literal Color or opacity values.
@@ -1010,9 +1011,9 @@ private struct SBHostTileModifier: ViewModifier {
 
 // MARK: - Row & Surface Modifiers
 
-enum SBHighlightState: Equatable {
-    case normal, selected, related, tracedOrigin, traced
+typealias SBHighlightState = SwitchboardHighlight
 
+extension SBHighlightState {
     var isSelectedStyle: Bool { self == .selected || self == .tracedOrigin }
 }
 

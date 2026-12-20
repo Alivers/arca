@@ -26,13 +26,7 @@ struct SwitchboardToolbar: ToolbarContent {
         }
 
         ToolbarItem(placement: .principal) {
-            NativeToolbarSearchField(
-                text: Binding(get: { store.commandQuery }, set: { store.commandQuery = $0 }),
-                focusRequest: store.commandFocusRequest,
-                store: store
-            )
-            .frame(minWidth: 120, idealWidth: 165, maxWidth: 320)
-            .frame(height: 24)
+            HeaderCommandSearchField()
         }
 
         ToolbarItem(placement: .primaryAction) {
@@ -198,6 +192,21 @@ private final class ToolbarSearchField: NSSearchField {
             onBecomeFirstResponder?()
         }
         return accepted
+    }
+}
+
+/// Isolated toolbar item view so `commandQuery` and `commandFocusRequest` updates do not invalidate `SwitchboardToolbar`.
+private struct HeaderCommandSearchField: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        NativeToolbarSearchField(
+            text: Binding(get: { store.commandQuery }, set: { store.commandQuery = $0 }),
+            focusRequest: store.commandFocusRequest,
+            store: store
+        )
+        .frame(minWidth: 120, idealWidth: 165, maxWidth: 320)
+        .frame(height: 24)
     }
 }
 
@@ -368,7 +377,7 @@ private struct HeaderChangesButton: View {
     var body: some View {
         let unseen = store.unseenChangeCount
         let running = store.runningJobs.count
-        let active = store.deckMode == .changes && store.deckHeight != .min
+        let active = store.isChangesDeckActive
         Button {
             store.openUtility(.changes)
         } label: {
@@ -403,17 +412,18 @@ private struct HeaderDiskButton: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        let overview = store.diskOverview
+        let overview = store.diskOverviewCore
         let reclaimable = overview.reclaimableBytes
         let sizeUnknown = overview.containers.reclaimableSizeUnknown
         let activeFrac = overview.activeFraction
         let reclaimFrac = overview.reclaimableFraction
-        let active = store.deckMode == .disk
+        let active = store.isDiskDeckActive
+        let formattedReclaimable = SystemDiskUsage.formatCompact(reclaimable)
         let labelText: String = {
             if reclaimable > 0 {
                 return sizeUnknown
-                    ? "\(store.formattedReclaimableBytes())+ reclaimable"
-                    : "\(store.formattedReclaimableBytes()) reclaimable"
+                    ? "\(formattedReclaimable)+ reclaimable"
+                    : "\(formattedReclaimable) reclaimable"
             }
             return sizeUnknown ? "Reclaimable" : "Disk clean"
         }()
@@ -573,7 +583,7 @@ private struct HostSegmentedBar: View {
     }
 
     private func segment<Label: View>(id: SwitchboardResourceID, help: String, @ViewBuilder label: @escaping () -> Label) -> some View {
-        let on = store.deckMode == .resource && store.activeTarget == id && store.traceActive
+        let on = store.highlightedHostTarget == id
         return HostSegmentButton(active: on) {
             store.focus(id, forceTrace: true)
         } label: {
@@ -757,7 +767,7 @@ struct HostFabricPopover: View {
 
             // Registry tile
             let regTarget = SwitchboardResourceID.registry(store.registries.first?.hostname ?? "")
-            let regHighlighted = store.deckMode == .resource && store.activeTarget == regTarget && store.traceActive
+            let regHighlighted = store.highlightedHostTarget == regTarget
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Button {
@@ -841,7 +851,7 @@ struct HostFabricPopover: View {
         sub: String,
         @ViewBuilder action: () -> Action
     ) -> some View {
-        let highlighted = store.deckMode == .resource && store.activeTarget == id && store.traceActive
+        let highlighted = store.highlightedHostTarget == id
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Button {
@@ -976,13 +986,13 @@ struct LegendPopover: View {
 
 struct CommandDropdownOverlay: View {
     @Environment(Store.self) private var store
+    let snapshot: CommandDropdownSearch.Snapshot
 
     var body: some View {
-        let q = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parsed = store.parsedCommand
-        let starters = (store.commandStartersOpen && q.isEmpty) ? CommandDropdownSearch.starters(for: store) : []
-        let resources = q.isEmpty ? [] : CommandDropdownSearch.matchingResources(query: q, store: store)
-        let ops = q.isEmpty ? [] : CommandDropdownSearch.matchingOperations(query: q)
+        let parsed = snapshot.parsed
+        let starters = snapshot.starters
+        let resources = snapshot.resources
+        let ops = snapshot.operations
         let showStarters = !starters.isEmpty
 
         let parsedIndex = 0
@@ -1259,20 +1269,37 @@ enum CommandDropdownSearch {
         ]
     }
 
+    struct Snapshot {
+        let parsed: SwitchboardCommandParser.Parsed?
+        let starters: [(phrase: String, cli: String)]
+        let resources: [ResourceHit]
+        let operations: [NativeOperation]
+
+        var isEmpty: Bool {
+            parsed == nil && starters.isEmpty && resources.isEmpty && operations.isEmpty
+        }
+    }
+
+    @MainActor
+    static func snapshot(store: Store) -> Snapshot {
+        let q = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = q.isEmpty ? nil : store.parsedCommand
+        let starters = (store.commandStartersOpen && q.isEmpty) ? starters(for: store) : []
+        let resources = q.isEmpty ? [] : matchingResources(query: q, store: store)
+        let operations = q.isEmpty ? [] : matchingOperations(query: q)
+        return Snapshot(parsed: parsed, starters: starters, resources: resources, operations: operations)
+    }
+
     @MainActor
     static func entries(store: Store) -> [DropdownItem] {
-        let q = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let snap = snapshot(store: store)
         var items: [DropdownItem] = []
-        if let parsed = store.parsedCommand {
+        if let parsed = snap.parsed {
             items.append(.parsed(parsed))
         }
-        if store.commandStartersOpen && q.isEmpty {
-            items += starters(for: store).map { .starter(phrase: $0.phrase, cli: $0.cli) }
-        }
-        if !q.isEmpty {
-            items += matchingResources(query: q, store: store).map(DropdownItem.resource)
-            items += matchingOperations(query: q).map(DropdownItem.operation)
-        }
+        items += snap.starters.map { .starter(phrase: $0.phrase, cli: $0.cli) }
+        items += snap.resources.map(DropdownItem.resource)
+        items += snap.operations.map(DropdownItem.operation)
         return items
     }
 
@@ -1385,9 +1412,17 @@ enum CommandDropdownSearch {
     static func matchingOperations(query: String) -> [NativeOperation] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
-        return Array(NativeOperation.all.filter {
-            $0.title.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) || $0.group.localizedCaseInsensitiveContains(q)
-        }.prefix(5))
+        var hits: [NativeOperation] = []
+        hits.reserveCapacity(5)
+        for op in NativeOperation.all {
+            if op.title.localizedCaseInsensitiveContains(q)
+                || op.id.localizedCaseInsensitiveContains(q)
+                || op.group.localizedCaseInsensitiveContains(q) {
+                hits.append(op)
+                if hits.count == 5 { break }
+            }
+        }
+        return hits
     }
 }
 

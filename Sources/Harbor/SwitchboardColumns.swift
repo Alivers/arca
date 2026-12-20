@@ -7,94 +7,106 @@ import HarborCore
 struct SwitchboardColumnsView: View {
     @Environment(Store.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let availableWidth: CGFloat
 
     private let railWidth: CGFloat = 38
     private let columnGutter: CGFloat = 16
     private let outerPadding: CGFloat = 12
 
     var body: some View {
-        GeometryReader { geo in
-            let widths = store.columnLayout.widths(
-                totalWidth: Double(geo.size.width),
-                railWidth: Double(railWidth),
-                columnGutter: Double(columnGutter),
-                outerPadding: Double(outerPadding)
-            )
-            ZStack(alignment: .bottomTrailing) {
-                HStack(spacing: columnGutter) {
-                    if store.containersCollapsed {
-                        CollapsedColumnRail(
-                            label: "01 · Containers (\(store.containers.count))",
-                            expandSymbol: "chevron.right.2",
-                            hasFault: store.containers.contains { SwitchboardFault.containerCauseText(state: $0.state) != nil }
-                        ) { store.toggleColumn(.containers) }
-                            .frame(width: railWidth)
-                    } else {
-                        NetworksContainersColumn()
-                            .frame(width: widths.containers)
-                    }
-
-                    if store.storageCollapsed {
-                        CollapsedColumnRail(
-                            label: "02 · Volumes & Images",
-                            expandSymbol: "chevron.right.2",
-                            hasFault: false
-                        ) { store.toggleColumn(.storage) }
-                            .frame(width: railWidth)
-                    } else {
-                        VolumesImagesColumn()
-                            .frame(width: widths.storage)
-                    }
-
-                    if store.clustersCollapsed {
-                        CollapsedColumnRail(
-                            label: "03 · Clusters & VMs",
-                            expandSymbol: "chevron.left.2",
-                            hasFault: store.clusters.contains { $0.state == .degraded }
-                        ) { store.toggleColumn(.clusters) }
-                            .frame(width: railWidth)
-                    } else {
-                        ClustersMachinesColumn()
-                            .frame(width: widths.clusters)
-                    }
+        let widths = store.columnLayout.widths(
+            totalWidth: Double(availableWidth),
+            railWidth: Double(railWidth),
+            columnGutter: Double(columnGutter),
+            outerPadding: Double(outerPadding)
+        )
+        ZStack(alignment: .bottomTrailing) {
+            HStack(spacing: columnGutter) {
+                if store.containersCollapsed {
+                    CollapsedColumnRail(
+                        column: .containers,
+                        label: "01 · Containers (\(store.containers.count))",
+                        expandSymbol: "chevron.right.2",
+                        hasFault: store.containers.contains { SwitchboardFault.containerCauseText(state: $0.state) != nil }
+                    )
+                        .frame(width: railWidth)
+                } else {
+                    NetworksContainersColumn()
+                        .frame(width: widths.containers)
                 }
-                .padding(.horizontal, outerPadding)
-                .frame(width: geo.size.width, height: geo.size.height)
-                .background(Color.sbCanvas)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: store.containersCollapsed)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: store.storageCollapsed)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: store.clustersCollapsed)
 
-                // Toast lives inside the columns container, structurally above the Trace bar / Deck.
-                if let toast = store.toastMessage {
-                    GlassEffectContainer {
-                        HStack(spacing: 8) {
-                            Circle().fill(Color.sbAccent).frame(width: 7, height: 7)
-                                .accessibilityHidden(true)
-                            Text(toast)
-                                .font(SBFont.button)
-                                .foregroundStyle(Color.sbInk)
-                                .lineLimit(1)
-                            Button {
-                                store.clearToast()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(Color.sbInk2)
-                                    .padding(.horizontal, 2)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Dismiss status message")
-                        }
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .sbGlassSurface(in: Capsule(), tint: .sbAccentSoft, fallbackFill: .sbSurface, fallbackStroke: .sbAccentLine)
-                    }
-                    .shadow(color: Color.sbShadow, radius: 14, y: 6)
-                    .padding(.trailing, 14).padding(.bottom, 10)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    .accessibilityIdentifier("switchboard.toast")
+                if store.storageCollapsed {
+                    CollapsedColumnRail(
+                        column: .storage,
+                        label: "02 · Volumes & Images",
+                        expandSymbol: "chevron.right.2",
+                        hasFault: false
+                    )
+                        .frame(width: railWidth)
+                } else {
+                    VolumesImagesColumn()
+                        .frame(width: widths.storage)
+                }
+
+                if store.clustersCollapsed {
+                    CollapsedColumnRail(
+                        column: .clusters,
+                        label: "03 · Clusters & VMs",
+                        expandSymbol: "chevron.left.2",
+                        hasFault: store.clusters.contains { $0.state == .degraded }
+                    )
+                        .frame(width: railWidth)
+                } else {
+                    ClustersMachinesColumn()
+                        .frame(width: widths.clusters)
                 }
             }
+            .padding(.horizontal, outerPadding)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.sbCanvas)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: store.containersCollapsed)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: store.storageCollapsed)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: store.clustersCollapsed)
+
+            SwitchboardToastOverlay()
+        }
+    }
+}
+
+/// Isolated toast overlay so showing or clearing a toast never re-evaluates the three columns;
+/// animation stays on `SwitchboardShellContent` at the original window-content scope.
+private struct SwitchboardToastOverlay: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        // Toast lives inside the columns container, structurally above the Trace bar / Deck.
+        if let toast = store.toastMessage {
+            GlassEffectContainer {
+                HStack(spacing: 8) {
+                    Circle().fill(Color.sbAccent).frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Text(toast)
+                        .font(SBFont.button)
+                        .foregroundStyle(Color.sbInk)
+                        .lineLimit(1)
+                    Button {
+                        store.clearToast()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color.sbInk2)
+                            .padding(.horizontal, 2)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss status message")
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .sbGlassSurface(in: Capsule(), tint: .sbAccentSoft, fallbackFill: .sbSurface, fallbackStroke: .sbAccentLine)
+            }
+            .shadow(color: Color.sbShadow, radius: 14, y: 6)
+            .padding(.trailing, 14).padding(.bottom, 10)
+            .transition(.opacity.combined(with: .move(edge: .bottom)))
+            .accessibilityIdentifier("switchboard.toast")
         }
     }
 }
@@ -102,14 +114,15 @@ struct SwitchboardColumnsView: View {
 // MARK: - Collapsed 38 pt Vertical Rail
 
 private struct CollapsedColumnRail: View {
+    @Environment(Store.self) private var store
+    let column: SwitchboardColumn
     let label: String
     let expandSymbol: String
     let hasFault: Bool
-    let onExpand: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
-            Button(action: onExpand) {
+            Button { store.toggleColumn(column) } label: {
                 Image(systemName: expandSymbol)
                     .font(.system(size: 10, weight: .semibold))
                     .symbolRenderingMode(.hierarchical)
@@ -137,7 +150,7 @@ private struct CollapsedColumnRail: View {
             fallbackFill: .sbWell,
             fallbackStroke: .sbHairline
         )
-        .sbRowTap(cornerRadius: 10, onExpand)
+        .sbRowTap(cornerRadius: 10) { store.toggleColumn(column) }
         .padding(.vertical, 6)
     }
 }
@@ -145,11 +158,12 @@ private struct CollapsedColumnRail: View {
 // MARK: - Shared Column Header & Visual Highlight Helpers
 
 private struct ColumnHeaderBar<LeadingExtra: View>: View {
+    @Environment(Store.self) private var store
+    let column: SwitchboardColumn
     let title: String
     let meta: String
     var shortMeta: String? = nil
     let collapseHelp: String
-    let onCollapse: () -> Void
     @ViewBuilder var leadingExtra: () -> LeadingExtra
 
     var body: some View {
@@ -177,7 +191,7 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
                 Spacer(minLength: 4)
             }
 
-            Button(action: onCollapse) {
+            Button { store.toggleColumn(column) } label: {
                 Image(systemName: "chevron.left.2")
                     .font(.system(size: 9.5, weight: .semibold))
                     .symbolRenderingMode(.hierarchical)
@@ -204,42 +218,23 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
     }
 }
 
-extension Store {
-    /// `labels` is set for containers: a `label:` query (`ContainerLabelFilter.query`) matches only containers.
-    func visualState(for id: SwitchboardResourceID, searchableFields: [String] = [], labels: [String: String]? = nil)
-        -> (highlight: SBHighlightState, opacity: Double, relation: String?, isSelected: Bool)
-    {
-        let isFocused = deckMode == .resource && activeTarget == id
-        let trace = activeTrace
-        let rel = trace?.relations[id]
-        let isTraced = trace != nil && (trace?.origin == id || rel != nil)
+private func compactImageDisplayName(_ image: ImageRow) -> String {
+    let parts = ImageReference.displayParts(image.reference, digest: image.digest)
+    return parts.isDigestBadge ? parts.name : "\(parts.name):\(parts.badge)"
+}
 
-        let raw = commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let q = raw.lowercased()
-        let labelFilters = ContainerLabelFilter.query(raw)
-        let filterByQuery = labelFilters != nil || (!q.isEmpty && parsedCommand == nil)
-        let qHit: Bool = if let labelFilters {
-            labels.map { ContainerLabelFilter.matches($0, all: labelFilters) } ?? false
-        } else {
-            filterByQuery ? searchableFields.contains { $0.lowercased().contains(q) } : false
-        }
+private func containerStatusKind(_ container: ContainerRow, engineRunning: Bool) -> SBStatusKind {
+    guard engineRunning else { return .idle }
+    if SwitchboardFault.containerCauseText(state: container.state) != nil { return .bad }
+    return container.running ? .ok : .idle
+}
 
-        let dimmed: Bool = if filterByQuery { !qHit } else if trace != nil { !isTraced } else { false }
-        let isRelated = trace == nil && !filterByQuery && relatedSelectedStorage.contains(id)
-
-        let isTraceOrigin = trace?.origin == id
-        let highlight: SBHighlightState = if isFocused && isTraceOrigin {
-            .tracedOrigin
-        } else if isFocused {
-            .selected
-        } else if isTraced || qHit {
-            .traced
-        } else if isRelated {
-            .related
-        } else {
-            .normal
-        }
-        return (highlight, dimmed ? 0.40 : 1.0, rel, isFocused)
+private func clusterStatusKind(_ cluster: ClusterRecord, engineRunning: Bool) -> SBStatusKind {
+    guard engineRunning else { return .idle }
+    switch cluster.state {
+    case .running: return .ok
+    case .degraded: return .warn
+    case .stopped: return .idle
     }
 }
 
@@ -255,13 +250,12 @@ private struct NetworksContainersColumn: View {
 
         VStack(spacing: 0) {
             ColumnHeaderBar(
+                column: .containers,
                 title: "01 · Networks & Containers",
                 meta: "\(upCount)/\(totalCount) running",
                 shortMeta: "\(upCount)/\(totalCount)",
                 collapseHelp: "Collapse Networks & Containers"
             ) {
-                store.toggleColumn(.containers)
-            } leadingExtra: {
                 SBSegmentedGroup {
                     SBSegmentButton(label: "All \(totalCount)", active: store.containerFilter == .all) { store.containerFilter = .all }
                     SBSegmentButton(label: "Up \(upCount)", active: store.containerFilter == .up) { store.containerFilter = .up }
@@ -317,7 +311,6 @@ private struct NetworksContainersColumn: View {
 private struct NetworkRailSection: View {
     @Environment(Store.self) private var store
     let network: NetworkRecord
-    @FocusState private var headerFocused: Bool
 
     var body: some View {
         let allMembers = store.containers(on: network.name)
@@ -325,112 +318,31 @@ private struct NetworkRailSection: View {
         let upInNet = allMembers.filter(\.running).count
         let folded = store.foldedNetworks.contains(network.name)
 
-        let netID = SwitchboardResourceID.network(network.name)
-        let trace = store.activeTrace
-        let netTraced = trace?.origin == netID || trace?.relations[netID] != nil
-        let netSelected = store.deckMode == .resource && store.activeTarget == netID
-        let childTraced = members.contains { c in
-            let cid = SwitchboardResourceID.container(c.id)
-            return trace?.origin == cid || trace?.relations[cid] != nil
-        }
-        let q = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dimmed = trace != nil && !netTraced && !childTraced && q.isEmpty
+        let visCtx = store.visualContext
+        let netVis = visCtx.networkState(name: network.name, memberContainerIDs: members.map(\.id))
 
-        let railColor: Color = netTraced ? .sbAccent : .sbRail
-        let labelColor: Color = netTraced ? .sbAccent : .sbInk
-        let headerBg: Color = netTraced ? .sbAccentSoft : (netSelected ? .sbSelected : .clear)
+        let railColor: Color = netVis.isTraced ? .sbAccent : .sbRail
         let summaryText = "\(upInNet)/\(allMembers.count) up"
         let ipPoolText = network.ipPoolLabel(used: store.ipv4Leases(on: network))
         let liveNetRate = store.networkLiveRate(for: network.name)
         let rateChipText = NetworkTrafficAggregator.headerRateChip(rxBytesPerSec: liveNetRate.rx, txBytesPerSec: liveNetRate.tx)
         let rateChipHelp = "Live traffic: ↓\(StatsHistory.formatRate(liveNetRate.rx)) ↑\(StatsHistory.formatRate(liveNetRate.tx))"
+        let netBusy = !network.isBuiltin && store.isBusy("network " + network.name)
+        let engineRunning = store.engine.isRunning
+        let imageMetaByID = store.containerImageMeta
+        let liveMetrics = store.liveMetrics
 
         VStack(alignment: .leading, spacing: 4) {
-            // Clean network header line (no dashed box or kind tag)
-            HStack(spacing: 6) {
-                Button {
-                    store.toggleNetworkFold(network.name)
-                } label: {
-                    Image(systemName: folded ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 10)
-                }
-                .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
-                .fixedSize()
-                .help(folded ? "Expand \(network.name) network" : "Collapse \(network.name) network")
-                .accessibilityLabel(folded ? "Expand \(network.name) network" : "Collapse \(network.name) network")
-
-                Button {
-                    store.selectNetwork(network.name)
-                } label: {
-                    ViewThatFits(in: .horizontal) {
-                        if let rateChipText {
-                            networkHeaderContent(
-                                netTraced: netTraced,
-                                labelColor: labelColor,
-                                summaryText: summaryText,
-                                ipPoolText: ipPoolText,
-                                rateChipText: rateChipText,
-                                rateChipHelp: rateChipHelp,
-                                allowNameTruncation: false
-                            )
-                        }
-                        networkHeaderContent(
-                            netTraced: netTraced,
-                            labelColor: labelColor,
-                            summaryText: summaryText,
-                            ipPoolText: ipPoolText,
-                            rateChipText: nil,
-                            rateChipHelp: nil,
-                            allowNameTruncation: false
-                        )
-                        networkHeaderContent(
-                            netTraced: netTraced,
-                            labelColor: labelColor,
-                            summaryText: summaryText,
-                            ipPoolText: nil,
-                            rateChipText: nil,
-                            rateChipHelp: nil,
-                            allowNameTruncation: true
-                        )
-                    }
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .focused($headerFocused)
-                .focusEffectDisabled()
-                .accessibilityHint("Opens network overview and toggles trace")
-
-                Button("+ Run") {
-                    store.openCreate(mode: .run, network: network.name)
-                }
-                .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
-                .fixedSize()
-                .help("Run container on \(network.name) network")
-            }
-            .padding(.horizontal, 2)
-            .frame(minHeight: 24)
-            .background(headerBg, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .sbFocusRing(headerFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .sbRowTap { store.selectNetwork(network.name) }
-            .contextMenu {
-                Button("Overview") { store.focus(netID, subTab: .overview, forceTrace: true) }
-                Button("Trace network") { store.traceNetwork(network.name) }
-                Button("Inspect network") { store.focus(netID, subTab: .inspect, forceTrace: true) }
-                Button("Run container on \(network.name)") { store.openCreate(mode: .run, network: network.name) }
-                Divider()
-                Button("Create network…") { store.present(.createNetwork) }
-                if !network.isBuiltin {
-                    let netBusy = store.isBusy("network " + network.name)
-                    Button("Delete network…", role: .destructive) {
-                        store.confirm(title: "Delete network \(network.name)?", message: "Containers attached to this network must disconnect first.", confirmTitle: "Delete", destructive: true) {
-                            store.deleteNetwork(network.name)
-                        }
-                    }
-                    .disabled(netBusy)
-                }
-            }
+            NetworkHeaderRow(
+                network: network,
+                folded: folded,
+                visualState: netVis,
+                summaryText: summaryText,
+                ipPoolText: ipPoolText,
+                rateChipText: rateChipText,
+                rateChipHelp: rateChipHelp,
+                busy: netBusy
+            )
 
             if !folded {
                 if members.isEmpty {
@@ -446,7 +358,24 @@ private struct NetworkRailSection: View {
                                     .fill(Color.sbHairline)
                                     .frame(height: 1)
                             }
-                            ContainerRowCard(container: ctr, networkName: network.name)
+                            let id = SwitchboardResourceID.container(ctr.id)
+                            let netAddress = ctr.details?.networks.first { $0.name == network.name }?.address ?? ""
+                            let vis = visCtx.rowState(
+                                for: id,
+                                searchableFields: [ctr.name, ctr.image, ctr.state, ctr.ports, network.name, netAddress, "ctr"],
+                                labels: ctr.details?.labels ?? [:]
+                            )
+                            let meta = imageMetaByID[ctr.id]
+                            ContainerRowCard(
+                                container: ctr,
+                                networkName: network.name,
+                                visualState: vis,
+                                statusKind: containerStatusKind(ctr, engineRunning: engineRunning),
+                                metric: ctr.running ? liveMetrics[ctr.id] : nil,
+                                imageShortName: meta?.shortName ?? "",
+                                matchingImageRef: meta?.matchingReference,
+                                busy: store.isBusy(ctr.id)
+                            )
                         }
                     }
                     .padding(.leading, 18)
@@ -460,7 +389,124 @@ private struct NetworkRailSection: View {
                 }
             }
         }
-        .opacity(dimmed ? 0.44 : 1.0)
+        .opacity(netVis.opacity)
+    }
+
+    private func matchesFilter(_ c: ContainerRow) -> Bool {
+        switch store.containerFilter {
+        case .all: true
+        case .up: c.running
+        case .issues: SwitchboardFault.containerCauseText(state: c.state) != nil
+        case .ports: !c.portMappings.isEmpty
+        }
+    }
+}
+
+/// Isolated network header row taking only Equatable inputs so selection changes between containers on the same network
+/// do not re-evaluate `ViewThatFits` when the network's own header state is unchanged.
+private struct NetworkHeaderRow: View {
+    @Environment(Store.self) private var store
+    let network: NetworkRecord
+    let folded: Bool
+    let visualState: SwitchboardNetworkVisualState
+    let summaryText: String
+    let ipPoolText: String?
+    let rateChipText: String?
+    let rateChipHelp: String
+    let busy: Bool
+    @FocusState private var headerFocused: Bool
+
+    var body: some View {
+        let netID = SwitchboardResourceID.network(network.name)
+        let netTraced = visualState.isTraced
+        let netSelected = visualState.isSelected
+        let labelColor: Color = netTraced ? .sbAccent : .sbInk
+        let headerBg: Color = netTraced ? .sbAccentSoft : (netSelected ? .sbSelected : .clear)
+
+        // Clean network header line (no dashed box or kind tag)
+        HStack(spacing: 6) {
+            Button {
+                store.toggleNetworkFold(network.name)
+            } label: {
+                Image(systemName: folded ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 10)
+            }
+            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+            .fixedSize()
+            .help(folded ? "Expand \(network.name) network" : "Collapse \(network.name) network")
+            .accessibilityLabel(folded ? "Expand \(network.name) network" : "Collapse \(network.name) network")
+
+            Button {
+                store.selectNetwork(network.name)
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    if let rateChipText {
+                        networkHeaderContent(
+                            netTraced: netTraced,
+                            labelColor: labelColor,
+                            summaryText: summaryText,
+                            ipPoolText: ipPoolText,
+                            rateChipText: rateChipText,
+                            rateChipHelp: rateChipHelp,
+                            allowNameTruncation: false
+                        )
+                    }
+                    networkHeaderContent(
+                        netTraced: netTraced,
+                        labelColor: labelColor,
+                        summaryText: summaryText,
+                        ipPoolText: ipPoolText,
+                        rateChipText: nil,
+                        rateChipHelp: nil,
+                        allowNameTruncation: false
+                    )
+                    networkHeaderContent(
+                        netTraced: netTraced,
+                        labelColor: labelColor,
+                        summaryText: summaryText,
+                        ipPoolText: nil,
+                        rateChipText: nil,
+                        rateChipHelp: nil,
+                        allowNameTruncation: true
+                    )
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .focused($headerFocused)
+            .focusEffectDisabled()
+            .accessibilityHint("Opens network overview and toggles trace")
+
+            Button("+ Run") {
+                store.openCreate(mode: .run, network: network.name)
+            }
+            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+            .fixedSize()
+            .help("Run container on \(network.name) network")
+        }
+        .padding(.horizontal, 2)
+        .frame(minHeight: 24)
+        .background(headerBg, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .sbFocusRing(headerFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .sbRowTap { store.selectNetwork(network.name) }
+        .contextMenu {
+            Button("Overview") { store.focus(netID, subTab: .overview, forceTrace: true) }
+            Button("Trace network") { store.traceNetwork(network.name) }
+            Button("Inspect network") { store.focus(netID, subTab: .inspect, forceTrace: true) }
+            Button("Run container on \(network.name)") { store.openCreate(mode: .run, network: network.name) }
+            Divider()
+            Button("Create network…") { store.present(.createNetwork) }
+            if !network.isBuiltin {
+                Button("Delete network…", role: .destructive) {
+                    store.confirm(title: "Delete network \(network.name)?", message: "Containers attached to this network must disconnect first.", confirmTitle: "Delete", destructive: true) {
+                        store.deleteNetwork(network.name)
+                    }
+                }
+                .disabled(busy)
+            }
+        }
     }
 
     @ViewBuilder
@@ -531,21 +577,18 @@ private struct NetworkRailSection: View {
                 .layoutPriority(2)
         }
     }
-
-    private func matchesFilter(_ c: ContainerRow) -> Bool {
-        switch store.containerFilter {
-        case .all: true
-        case .up: c.running
-        case .issues: SwitchboardFault.containerCauseText(state: c.state) != nil
-        case .ports: !c.portMappings.isEmpty
-        }
-    }
 }
 
 private struct ContainerRowCard: View {
     @Environment(Store.self) private var store
     let container: ContainerRow
     let networkName: String
+    let visualState: SwitchboardRowVisualState
+    let statusKind: SBStatusKind
+    let metric: ContainerMetricSample?
+    let imageShortName: String
+    let matchingImageRef: String?
+    let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
 
@@ -553,7 +596,6 @@ private struct ContainerRowCard: View {
         let id = SwitchboardResourceID.container(container.id)
         let faultCause = SwitchboardFault.containerCauseText(state: container.state)
         let bad = faultCause != nil
-        let busy = store.isBusy(container.id)
         let netInfo = container.details?.networks.first { $0.name == networkName }
         let (stateOrIP, isMonoIP): (String, Bool) = {
             if let faultCause { return (faultCause, false) }
@@ -569,24 +611,16 @@ private struct ContainerRowCard: View {
         }()
         let metricText: String = {
             // A faulted row already shows its state in place of the address, so the metric keeps the resources.
-            if let live = store.liveMetrics[container.id], container.running { return live.compactLabel }
+            if let metric, container.running { return metric.compactLabel }
             let parts = container.status.components(separatedBy: " · ")
             return parts.prefix(2).joined(separator: " · ")
         }()
         let firstPort = container.portMappings.first(where: { $0.url != nil })
         let mounts = (container.details?.mounts ?? []).filter { $0.kind == "volume" && !$0.source.isEmpty }
         let dnsAlias = netInfo?.aliases.first ?? ""
-        let matchingImg = store.images.first { ImageReference.sameImage($0.reference, container.image) }
-        let imgDisplay = ImageReference.displayParts(container.image, digest: matchingImg?.digest ?? "")
-        let imgShort = imgDisplay.isDigestBadge ? imgDisplay.name : "\(imgDisplay.name):\(imgDisplay.badge)"
-
-        let vis = store.visualState(
-            for: id,
-            searchableFields: [container.name, container.image, container.state, container.ports, networkName, netInfo?.address ?? "", "ctr"],
-            labels: container.details?.labels ?? [:]
-        )
+        let vis = visualState
         let showSecondary = hovering || rowFocused || vis.isSelected
-        let metaItems = buildMetaItems(mounts: mounts, imgShort: imgShort, matchingImg: matchingImg, dnsAlias: dnsAlias, containerID: id)
+        let metaItems = buildMetaItems(mounts: mounts, imgShort: imageShortName, matchingImageRef: matchingImageRef, dnsAlias: dnsAlias, containerID: id)
 
         VStack(alignment: .leading, spacing: 4) {
             // Line 1: Status glyph + SF Pro 13 pt medium name + IP/state + sparkline + metrics + actions
@@ -595,7 +629,7 @@ private struct ContainerRowCard: View {
                     store.focus(id)
                 } label: {
                     HStack(spacing: 6) {
-                        SBStatusGlyph(status: store.statusKind(for: id), size: 8.5)
+                        SBStatusGlyph(status: statusKind, size: 8.5)
                         Text(container.name)
                             .font(SBFont.rowName)
                             .foregroundStyle(Color.sbInk)
@@ -615,7 +649,7 @@ private struct ContainerRowCard: View {
                 .focused($rowFocused)
                 .focusEffectDisabled()
 
-                if container.running, let hist = store.liveMetrics[container.id]?.history, hist.count >= 2 {
+                if container.running, let hist = metric?.history, hist.count >= 2 {
                     SBSparkline(points: hist, color: .sbOk)
                 }
 
@@ -733,7 +767,7 @@ private struct ContainerRowCard: View {
     private func buildMetaItems(
         mounts: [ContainerDetails.Mount],
         imgShort: String,
-        matchingImg: ImageRow?,
+        matchingImageRef: String?,
         dnsAlias: String,
         containerID: SwitchboardResourceID
     ) -> [InlineMetaItem] {
@@ -751,8 +785,8 @@ private struct ContainerRowCard: View {
                 label: imgShort,
                 truncation: .middle,
                 action: {
-                    if let matchingImg {
-                        store.focus(.image(matchingImg.reference), forceTrace: true)
+                    if let matchingImageRef {
+                        store.focus(.image(matchingImageRef), forceTrace: true)
                     } else {
                         store.focus(containerID, subTab: .overview, rememberSubTab: false, forceTrace: true)
                     }
@@ -803,13 +837,12 @@ private struct ClustersMachinesColumn: View {
                 ? "\(store.runningClusterNodes)/\(store.totalClusterNodes) k8s"
                 : "\(store.runningMachinesCount)/\(store.machines.count) VM"
             ColumnHeaderBar(
+                column: .clusters,
                 title: "03 · Clusters & VMs",
                 meta: "\(store.runningClusterNodes)/\(store.totalClusterNodes) k8s · \(store.runningMachinesCount)/\(store.machines.count) VM",
                 shortMeta: shortClusterMeta,
                 collapseHelp: "Collapse Clusters & VMs"
             ) {
-                store.toggleColumn(.clusters)
-            } leadingExtra: {
                 EmptyView()
             }
 
@@ -849,11 +882,7 @@ private struct ClustersMachinesColumn: View {
                             .background(Color.sbWell, in: ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true))
                             .containerShape(.rect(cornerRadius: 8))
                         } else {
-                            VStack(alignment: .leading, spacing: 12) {
-                                ForEach(store.clusters) { cluster in
-                                    ClusterCardView(cluster: cluster)
-                                }
-                            }
+                            ClustersSectionList(clusters: store.clusters)
                         }
                     }
 
@@ -899,16 +928,7 @@ private struct ClustersMachinesColumn: View {
                             .background(Color.sbWell, in: ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true))
                             .containerShape(.rect(cornerRadius: 8))
                         } else {
-                            VStack(spacing: 2) {
-                                ForEach(Array(store.machines.enumerated()), id: \.element.id) { idx, vm in
-                                    if idx > 0 {
-                                        Rectangle()
-                                            .fill(Color.sbHairline)
-                                            .frame(height: 1)
-                                    }
-                                    MachineRowCard(machine: vm)
-                                }
-                            }
+                            MachinesSectionList(machines: store.machines)
                         }
                     }
                 }
@@ -921,124 +941,164 @@ private struct ClustersMachinesColumn: View {
     }
 }
 
-private struct ClusterCardView: View {
+private struct ClustersSectionList: View {
+    @Environment(Store.self) private var store
+    let clusters: [ClusterRecord]
+
+    var body: some View {
+        let visCtx = store.visualContext
+        let engineRunning = store.engine.isRunning
+        let nodeSpecs = store.clusterNodeSpecs
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(clusters) { cluster in
+                let id = SwitchboardResourceID.cluster(cluster.name)
+                let clusterVis = visCtx.rowState(
+                    for: id,
+                    searchableFields: [cluster.name, cluster.kubernetesVersion, cluster.stateText, "clu", "k8s"]
+                )
+                let clusterTraced = clusterVis.highlight == .tracedOrigin || clusterVis.highlight == .traced
+                VStack(alignment: .leading, spacing: 4) {
+                    ClusterHeaderRow(
+                        cluster: cluster,
+                        visualState: clusterVis,
+                        statusKind: clusterStatusKind(cluster, engineRunning: engineRunning),
+                        busy: store.isBusy("cluster " + cluster.name)
+                    )
+
+                    // Nodes as plain rows under a thin 1 pt secondary left rail (matching networks)
+                    VStack(spacing: 2) {
+                        ForEach(Array(cluster.nodes.enumerated()), id: \.element.id) { idx, node in
+                            if idx > 0 {
+                                Rectangle()
+                                    .fill(Color.sbHairline)
+                                    .frame(height: 1)
+                            }
+                            let nodeID = SwitchboardResourceID.clusterNode(cluster: cluster.name, node: node.name)
+                            let nodeVis = visCtx.rowState(
+                                for: nodeID,
+                                searchableFields: [node.name, cluster.name, node.roleText, node.state, "node"]
+                            )
+                            let nodeStatus: SBStatusKind = engineRunning ? (node.running ? .ok : .bad) : .idle
+                            ClusterNodeRow(
+                                clusterName: cluster.name,
+                                node: node,
+                                spec: nodeSpecs[node.name] ?? "",
+                                statusKind: nodeStatus,
+                                visualState: nodeVis
+                            )
+                        }
+                    }
+                    .padding(.leading, 20)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(clusterTraced ? Color.sbAccent : Color.sbRail)
+                            .frame(width: 1)
+                            .padding(.leading, 13)
+                            .padding(.vertical, 4)
+                    }
+
+                    Text("Nodes support logs, stats, inspect & shell only")
+                        .font(SBFont.secondary)
+                        .foregroundStyle(Color.sbInk2)
+                        .padding(.leading, 29)
+                        .padding(.top, 2)
+                }
+            }
+        }
+    }
+}
+
+private struct ClusterHeaderRow: View {
     @Environment(Store.self) private var store
     let cluster: ClusterRecord
+    let visualState: SwitchboardRowVisualState
+    let statusKind: SBStatusKind
+    let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
 
     var body: some View {
         let id = SwitchboardResourceID.cluster(cluster.name)
         let degraded = cluster.state == .degraded
-        let busy = store.isBusy("cluster " + cluster.name)
-        let vis = store.visualState(for: id, searchableFields: [cluster.name, cluster.kubernetesVersion, cluster.stateText, "clu", "k8s"])
+        let vis = visualState
         let stateColor: Color = cluster.state == .running ? .sbOk : (degraded ? .sbWarn : .sbInk2)
-        let clusterTraced = vis.highlight == .tracedOrigin || vis.highlight == .traced
 
+        // Cluster header block (no outer card box; degraded summary stays here)
         VStack(alignment: .leading, spacing: 4) {
-            // Cluster header block (no outer card box; degraded summary stays here)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Button {
-                        store.focus(id)
-                    } label: {
-                        HStack(spacing: 6) {
-                            SBStatusGlyph(status: store.statusKind(for: id), size: 8.5)
-                            Text(cluster.name)
-                                .font(SBFont.rowName)
-                                .foregroundStyle(Color.sbInk)
-                                .lineLimit(1)
-                            if !cluster.kubernetesVersion.isEmpty {
-                                Text(cluster.kubernetesVersion)
-                                    .font(SBFont.monoSmall)
-                                    .foregroundStyle(Color.sbInk2)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 4)
-                        }
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .focused($rowFocused)
-                    .focusEffectDisabled()
-
-                    if hovering || rowFocused || vis.isSelected {
-                        Button("Delete") {
-                            store.confirm(title: "Delete cluster \(cluster.name)?", message: "Deletes the cluster and all its node containers.", confirmTitle: "Delete", destructive: true) {
-                                store.deleteCluster(cluster.name)
-                            }
-                        }
-                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                        .disabled(busy)
-                    }
-
-                    Button("Kubeconfig") { store.writeKubeconfig(cluster: cluster.name) }
-                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                        .disabled(busy)
-                }
-                .frame(minHeight: 22)
-
-                HStack(spacing: 0) {
-                    Text(cluster.stateText)
-                        .font(degraded ? SBFont.secondaryMedium : SBFont.secondary)
-                        .foregroundStyle(stateColor)
-                        .lineLimit(1)
-                        .fixedSize()
-                    if cluster.sharedImageStore {
-                        Text(" · shared store")
-                            .font(SBFont.secondary)
-                            .foregroundStyle(Color.sbInk2)
+            HStack(spacing: 6) {
+                Button {
+                    store.focus(id)
+                } label: {
+                    HStack(spacing: 6) {
+                        SBStatusGlyph(status: statusKind, size: 8.5)
+                        Text(cluster.name)
+                            .font(SBFont.rowName)
+                            .foregroundStyle(Color.sbInk)
                             .lineLimit(1)
+                        if !cluster.kubernetesVersion.isEmpty {
+                            Text(cluster.kubernetesVersion)
+                                .font(SBFont.monoSmall)
+                                .foregroundStyle(Color.sbInk2)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
                     }
-                    Spacer(minLength: 0)
+                    .contentShape(.rect)
                 }
-                .padding(.leading, 14.5)
+                .buttonStyle(.plain)
+                .focused($rowFocused)
+                .focusEffectDisabled()
 
-                if let rel = vis.relation {
-                    SBRelationTag(text: rel)
-                        .padding(.leading, 14.5)
-                }
-            }
-            .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 5)
-            .sbRowTap { store.focus(id) }
-            .opacity(vis.opacity)
-            .onHover { hovering = $0 }
-            .contextMenu {
-                Button("Write kubeconfig") { store.writeKubeconfig(cluster: cluster.name) }.disabled(busy)
-                Button("Inspect cluster JSON") { store.focus(id, subTab: .inspect, forceTrace: true) }
-                Divider()
-                Button("Delete cluster…", role: .destructive) {
-                    store.confirm(title: "Delete cluster \(cluster.name)?", message: "Deletes the cluster and all its node containers.", confirmTitle: "Delete", destructive: true) {
-                        store.deleteCluster(cluster.name)
+                if hovering || rowFocused || vis.isSelected {
+                    Button("Delete") {
+                        store.confirm(title: "Delete cluster \(cluster.name)?", message: "Deletes the cluster and all its node containers.", confirmTitle: "Delete", destructive: true) {
+                            store.deleteCluster(cluster.name)
+                        }
                     }
-                }.disabled(busy)
-            }
-
-            // Nodes as plain rows under a thin 1 pt secondary left rail (matching networks)
-            VStack(spacing: 2) {
-                ForEach(Array(cluster.nodes.enumerated()), id: \.element.id) { idx, node in
-                    if idx > 0 {
-                        Rectangle()
-                            .fill(Color.sbHairline)
-                            .frame(height: 1)
-                    }
-                    ClusterNodeRow(clusterName: cluster.name, node: node)
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .disabled(busy)
                 }
-            }
-            .padding(.leading, 20)
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(clusterTraced ? Color.sbAccent : Color.sbRail)
-                    .frame(width: 1)
-                    .padding(.leading, 13)
-                    .padding(.vertical, 4)
-            }
 
-            Text("Nodes support logs, stats, inspect & shell only")
-                .font(SBFont.secondary)
-                .foregroundStyle(Color.sbInk2)
-                .padding(.leading, 29)
-                .padding(.top, 2)
+                Button("Kubeconfig") { store.writeKubeconfig(cluster: cluster.name) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .disabled(busy)
+            }
+            .frame(minHeight: 22)
+
+            HStack(spacing: 0) {
+                Text(cluster.stateText)
+                    .font(degraded ? SBFont.secondaryMedium : SBFont.secondary)
+                    .foregroundStyle(stateColor)
+                    .lineLimit(1)
+                    .fixedSize()
+                if cluster.sharedImageStore {
+                    Text(" · shared store")
+                        .font(SBFont.secondary)
+                        .foregroundStyle(Color.sbInk2)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 14.5)
+
+            if let rel = vis.relation {
+                SBRelationTag(text: rel)
+                    .padding(.leading, 14.5)
+            }
+        }
+        .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 5)
+        .sbRowTap { store.focus(id) }
+        .opacity(vis.opacity)
+        .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Write kubeconfig") { store.writeKubeconfig(cluster: cluster.name) }.disabled(busy)
+            Button("Inspect cluster JSON") { store.focus(id, subTab: .inspect, forceTrace: true) }
+            Divider()
+            Button("Delete cluster…", role: .destructive) {
+                store.confirm(title: "Delete cluster \(cluster.name)?", message: "Deletes the cluster and all its node containers.", confirmTitle: "Delete", destructive: true) {
+                    store.deleteCluster(cluster.name)
+                }
+            }.disabled(busy)
         }
     }
 }
@@ -1047,15 +1107,17 @@ private struct ClusterNodeRow: View {
     @Environment(Store.self) private var store
     let clusterName: String
     let node: ClusterRecord.Node
+    let spec: String
+    let statusKind: SBStatusKind
+    let visualState: SwitchboardRowVisualState
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
 
     var body: some View {
         let id = SwitchboardResourceID.clusterNode(cluster: clusterName, node: node.name)
         let faulted = !node.running
-        let vis = store.visualState(for: id, searchableFields: [node.name, clusterName, node.roleText, node.state, "node"])
+        let vis = visualState
         let showSecondary = hovering || rowFocused || vis.isSelected
-        let spec = store.clusterNodeSpecs[node.name] ?? ""
         let address = node.addresses.first ?? ""
         let numericMeta = [spec, address].filter { !$0.isEmpty }.joined(separator: " · ")
         // Nodes sit under their cluster header, so workers drop the repeated `<cluster>-` prefix (`worker-1`);
@@ -1068,7 +1130,7 @@ private struct ClusterNodeRow: View {
                     store.focus(id)
                 } label: {
                     HStack(spacing: 6) {
-                        SBStatusGlyph(status: store.statusKind(for: id), size: 8.5)
+                        SBStatusGlyph(status: statusKind, size: 8.5)
                         Text(shortName)
                             .font(SBFont.rowName)
                             .foregroundStyle(Color.sbInk)
@@ -1141,16 +1203,46 @@ private struct ClusterNodeRow: View {
     }
 }
 
+private struct MachinesSectionList: View {
+    @Environment(Store.self) private var store
+    let machines: [MachineRecord]
+
+    var body: some View {
+        let visCtx = store.visualContext
+        let engineRunning = store.engine.isRunning
+        VStack(spacing: 2) {
+            ForEach(Array(machines.enumerated()), id: \.element.id) { idx, vm in
+                if idx > 0 {
+                    Rectangle()
+                        .fill(Color.sbHairline)
+                        .frame(height: 1)
+                }
+                let id = SwitchboardResourceID.machine(vm.name)
+                let vis = visCtx.rowState(for: id, searchableFields: [vm.name, vm.state, vm.ip, "vm", "machine"])
+                let status: SBStatusKind = engineRunning && vm.running ? .ok : .idle
+                MachineRowCard(
+                    machine: vm,
+                    statusKind: status,
+                    visualState: vis,
+                    busy: store.isBusy("machine " + vm.name)
+                )
+            }
+        }
+    }
+}
+
 private struct MachineRowCard: View {
     @Environment(Store.self) private var store
     let machine: MachineRecord
+    let statusKind: SBStatusKind
+    let visualState: SwitchboardRowVisualState
+    let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
 
     var body: some View {
         let id = SwitchboardResourceID.machine(machine.name)
-        let busy = store.isBusy("machine " + machine.name)
-        let vis = store.visualState(for: id, searchableFields: [machine.name, machine.state, machine.ip, "vm", "machine"])
+        let vis = visualState
         let showSecondary = hovering || rowFocused || vis.isSelected
 
         VStack(alignment: .leading, spacing: 4) {
@@ -1159,7 +1251,7 @@ private struct MachineRowCard: View {
                     store.focus(id)
                 } label: {
                     HStack(spacing: 6) {
-                        SBStatusGlyph(status: store.statusKind(for: id), size: 8.5)
+                        SBStatusGlyph(status: statusKind, size: 8.5)
                         Text(machine.name)
                             .font(SBFont.rowName)
                             .foregroundStyle(Color.sbInk)
@@ -1261,12 +1353,11 @@ private struct VolumesImagesColumn: View {
 
         VStack(spacing: 0) {
             ColumnHeaderBar(
+                column: .storage,
                 title: "02 · Volumes & Images",
                 meta: "\(volSummaries.count) vol · \(store.images.count) img",
                 collapseHelp: "Collapse Volumes & Images"
             ) {
-                store.toggleColumn(.storage)
-            } leadingExtra: {
                 EmptyView()
             }
 
@@ -1324,18 +1415,7 @@ private struct VolumesImagesColumn: View {
                                 .padding(10)
                                 .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             } else {
-                                VStack(spacing: 3) {
-                                    ForEach(Array(volSummaries.enumerated()), id: \.element.volume.id) { idx, summary in
-                                        let prevMounted = idx > 0 && volSummaries[idx - 1].isMounted
-                                        if idx > 0 && prevMounted && summary.isMounted {
-                                            Rectangle()
-                                                .fill(Color.sbHairline)
-                                                .frame(height: 1)
-                                        }
-                                        VolumePillRow(summary: summary)
-                                            .padding(.top, idx > 0 && prevMounted && !summary.isMounted ? 3 : 0)
-                                    }
-                                }
+                                VolumesSectionList(summaries: volSummaries)
                             }
                         }
                     }
@@ -1344,6 +1424,8 @@ private struct VolumesImagesColumn: View {
 
                     // Section 2: Images (independently foldable; plain active rows, dashed outline only on unused)
                     VStack(alignment: .leading, spacing: 6) {
+                        let imgReclaim = store.diskOverviewCore.images.reclaimableBytes
+                        let pruneDisabled = store.isBusy("prune-images") || store.isBusy("prune-all") || !store.engine.isRunning
                         HStack(spacing: 6) {
                             Button {
                                 store.imagesFolded.toggle()
@@ -1362,19 +1444,17 @@ private struct VolumesImagesColumn: View {
 
                             Spacer(minLength: 4)
 
-                            let imgReclaim = store.diskOverview.images.reclaimableBytes
                             if !imgCat.unused.isEmpty || imgReclaim > 0 {
-                                let pruneBusy = store.isBusy("prune-images") || store.isBusy("prune-all")
                                 let reclaimText = imgReclaim > 0
                                     ? "Prune \(SystemDiskUsage.formatCompact(imgReclaim))"
                                     : "Prune"
                                 Button(reclaimText) {
-                                    confirmPruneUnusedImages()
+                                    store.confirmPruneUnusedImages()
                                 }
                                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                                 .lineLimit(1)
                                 .fixedSize()
-                                .disabled(pruneBusy || !store.engine.isRunning)
+                                .disabled(pruneDisabled)
                             }
 
                             Button("+") { store.openCreate(mode: .pull) }
@@ -1409,25 +1489,11 @@ private struct VolumesImagesColumn: View {
                                 .padding(10)
                                 .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             } else {
-                                VStack(spacing: 2) {
-                                    ForEach(Array(imgCat.active.enumerated()), id: \.element.id) { idx, entry in
-                                        if idx > 0 {
-                                            Rectangle()
-                                                .fill(Color.sbHairline)
-                                                .frame(height: 1)
-                                        }
-                                        ImageCompactCard(entry: entry)
-                                    }
-
-                                    if !imgCat.unused.isEmpty {
-                                        UnusedImagesGroupRow(
-                                            unused: imgCat.unused,
-                                            reclaimBytes: store.diskOverview.images.reclaimableBytes,
-                                            onPrune: confirmPruneUnusedImages
-                                        )
-                                        .padding(.top, imgCat.active.isEmpty ? 0 : 4)
-                                    }
-                                }
+                                ImagesSectionList(
+                                    catalog: imgCat,
+                                    reclaimBytes: imgReclaim,
+                                    pruneDisabled: pruneDisabled
+                                )
                             }
                         }
                     }
@@ -1469,14 +1535,106 @@ private struct VolumesImagesColumn: View {
             }
         }
     }
+}
 
-    private func confirmPruneUnusedImages() {
-        store.confirm(
-            title: "Prune all unused images?",
-            message: "Deletes every image not referenced by a container (container image prune --all). Active images stay protected. This also removes Apple Container's hidden init image (and the builder image if no builder exists); they are downloaded again the next time a container or build starts.",
-            confirmTitle: "Prune images",
-            destructive: true
-        ) { store.pruneImages(all: true) }
+private struct VolumesSectionList: View {
+    @Environment(Store.self) private var store
+    let summaries: [SwitchboardVolumeSummary]
+
+    var body: some View {
+        let visCtx = store.visualContext
+        VStack(spacing: 3) {
+            ForEach(Array(summaries.enumerated()), id: \.element.volume.id) { idx, summary in
+                let prevMounted = idx > 0 && summaries[idx - 1].isMounted
+                if idx > 0 && prevMounted && summary.isMounted {
+                    Rectangle()
+                        .fill(Color.sbHairline)
+                        .frame(height: 1)
+                }
+                let vol = summary.volume
+                let id = SwitchboardResourceID.volume(vol.name)
+                let vis = visCtx.rowState(for: id, searchableFields: [vol.name, summary.mountSummary, "vol"])
+                VolumePillRow(
+                    summary: summary,
+                    visualState: vis,
+                    busy: store.isBusy("volume " + vol.name)
+                )
+                .padding(.top, idx > 0 && prevMounted && !summary.isMounted ? 3 : 0)
+            }
+        }
+    }
+}
+
+private struct ImagesSectionList: View {
+    @Environment(Store.self) private var store
+    let catalog: SwitchboardImageCatalog
+    let reclaimBytes: Int64
+    let pruneDisabled: Bool
+
+    var body: some View {
+        let visCtx = store.visualContext
+        let expanded = store.unusedImagesExpanded
+        VStack(spacing: 2) {
+            ForEach(Array(catalog.active.enumerated()), id: \.element.id) { idx, entry in
+                if idx > 0 {
+                    Rectangle()
+                        .fill(Color.sbHairline)
+                        .frame(height: 1)
+                }
+                let img = entry.image
+                let id = SwitchboardResourceID.image(img.reference)
+                let displayName = compactImageDisplayName(img)
+                let vis = visCtx.rowState(
+                    for: id,
+                    searchableFields: [img.reference, displayName, entry.usageDetail, "img"]
+                )
+                ImageCompactCard(
+                    entry: entry,
+                    displayName: displayName,
+                    visualState: vis,
+                    busy: store.isBusy("image " + img.reference)
+                )
+            }
+
+            if !catalog.unused.isEmpty {
+                let unusedVis = visCtx.rowState(
+                    for: .unusedImages,
+                    searchableFields: catalog.unused.map(\.reference) + ["unused", "img"]
+                )
+                let unusedHelp = catalog.unused.map(compactImageDisplayName).joined(separator: ", ")
+                VStack(alignment: .leading, spacing: 4) {
+                    UnusedImagesGroupRow(
+                        unusedCount: catalog.unused.count,
+                        unusedHelp: unusedHelp,
+                        reclaimBytes: reclaimBytes,
+                        expanded: expanded,
+                        pruneDisabled: pruneDisabled,
+                        visualState: unusedVis
+                    )
+
+                    if expanded {
+                        VStack(spacing: 4) {
+                            ForEach(catalog.unused) { img in
+                                let id = SwitchboardResourceID.image(img.reference)
+                                let displayName = compactImageDisplayName(img)
+                                let vis = visCtx.rowState(
+                                    for: id,
+                                    searchableFields: [img.reference, displayName, "img", "unused"]
+                                )
+                                UnusedImageItemRow(
+                                    image: img,
+                                    displayName: displayName,
+                                    visualState: vis,
+                                    busy: store.isBusy("image " + img.reference)
+                                )
+                            }
+                        }
+                        .padding(.leading, 12)
+                    }
+                }
+                .padding(.top, catalog.active.isEmpty ? 0 : 4)
+            }
+        }
     }
 }
 
@@ -1484,15 +1642,16 @@ private struct VolumesImagesColumn: View {
 private struct VolumePillRow: View {
     @Environment(Store.self) private var store
     let summary: SwitchboardVolumeSummary
+    let visualState: SwitchboardRowVisualState
+    let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
 
     var body: some View {
         let vol = summary.volume
         let id = SwitchboardResourceID.volume(vol.name)
-        let vis = store.visualState(for: id, searchableFields: [vol.name, summary.mountSummary, "vol"])
+        let vis = visualState
         let showSecondary = hovering || rowFocused || vis.isSelected
-        let busy = store.isBusy("volume " + vol.name)
 
         HStack(spacing: 6) {
             Button {
@@ -1573,15 +1732,16 @@ private struct VolumePillRow: View {
 private struct ImageCompactCard: View {
     @Environment(Store.self) private var store
     let entry: SwitchboardImageCatalog.ActiveEntry
+    let displayName: String
+    let visualState: SwitchboardRowVisualState
+    let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
 
     var body: some View {
         let img = entry.image
         let id = SwitchboardResourceID.image(img.reference)
-        let displayName = store.displayName(for: id)
-        let busy = store.isBusy("image " + img.reference)
-        let vis = store.visualState(for: id, searchableFields: [img.reference, displayName, entry.usageDetail, "img"])
+        let vis = visualState
         let showSecondary = hovering || rowFocused || vis.isSelected
 
         HStack(spacing: 6) {
@@ -1654,85 +1814,77 @@ private struct ImageCompactCard: View {
 /// Groups all unused images behind one compact dashed row with a Prune action (with optional click-to-expand).
 private struct UnusedImagesGroupRow: View {
     @Environment(Store.self) private var store
-    let unused: [ImageRow]
+    let unusedCount: Int
+    let unusedHelp: String
     let reclaimBytes: Int64
-    let onPrune: () -> Void
+    let expanded: Bool
+    let pruneDisabled: Bool
+    let visualState: SwitchboardRowVisualState
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
 
     var body: some View {
-        let vis = store.visualState(for: .unusedImages, searchableFields: unused.map(\.reference) + ["unused", "img"])
+        let vis = visualState
         let sizeText = reclaimBytes > 0 ? SystemDiskUsage.formatCompact(reclaimBytes) : ""
 
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Button {
-                    store.unusedImagesExpanded.toggle()
-                    store.focus(.unusedImages, noTrace: true)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: store.unusedImagesExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .contentTransition(.symbolEffect(.replace))
-                            .foregroundStyle(Color.sbInk2)
-                            .frame(width: 10)
-                        SBIcon(kind: .image, size: 11.5, color: .sbInk2)
-                        Text("+\(unused.count) unused \(unused.count == 1 ? "image" : "images")")
-                            .font(SBFont.rowName)
-                            .foregroundStyle(Color.sbInk)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if !sizeText.isEmpty {
-                            Text(sizeText)
-                                .font(SBFont.monoSmall)
-                                .foregroundStyle(Color.sbInk2)
-                                .fixedSize()
-                        }
-                    }
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .focused($rowFocused)
-                .focusEffectDisabled()
-
-                let pruneBusy = store.isBusy("prune-images") || store.isBusy("prune-all")
-                Button("Prune", action: onPrune)
-                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                    .disabled(pruneBusy || !store.engine.isRunning)
-            }
-            .frame(minHeight: 24)
-            .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
-            .sbRowTap {
+        HStack(spacing: 6) {
+            Button {
                 store.unusedImagesExpanded.toggle()
                 store.focus(.unusedImages, noTrace: true)
-            }
-            .opacity(vis.opacity)
-            .onHover { hovering = $0 }
-            .help(unused.map { store.displayName(for: .image($0.reference)) }.joined(separator: ", "))
-
-            if store.unusedImagesExpanded {
-                VStack(spacing: 4) {
-                    ForEach(unused) { img in
-                        UnusedImageItemRow(image: img)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .contentTransition(.symbolEffect(.replace))
+                        .foregroundStyle(Color.sbInk2)
+                        .frame(width: 10)
+                    SBIcon(kind: .image, size: 11.5, color: .sbInk2)
+                    Text("+\(unusedCount) unused \(unusedCount == 1 ? "image" : "images")")
+                        .font(SBFont.rowName)
+                        .foregroundStyle(Color.sbInk)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if !sizeText.isEmpty {
+                        Text(sizeText)
+                            .font(SBFont.monoSmall)
+                            .foregroundStyle(Color.sbInk2)
+                            .fixedSize()
                     }
                 }
-                .padding(.leading, 12)
+                .contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            .focused($rowFocused)
+            .focusEffectDisabled()
+
+            Button("Prune") { store.confirmPruneUnusedImages() }
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .disabled(pruneDisabled)
         }
+        .frame(minHeight: 24)
+        .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
+        .sbRowTap {
+            store.unusedImagesExpanded.toggle()
+            store.focus(.unusedImages, noTrace: true)
+        }
+        .opacity(vis.opacity)
+        .onHover { hovering = $0 }
+        .help(unusedHelp)
     }
 }
 
 private struct UnusedImageItemRow: View {
     @Environment(Store.self) private var store
     let image: ImageRow
+    let displayName: String
+    let visualState: SwitchboardRowVisualState
+    let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
 
     var body: some View {
         let id = SwitchboardResourceID.image(image.reference)
-        let displayName = store.displayName(for: id)
-        let busy = store.isBusy("image " + image.reference)
-        let vis = store.visualState(for: id, searchableFields: [image.reference, displayName, "img", "unused"])
+        let vis = visualState
         let showSecondary = hovering || rowFocused || vis.isSelected
 
         VStack(alignment: .leading, spacing: 3) {
@@ -1797,8 +1949,15 @@ struct SeamTraceBar: View {
     @Environment(Store.self) private var store
     @ViewState<Bool> private var showAllLinks = false
 
+    private static let chipAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .regular)]
+    private static let moreChipAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium)]
+    private static var pieceWidthCache: [String: CGFloat] = [:]
+    private static var moreWidthCache: [Int: CGFloat] = [:]
+
     var body: some View {
         if let trace = store.activeTrace {
+            let widths = trace.links.map { Double(Self.chipWidth(for: $0)) }
+            let moreW = Double(Self.moreChipWidth(maxCount: trace.links.count))
             GlassEffectContainer(spacing: 6) {
                 HStack(spacing: 8) {
                     Circle().fill(Color.sbAccent).frame(width: 6.5, height: 6.5)
@@ -1820,8 +1979,6 @@ struct SeamTraceBar: View {
                         Spacer(minLength: 4)
                     } else {
                         GeometryReader { proxy in
-                            let widths = trace.links.map { Double(chipWidth(for: $0)) }
-                            let moreW = Double(moreChipWidth(maxCount: trace.links.count))
                             let visibleCount = SwitchboardTraceBarLayout.visibleCount(
                                 itemWidths: widths,
                                 availableWidth: Double(proxy.size.width),
@@ -1947,20 +2104,31 @@ struct SeamTraceBar: View {
         .background(Color.sbSurface)
     }
 
-    private func chipWidth(for link: SwitchboardTrace.Link) -> CGFloat {
+    private static func measuredPieceWidth(_ piece: String) -> CGFloat {
+        if let cached = pieceWidthCache[piece] { return cached }
+        let width = ceil((piece as NSString).size(withAttributes: chipAttrs).width)
+        if pieceWidthCache.count >= 512 { pieceWidthCache.removeAll(keepingCapacity: true) }
+        pieceWidthCache[piece] = width
+        return width
+    }
+
+    private static func chipWidth(for link: SwitchboardTrace.Link) -> CGFloat {
         let parts = link.readableParts
-        let font = NSFont.systemFont(ofSize: 11, weight: .regular)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font]
-        let pieces = [parts.prefix, parts.target, parts.suffix].filter { !$0.isEmpty }
-        let textW = pieces.reduce(CGFloat(0)) { $0 + ceil(($1 as NSString).size(withAttributes: attrs).width) }
-        let gaps = CGFloat(max(0, pieces.count - 1)) * 4
+        var textW: CGFloat = 0
+        var count = 0
+        if !parts.prefix.isEmpty { textW += measuredPieceWidth(parts.prefix); count += 1 }
+        if !parts.target.isEmpty { textW += measuredPieceWidth(parts.target); count += 1 }
+        if !parts.suffix.isEmpty { textW += measuredPieceWidth(parts.suffix); count += 1 }
+        let gaps = CGFloat(max(0, count - 1)) * 4
         return textW + gaps + 14
     }
 
-    private func moreChipWidth(maxCount: Int) -> CGFloat {
+    private static func moreChipWidth(maxCount: Int) -> CGFloat {
+        if let cached = moreWidthCache[maxCount] { return cached }
         let label = "+\(maxCount) more"
-        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        let textW = ceil((label as NSString).size(withAttributes: [.font: font]).width)
-        return textW + 16
+        let width = ceil((label as NSString).size(withAttributes: moreChipAttrs).width) + 16
+        if moreWidthCache.count >= 64 { moreWidthCache.removeAll(keepingCapacity: true) }
+        moreWidthCache[maxCount] = width
+        return width
     }
 }

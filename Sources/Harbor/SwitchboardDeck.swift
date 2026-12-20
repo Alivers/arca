@@ -8,7 +8,6 @@ struct WorkbenchDeckView: View {
     @Environment(Store.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let availableHeight: CGFloat
-    @ViewState<SwitchboardResourceID?> private var hoveredTabID: SwitchboardResourceID? = nil
 
     private var deckHeightPx: CGFloat {
         switch store.deckHeight {
@@ -20,7 +19,7 @@ struct WorkbenchDeckView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            deckTabBar
+            DeckTabBar()
 
             if store.deckHeight == .min {
                 if store.deckMode == .disk {
@@ -49,90 +48,30 @@ struct WorkbenchDeckView: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: store.deckHeight)
         .sbChromeMaterial(fallback: .sbWell)
         .overlay(alignment: .top) {
-            if store.activeTrace == nil {
-                Rectangle().fill(Color.sbDivider).frame(height: 1)
-            }
+            DeckTopDivider()
         }
         .accessibilityIdentifier("switchboard.deck")
     }
+}
 
-    private var deckTabBar: some View {
-        let tabs = store.pinnedTabs
-        let selectedTabID: SwitchboardResourceID? = store.deckMode == .resource ? store.activeTarget : nil
-        let changesActive = store.deckMode == .changes && store.deckHeight != .min
-        let diskActive = store.deckMode == .disk
-        let createActive = store.deckMode == .create && store.deckHeight != .min
-        return HStack(alignment: .center, spacing: 8) {
-            ScrollView(.horizontal) {
-                HStack(alignment: .center, spacing: 0) {
-                    ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tabID in
-                        let isSelected = selectedTabID == tabID
-                        let isHovered = hoveredTabID == tabID
-                        let nextID: SwitchboardResourceID? = index + 1 < tabs.count ? tabs[index + 1] : nil
-                        let showTrailingDivider = nextID != nil
-                            && !isSelected && !isHovered
-                            && nextID != selectedTabID && nextID != hoveredTabID
-                        PinnedTabItem(
-                            target: tabID,
-                            isSelected: isSelected,
-                            isHovered: isHovered,
-                            showClose: tabs.count > 1,
-                            showTrailingDivider: showTrailingDivider
-                        ) { hovering in
-                            if hovering {
-                                hoveredTabID = tabID
-                            } else if hoveredTabID == tabID {
-                                hoveredTabID = nil
-                            }
-                        }
-                    }
-                }
-            }
-            .scrollIndicators(.never)
-            .scrollEdgeEffectStyle(.soft, for: [.leading, .trailing])
-            .frame(maxWidth: .infinity, alignment: .leading)
+/// Isolated top border so toggling Signal Trace does not re-evaluate `WorkbenchDeckView` or its tab bar.
+private struct DeckTopDivider: View {
+    @Environment(Store.self) private var store
 
-            HStack(alignment: .center, spacing: 4) {
-                Button {
-                    store.openUtility(.changes)
-                } label: {
-                    HStack(spacing: 5) {
-                        if store.unseenChangeCount > 0 {
-                            Circle()
-                                .fill(changesActive ? Color.sbOnFill : Color.sbAccent)
-                                .frame(width: 5.5, height: 5.5)
-                                .accessibilityHidden(true)
-                        }
-                        Text("Changes")
-                    }
-                }
-                .buttonStyle(SBButtonStyle(tone: changesActive ? .primary : .normal, compact: true))
-                .accessibilityLabel(store.unseenChangeCount > 0 ? "Changes, \(store.unseenChangeCount) unseen" : "Changes")
-                .accessibilityAddTraits(changesActive ? .isSelected : [])
+    var body: some View {
+        if !store.isTraceVisible {
+            Rectangle().fill(Color.sbDivider).frame(height: 1)
+        }
+    }
+}
 
-                Button("Disk") {
-                    store.openUtility(.disk)
-                }
-                .buttonStyle(SBButtonStyle(tone: diskActive ? .primary : .normal, compact: true))
-                .accessibilityAddTraits(diskActive ? .isSelected : [])
-
-                Button("New") {
-                    store.openUtility(.create)
-                }
-                .buttonStyle(SBButtonStyle(tone: createActive ? .primary : .normal, compact: true))
-                .accessibilityAddTraits(createActive ? .isSelected : [])
-
-                Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14).padding(.horizontal, 2)
-
-                SBSegmentedGroup(spacing: 1) {
-                    ForEach(DeckHeight.allCases) { preset in
-                        SBSegmentButton(label: preset.rawValue, active: store.deckHeight == preset) {
-                            store.deckHeight = preset
-                        }
-                    }
-                }
-            }
-            .fixedSize()
+/// Isolated tab bar container splitting pinned tabs from utility/height controls so selection changes
+/// never re-evaluate the `Changes`/`Disk`/`New` buttons or the `Min`/`Std`/`Tall` Liquid Glass control.
+private struct DeckTabBar: View {
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            DeckPinnedTabsStrip()
+            DeckUtilityAndHeightControls()
         }
         .padding(.trailing, 12)
         .frame(height: 34)
@@ -140,22 +79,119 @@ struct WorkbenchDeckView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.sbDivider).frame(height: 1)
         }
-        .onChange(of: store.pinnedTabs) { _, newTabs in
-            if let hovered = hoveredTabID, !newTabs.contains(hovered) {
-                hoveredTabID = nil
+    }
+}
+
+@MainActor @Observable
+private final class PinnedTabHoverState {
+    var hoveredTabID: SwitchboardResourceID? = nil
+}
+
+private struct DeckPinnedTabsStrip: View {
+    @Environment(Store.self) private var store
+    @ViewState<PinnedTabHoverState> private var hoverState = PinnedTabHoverState()
+
+    var body: some View {
+        let tabs = store.pinnedTabs
+        let selectedTabID: SwitchboardResourceID? = store.deckMode == .resource ? store.activeTarget : nil
+        let hoveredTabID = hoverState.hoveredTabID
+
+        ScrollView(.horizontal) {
+            HStack(alignment: .center, spacing: 0) {
+                ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tabID in
+                    let isSelected = selectedTabID == tabID
+                    let isHovered = hoveredTabID == tabID
+                    let nextID: SwitchboardResourceID? = index + 1 < tabs.count ? tabs[index + 1] : nil
+                    let showTrailingDivider = nextID != nil
+                        && !isSelected && !isHovered
+                        && nextID != selectedTabID && nextID != hoveredTabID
+                    PinnedTabItem(
+                        target: tabID,
+                        title: store.displayName(for: tabID),
+                        status: store.statusKind(for: tabID),
+                        isSelected: isSelected,
+                        isHovered: isHovered,
+                        showClose: tabs.count > 1,
+                        showTrailingDivider: showTrailingDivider,
+                        hoverState: hoverState
+                    )
+                }
             }
         }
+        .scrollIndicators(.never)
+        .scrollEdgeEffectStyle(.soft, for: [.leading, .trailing])
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: store.pinnedTabs) { _, newTabs in
+            if let hovered = hoverState.hoveredTabID, !newTabs.contains(hovered) {
+                hoverState.hoveredTabID = nil
+            }
+        }
+    }
+}
+
+private struct DeckUtilityAndHeightControls: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        let changesActive = store.isChangesDeckActive
+        let diskActive = store.isDiskDeckActive
+        let createActive = store.isCreateDeckActive
+        let unseen = store.unseenChangeCount
+
+        HStack(alignment: .center, spacing: 4) {
+            Button {
+                store.openUtility(.changes)
+            } label: {
+                HStack(spacing: 5) {
+                    if unseen > 0 {
+                        Circle()
+                            .fill(changesActive ? Color.sbOnFill : Color.sbAccent)
+                            .frame(width: 5.5, height: 5.5)
+                            .accessibilityHidden(true)
+                    }
+                    Text("Changes")
+                }
+            }
+            .buttonStyle(SBButtonStyle(tone: changesActive ? .primary : .normal, compact: true))
+            .accessibilityLabel(unseen > 0 ? "Changes, \(unseen) unseen" : "Changes")
+            .accessibilityAddTraits(changesActive ? .isSelected : [])
+
+            Button("Disk") {
+                store.openUtility(.disk)
+            }
+            .buttonStyle(SBButtonStyle(tone: diskActive ? .primary : .normal, compact: true))
+            .accessibilityAddTraits(diskActive ? .isSelected : [])
+
+            Button("New") {
+                store.openUtility(.create)
+            }
+            .buttonStyle(SBButtonStyle(tone: createActive ? .primary : .normal, compact: true))
+            .accessibilityAddTraits(createActive ? .isSelected : [])
+
+            Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14).padding(.horizontal, 2)
+
+            SBSegmentedGroup(spacing: 1) {
+                ForEach(DeckHeight.allCases) { preset in
+                    SBSegmentButton(label: preset.rawValue, active: store.deckHeight == preset) {
+                        store.deckHeight = preset
+                    }
+                }
+            }
+        }
+        .fixedSize()
     }
 }
 
 private struct PinnedTabItem: View {
     @Environment(Store.self) private var store
     let target: SwitchboardResourceID
+    let title: String
+    let status: SBStatusKind
     let isSelected: Bool
     let isHovered: Bool
     let showClose: Bool
     let showTrailingDivider: Bool
-    let onHoverChanged: (Bool) -> Void
+    let hoverState: PinnedTabHoverState
     @ViewState<Bool> private var closeHovering = false
     @FocusState private var tabFocused: Bool
     @FocusState private var closeFocused: Bool
@@ -175,9 +211,6 @@ private struct PinnedTabItem: View {
     }
 
     var body: some View {
-        let status = store.statusKind(for: target)
-        let title = store.displayName(for: target)
-
         HStack(spacing: 0) {
             Button(action: activateTab) {
                 HStack(spacing: 5) {
@@ -244,7 +277,13 @@ private struct PinnedTabItem: View {
             }
         }
         .sbRowTap(cornerRadius: 0, activateTab)
-        .onHover(perform: onHoverChanged)
+        .onHover { hovering in
+            if hovering {
+                hoverState.hoveredTabID = target
+            } else if hoverState.hoveredTabID == target {
+                hoverState.hoveredTabID = nil
+            }
+        }
     }
 }
 
@@ -311,7 +350,6 @@ private struct ResourceDeckContent: View {
         let status = store.statusKind(for: target)
         let stateLabel = resourceStateText(for: target)
         let subLabel = resourceSubtitle(for: target)
-        let isTracingThis = store.traceActive && store.tracedTarget == target
         let targetName = store.displayName(for: target)
 
         return HStack(spacing: 8) {
@@ -343,59 +381,11 @@ private struct ResourceDeckContent: View {
 
             resourceButtons(for: target)
 
-            if isTracingThis {
-                Button {
-                    store.clearTrace()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "point.3.connected.trianglepath.dotted")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .symbolRenderingMode(.hierarchical)
-                            .contentTransition(.symbolEffect(.replace))
-                            .accessibilityHidden(true)
-                        Text("Tracing")
-                    }
-                    .font(SBFont.buttonCompact)
-                    .foregroundStyle(Color.sbAccent)
-                    .padding(.horizontal, 8)
-                    .frame(height: 22)
-                    .background(Color.sbAccentSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help("Clear active signal trace")
-                .accessibilityLabel("Clear trace")
-                .accessibilityIdentifier("deck.traceButton")
-            } else {
-                Button {
-                    store.traceActiveResource()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "point.3.connected.trianglepath.dotted")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .symbolRenderingMode(.hierarchical)
-                            .contentTransition(.symbolEffect(.replace))
-                            .accessibilityHidden(true)
-                        Text("Trace")
-                    }
-                }
-                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                .fixedSize()
-                .help("Trace \(targetName) connections across columns")
-                .accessibilityLabel("Trace \(targetName)")
-                .accessibilityIdentifier("deck.traceButton")
-            }
+            DeckTraceToggleButton(target: target, targetName: targetName)
 
             Spacer(minLength: 4)
 
-            SBSegmentedGroup {
-                ForEach(availableSubTabs) { tab in
-                    SBSegmentButton(label: tab.rawValue, active: effectiveSubTab == tab) {
-                        store.selectDeckSubTab(tab)
-                    }
-                }
-            }
+            DeckSubTabPicker(availableTabs: availableSubTabs, activeTab: effectiveSubTab)
         }
         .padding(.horizontal, 12)
         .frame(height: 36)
@@ -641,6 +631,79 @@ private struct ResourceDeckContent: View {
             return ("K8S NODE", "Cluster nodes in Apple Container support logs, stats, inspect, and shell only (no node start/stop/restart).", .sbInk2, .sbWell, .sbHairline)
         default:
             return nil
+        }
+    }
+}
+
+/// Isolated Trace/Tracing button so toggling Signal Trace does not re-evaluate `ResourceDeckContent`,
+/// `DeckSubTabPicker`, or the active Deck pane.
+private struct DeckTraceToggleButton: View {
+    @Environment(Store.self) private var store
+    let target: SwitchboardResourceID
+    let targetName: String
+
+    var body: some View {
+        let isTracingThis = store.traceActive && store.tracedTarget == target
+        if isTracingThis {
+            Button {
+                store.clearTrace()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .symbolRenderingMode(.hierarchical)
+                        .contentTransition(.symbolEffect(.replace))
+                        .accessibilityHidden(true)
+                    Text("Tracing")
+                }
+                .font(SBFont.buttonCompact)
+                .foregroundStyle(Color.sbAccent)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(Color.sbAccentSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("Clear active signal trace")
+            .accessibilityLabel("Clear trace")
+            .accessibilityIdentifier("deck.traceButton")
+        } else {
+            Button {
+                store.traceActiveResource()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .symbolRenderingMode(.hierarchical)
+                        .contentTransition(.symbolEffect(.replace))
+                        .accessibilityHidden(true)
+                    Text("Trace")
+                }
+            }
+            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            .fixedSize()
+            .help("Trace \(targetName) connections across columns")
+            .accessibilityLabel("Trace \(targetName)")
+            .accessibilityIdentifier("deck.traceButton")
+        }
+    }
+}
+
+/// Isolated sub-tab segmented picker taking only plain `Equatable` values (no closures) so switching between
+/// resources with the same supported tabs and active sub-tab skips rebuilding its Liquid Glass buttons.
+private struct DeckSubTabPicker: View {
+    @Environment(Store.self) private var store
+    let availableTabs: [DeckSubTab]
+    let activeTab: DeckSubTab
+
+    var body: some View {
+        SBSegmentedGroup {
+            ForEach(availableTabs) { tab in
+                SBSegmentButton(label: tab.rawValue, active: activeTab == tab) {
+                    store.selectDeckSubTab(tab)
+                }
+            }
         }
     }
 }
@@ -1079,18 +1142,7 @@ private struct DeckOverviewPane: View {
 
     @ViewBuilder
     private var standardOverviewBody: some View {
-        let trace = SwitchboardTrace.compute(
-            origin: target,
-            containers: store.containers,
-            networks: store.networks,
-            volumes: store.volumes,
-            images: store.images,
-            clusters: store.clusters,
-            machines: store.machines,
-            builder: store.builderStatus,
-            dnsDomains: store.dnsDomains,
-            registries: store.registries
-        )
+        let trace = store.trace(for: target)
 
         ScrollView {
             HStack(alignment: .top, spacing: 16) {
@@ -1454,6 +1506,26 @@ private struct DeckOverviewPane: View {
     }
 }
 
+/// Observable model for `NetworkOverviewPane`'s Traffic & Top talkers so async traffic updates
+/// never re-evaluate Runtime details or `StatsRangePicker` and `PreparedStatsSeries` is built once per load.
+@MainActor @Observable
+private final class NetworkTrafficViewModel {
+    var summary: NetworkTrafficSummary
+    var prepared: PreparedStatsSeries
+
+    init() {
+        let empty = NetworkTrafficSummary.empty(networkName: "", range: .oneHour)
+        self.summary = empty
+        self.prepared = PreparedStatsSeries.build(series: empty.series)
+    }
+
+    func apply(_ next: NetworkTrafficSummary) {
+        guard summary != next else { return }
+        summary = next
+        prepared = PreparedStatsSeries.build(series: next.series)
+    }
+}
+
 private struct NetworkOverviewPane: View {
     @Environment(Store.self) private var store
     @Environment(\.colorSchemeContrast) private var contrast
@@ -1467,44 +1539,17 @@ private struct NetworkOverviewPane: View {
     }
 
     @ViewState<StatsTimeRange> private var selectedRange: StatsTimeRange = .oneHour
-    @ViewState<NetworkTrafficSummary> private var summary: NetworkTrafficSummary = .empty(networkName: "", range: .oneHour)
+    @ViewState<NetworkTrafficViewModel> private var trafficModel = NetworkTrafficViewModel()
     @ViewState<StatsHoverModel> private var hoverModel = StatsHoverModel()
 
     private var separatorColor: Color { contrast == .increased ? .sbBorder : .sbHairline }
 
     var body: some View {
-        let net = store.effectiveNetworks.first { $0.name == networkName }
-        let leaseCount = net.map(store.ipv4Leases(on:)) ?? 0
         let members = store.containers(on: networkName)
         let memberIDs = members.map(\.id)
-        let liveRate = store.networkLiveRate(for: networkName)
-        let displayLiveRx = SnapshotMode.isSampleMode ? (liveRate.rx > 0 ? liveRate.rx : summary.liveRxRate) : liveRate.rx
-        let displayLiveTx = SnapshotMode.isSampleMode ? (liveRate.tx > 0 ? liveRate.tx : summary.liveTxRate) : liveRate.tx
 
         HStack(spacing: 0) {
-            // Left column: Network runtime details
-            ScrollView {
-                VStack(alignment: .leading, spacing: 5) {
-                    SBSectionHeader("Runtime details")
-                        .frame(height: 20)
-                    detailRow("mode", net?.mode.isEmpty == false ? net!.mode : "—")
-                    detailRow("IPv4 subnet", net?.subnet.isEmpty == false ? net!.subnet : "—")
-                    detailRow("gateway", net?.gateway.isEmpty == false ? net!.gateway : "—")
-                    detailRow("IPv6 subnet", net?.ipv6Subnet.isEmpty == false ? net!.ipv6Subnet : "—", muted: net?.ipv6Subnet.isEmpty ?? true)
-                    detailRow(
-                        "IPs used",
-                        net?.usableIPv4Hosts.map { "\(leaseCount) / \($0)" } ?? "\(leaseCount)",
-                        meterFraction: net?.ipPoolFraction(used: leaseCount)
-                    )
-                    detailRow("created", net?.creationDate?.formatted(date: .abbreviated, time: .shortened) ?? "—", muted: true)
-                    detailRow("plugin", net?.plugin.isEmpty == false ? net!.plugin : "—", muted: true)
-                    detailRow("builtin", (net?.isBuiltin ?? (networkName == "default")) ? "yes" : "no", muted: true)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-            }
-            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-            .frame(minWidth: 230, idealWidth: 270, maxWidth: 310)
+            NetworkDetailsColumn(networkName: networkName)
 
             Rectangle().fill(separatorColor).frame(width: 1)
 
@@ -1512,20 +1557,9 @@ private struct NetworkOverviewPane: View {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     SBSectionHeader("Traffic")
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text("↓\(StatsHistory.formatRate(displayLiveRx))")
-                            .font(SBFont.monoSmallMedium)
-                            .foregroundStyle(Color.sbAccent)
-                        Text("↑\(StatsHistory.formatRate(displayLiveTx))")
-                            .font(SBFont.monoSmall)
-                            .foregroundStyle(Color.sbInk2)
-                    }
-                    .fixedSize()
-                    .help("Live combined rate across running members on \(networkName)")
+                    NetworkLiveRateLabel(networkName: networkName, trafficModel: trafficModel)
                     Spacer(minLength: 6)
-                    StatsRangePicker(selectedRange: $selectedRange) { _ in
-                        hoverModel.clear()
-                    }
+                    StatsRangePicker(selectedRange: $selectedRange, hoverModel: hoverModel)
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 30)
@@ -1533,79 +1567,23 @@ private struct NetworkOverviewPane: View {
 
                 Rectangle().fill(separatorColor).frame(height: 1)
 
-                StatsNetworkChartView(
-                    series: summary.series,
-                    hoverModel: hoverModel,
-                    compact: true,
-                    title: "THROUGHPUT (\(selectedRange.rawValue))",
-                    emptyLabel: members.isEmpty
-                        ? "No containers attached to \(networkName)."
-                        : (!store.statsRetention.isEnabled && !SnapshotMode.isSampleMode
-                           ? "Stats history is turned off in Settings. Enable retention to chart network traffic."
-                           : "No traffic recorded in the last \(selectedRange.longLabel)."),
-                    tooltipMode: .networkOnly
+                NetworkTrafficChartColumn(
+                    networkName: networkName,
+                    selectedRange: selectedRange,
+                    hasMembers: !members.isEmpty,
+                    trafficModel: trafficModel,
+                    hoverModel: hoverModel
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Rectangle().fill(separatorColor).frame(width: 1)
 
-            // Right column: Top talkers sorted by traffic in the selected range
-            VStack(spacing: 0) {
-                HStack(spacing: 6) {
-                    SBSectionHeader("Top talkers")
-                    Spacer(minLength: 4)
-                    if summary.totalBytes > 0 {
-                        Text("↓\(StatsHistory.formatBytesCompact(summary.totalRxBytes)) ↑\(StatsHistory.formatBytesCompact(summary.totalTxBytes))")
-                            .font(SBFont.chartAxis)
-                            .foregroundStyle(Color.sbInk3)
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 30)
-                .background(Color.sbWell)
-
-                Rectangle().fill(separatorColor).frame(height: 1)
-
-                ScrollView {
-                    if summary.topTalkers.isEmpty && members.isEmpty {
-                        Text("No containers attached to \(networkName).")
-                            .font(SBFont.secondary)
-                            .foregroundStyle(Color.sbInk2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                    } else {
-                        let list = summary.topTalkers.isEmpty
-                            ? members.map {
-                                NetworkTrafficMember(
-                                    containerID: $0.id,
-                                    containerName: $0.name,
-                                    running: $0.running,
-                                    networkCount: NetworkTrafficAggregator.networkCount(for: $0)
-                                )
-                            }
-                            : summary.topTalkers
-                        VStack(spacing: 0) {
-                            ForEach(list) { talker in
-                                let ctr = members.first { $0.id == talker.containerID }
-                                NetworkTalkerRow(
-                                    member: talker,
-                                    container: ctr,
-                                    networkName: networkName,
-                                    networkTotalBytes: summary.totalBytes
-                                )
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                    }
-                }
-                .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-            }
-            .frame(minWidth: 240, idealWidth: 310, maxWidth: 370)
+            NetworkTopTalkersColumn(
+                networkName: networkName,
+                members: members,
+                trafficModel: trafficModel
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: QueryKey(
@@ -1618,9 +1596,13 @@ private struct NetworkOverviewPane: View {
                 selectedRange = override
                 return
             }
+            if let cached = store.cachedNetworkTraffic(networkName: networkName, range: selectedRange, memberIDs: memberIDs) {
+                trafficModel.apply(cached)
+                return
+            }
             let loaded = await store.queryNetworkTraffic(networkName: networkName, range: selectedRange)
             if !Task.isCancelled {
-                summary = loaded
+                trafficModel.apply(loaded)
             }
         }
         .onChange(of: store.snapshotNetworkRange) { _, next in
@@ -1631,6 +1613,39 @@ private struct NetworkOverviewPane: View {
         .onChange(of: networkName) { _, _ in
             hoverModel.clear()
         }
+    }
+}
+
+private struct NetworkDetailsColumn: View {
+    @Environment(Store.self) private var store
+    let networkName: String
+
+    var body: some View {
+        let net = store.effectiveNetworks.first { $0.name == networkName }
+        let leaseCount = net.map(store.ipv4Leases(on:)) ?? 0
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 5) {
+                SBSectionHeader("Runtime details")
+                    .frame(height: 20)
+                detailRow("mode", net?.mode.isEmpty == false ? net!.mode : "—")
+                detailRow("IPv4 subnet", net?.subnet.isEmpty == false ? net!.subnet : "—")
+                detailRow("gateway", net?.gateway.isEmpty == false ? net!.gateway : "—")
+                detailRow("IPv6 subnet", net?.ipv6Subnet.isEmpty == false ? net!.ipv6Subnet : "—", muted: net?.ipv6Subnet.isEmpty ?? true)
+                detailRow(
+                    "IPs used",
+                    net?.usableIPv4Hosts.map { "\(leaseCount) / \($0)" } ?? "\(leaseCount)",
+                    meterFraction: net?.ipPoolFraction(used: leaseCount)
+                )
+                detailRow("created", net?.creationDate?.formatted(date: .abbreviated, time: .shortened) ?? "—", muted: true)
+                detailRow("plugin", net?.plugin.isEmpty == false ? net!.plugin : "—", muted: true)
+                detailRow("builtin", (net?.isBuiltin ?? (networkName == "default")) ? "yes" : "no", muted: true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        .frame(minWidth: 230, idealWidth: 270, maxWidth: 310)
     }
 
     private func detailRow(_ key: String, _ value: String, muted: Bool = false, meterFraction: Double? = nil) -> some View {
@@ -1655,6 +1670,121 @@ private struct NetworkOverviewPane: View {
         }
         .padding(.vertical, 3)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+    }
+}
+
+private struct NetworkLiveRateLabel: View {
+    @Environment(Store.self) private var store
+    let networkName: String
+    let trafficModel: NetworkTrafficViewModel
+
+    var body: some View {
+        let liveRate = store.networkLiveRate(for: networkName)
+        let displayLiveRx = SnapshotMode.isSampleMode ? (liveRate.rx > 0 ? liveRate.rx : trafficModel.summary.liveRxRate) : liveRate.rx
+        let displayLiveTx = SnapshotMode.isSampleMode ? (liveRate.tx > 0 ? liveRate.tx : trafficModel.summary.liveTxRate) : liveRate.tx
+
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text("↓\(StatsHistory.formatRate(displayLiveRx))")
+                .font(SBFont.monoSmallMedium)
+                .foregroundStyle(Color.sbAccent)
+            Text("↑\(StatsHistory.formatRate(displayLiveTx))")
+                .font(SBFont.monoSmall)
+                .foregroundStyle(Color.sbInk2)
+        }
+        .fixedSize()
+        .help("Live combined rate across running members on \(networkName)")
+    }
+}
+
+private struct NetworkTrafficChartColumn: View {
+    @Environment(Store.self) private var store
+    let networkName: String
+    let selectedRange: StatsTimeRange
+    let hasMembers: Bool
+    let trafficModel: NetworkTrafficViewModel
+    let hoverModel: StatsHoverModel
+
+    var body: some View {
+        StatsNetworkChartView(
+            prepared: trafficModel.prepared,
+            hoverModel: hoverModel,
+            compact: true,
+            title: "THROUGHPUT (\(selectedRange.rawValue))",
+            emptyLabel: !hasMembers
+                ? "No containers attached to \(networkName)."
+                : (!store.statsRetention.isEnabled && !SnapshotMode.isSampleMode
+                   ? "Stats history is turned off in Settings. Enable retention to chart network traffic."
+                   : "No traffic recorded in the last \(selectedRange.longLabel)."),
+            tooltipMode: .networkOnly
+        )
+    }
+}
+
+private struct NetworkTopTalkersColumn: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let networkName: String
+    let members: [ContainerRow]
+    let trafficModel: NetworkTrafficViewModel
+
+    private var separatorColor: Color { contrast == .increased ? .sbBorder : .sbHairline }
+
+    var body: some View {
+        let summary = trafficModel.summary
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                SBSectionHeader("Top talkers")
+                Spacer(minLength: 4)
+                if summary.totalBytes > 0 {
+                    Text("↓\(StatsHistory.formatBytesCompact(summary.totalRxBytes)) ↑\(StatsHistory.formatBytesCompact(summary.totalTxBytes))")
+                        .font(SBFont.chartAxis)
+                        .foregroundStyle(Color.sbInk3)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(Color.sbWell)
+
+            Rectangle().fill(separatorColor).frame(height: 1)
+
+            ScrollView {
+                if summary.topTalkers.isEmpty && members.isEmpty {
+                    Text("No containers attached to \(networkName).")
+                        .font(SBFont.secondary)
+                        .foregroundStyle(Color.sbInk2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                } else {
+                    let list = summary.topTalkers.isEmpty
+                        ? members.map {
+                            NetworkTrafficMember(
+                                containerID: $0.id,
+                                containerName: $0.name,
+                                running: $0.running,
+                                networkCount: NetworkTrafficAggregator.networkCount(for: $0)
+                            )
+                        }
+                        : summary.topTalkers
+                    VStack(spacing: 0) {
+                        ForEach(list) { talker in
+                            let ctr = members.first { $0.id == talker.containerID }
+                            NetworkTalkerRow(
+                                member: talker,
+                                container: ctr,
+                                networkName: networkName,
+                                networkTotalBytes: summary.totalBytes
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                }
+            }
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        }
+        .frame(minWidth: 240, idealWidth: 310, maxWidth: 370)
     }
 }
 
@@ -1881,12 +2011,52 @@ private func inspectCommandString(for target: SwitchboardResourceID) -> String {
     "container " + inspectCommandArgs(for: target).map(Command.quote).joined(separator: " ")
 }
 
+/// Memoizes Inspect's Agent Context JSON, search match ranges, and jq path across view body updates.
+@MainActor
+private final class InspectDocumentCache {
+    private struct AgentKey: Equatable {
+        let id: String
+        let topology: TopologyGraph
+    }
+    private struct SearchKey: Equatable {
+        let query: String
+        let text: String
+    }
+    private struct PathKey: Equatable {
+        let offset: Int
+        let text: String
+    }
+
+    private var agentMemo = ValueMemo<AgentKey, String>()
+    private var searchMemo = ValueMemo<SearchKey, [NSRange]>()
+    private var pathMemo = ValueMemo<PathKey, String?>()
+
+    func agentJSON(for id: String, topology: TopologyGraph) -> String {
+        agentMemo.get(for: AgentKey(id: id, topology: topology)) {
+            topology.agentContextJSON(for: id)
+        }
+    }
+
+    func ranges(of query: String, in text: String) -> [NSRange] {
+        searchMemo.get(for: SearchKey(query: query, text: text)) {
+            TextSearch.ranges(of: query, in: text)
+        }
+    }
+
+    func jsonPath(at utf16Offset: Int, in text: String) -> String? {
+        pathMemo.get(for: PathKey(offset: utf16Offset, text: text)) {
+            JSONPath.at(utf16Offset: utf16Offset, in: text)
+        }
+    }
+}
+
 private struct DeckInspectPane: View {
     @Environment(Store.self) private var store
     let target: SwitchboardResourceID
     @ViewState<String> private var rawJSON = ""
     @ViewState<Bool> private var agentBundle = false
     @ViewState<Int?> private var currentMatch: Int? = nil
+    @ViewState<InspectDocumentCache> private var cache = InspectDocumentCache()
     @FocusState private var searchFocused: Bool
 
     private var isContainer: Bool {
@@ -1898,14 +2068,14 @@ private struct DeckInspectPane: View {
 
     private var displayedJSON: String {
         if agentBundle, case .container(let id) = target {
-            return store.topology.agentContextJSON(for: id)
+            return cache.agentJSON(for: id, topology: store.topology)
         }
         return rawJSON
     }
 
     var body: some View {
         let json = displayedJSON
-        let matches = TextSearch.ranges(of: query, in: json)
+        let matches = cache.ranges(of: query, in: json)
         let current = Self.resolved(currentMatch, count: matches.count)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -1949,7 +2119,7 @@ private struct DeckInspectPane: View {
                 }
             }
 
-            if let current, let path = JSONPath.at(utf16Offset: matches[current].location, in: json) {
+            if let current, let path = cache.jsonPath(at: matches[current].location, in: json) {
                 matchPathBar(path)
             }
         }
@@ -1989,7 +2159,7 @@ private struct DeckInspectPane: View {
     /// field's `onSubmit` closure is not always refreshed between presses, so Return after Shift-Return stepped
     /// from an older index.
     private func step(_ delta: Int) {
-        let count = TextSearch.ranges(of: store.inspectQuery, in: displayedJSON).count
+        let count = cache.ranges(of: store.inspectQuery, in: displayedJSON).count
         currentMatch = TextSearch.step(Self.resolved(currentMatch, count: count), by: delta, count: count)
     }
 
@@ -2099,6 +2269,12 @@ private struct DeckInspectPane: View {
 private struct ChangesDeckContent: View {
     @Environment(Store.self) private var store
 
+    private static let timeFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        return fmt
+    }()
+
     var body: some View {
         let unseen = store.unseenChangeCount
         VStack(spacing: 0) {
@@ -2175,10 +2351,8 @@ private struct ChangesDeckContent: View {
     }
 
     private func changeRow(_ ev: ChangeEvent) -> some View {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        return HStack(spacing: 9) {
-            Text(fmt.string(from: ev.time))
+        HStack(spacing: 9) {
+            Text(Self.timeFormatter.string(from: ev.time))
                 .font(SBFont.monoSmall)
                 .foregroundStyle(Color.sbInk2)
                 .frame(width: 40, alignment: .leading)

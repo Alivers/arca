@@ -1083,3 +1083,206 @@ public enum StatsHistory {
         return "0%"
     }
 }
+
+/// Pre-filtered points, axis scales, x-axis ticks, and clamped event overlays derived once per series/events update
+/// so Swift Charts view bodies iterate flat non-optional arrays without per-render filtering or string allocations.
+public struct PreparedStatsSeries: Equatable, Sendable {
+    public struct PointValue: Identifiable, Equatable, Sendable {
+        public var id: Date
+        public var timestamp: Date
+        public var value: Double
+        public var segmentID: Int
+
+        public init(timestamp: Date, value: Double, segmentID: Int) {
+            self.id = timestamp
+            self.timestamp = timestamp
+            self.value = value
+            self.segmentID = segmentID
+        }
+    }
+
+    public struct EventBand: Identifiable, Equatable, Sendable {
+        public var id: String
+        public var start: Date
+        public var end: Date
+
+        public init(id: String, start: Date, end: Date) {
+            self.id = id
+            self.start = start
+            self.end = end
+        }
+    }
+
+    public var series: StatsSeries
+    public var cpuPoints: [PointValue]
+    public var singleCPUPoints: [PointValue]
+    public var memoryPoints: [PointValue]
+    public var singleMemoryPoints: [PointValue]
+    public var networkRxPoints: [PointValue]
+    public var singleNetworkRxPoints: [PointValue]
+    public var networkTxPoints: [PointValue]
+    public var singleNetworkTxPoints: [PointValue]
+    public var pidPoints: [PointValue]
+    public var singlePIDPoints: [PointValue]
+
+    public var cpuYMax: Double
+    public var cpuYTicks: [Double]
+    public var memoryYMax: Double
+    public var memoryYTicks: [Double]
+    public var networkYMax: Double
+    public var networkYTicks: [Double]
+    public var pidsYMax: Double
+    public var pidsYTicks: [Double]
+
+    public var compactXTicks: [Date]
+    public var regularXTicks: [Date]
+
+    public var cpuSpikeBands: [EventBand]
+    public var memoryLimitBands: [EventBand]
+    public var visibleLifecycleEvents: [ResourceEvent]
+    public var sortedEventsDescending: [ResourceEvent]
+
+    public var hasNetworkRatePoints: Bool { !networkRxPoints.isEmpty || !networkTxPoints.isEmpty }
+
+    public func xTicks(compact: Bool) -> [Date] {
+        compact ? compactXTicks : regularXTicks
+    }
+
+    public static func build(
+        series: StatsSeries,
+        events: [ResourceEvent] = [],
+        cpuCores: Int? = nil,
+        memoryLimitBytes: UInt64? = nil
+    ) -> PreparedStatsSeries {
+        let count = series.points.count
+        var cpuPoints: [PointValue] = []
+        var singleCPUPoints: [PointValue] = []
+        var memoryPoints: [PointValue] = []
+        var singleMemoryPoints: [PointValue] = []
+        var networkRxPoints: [PointValue] = []
+        var singleNetworkRxPoints: [PointValue] = []
+        var networkTxPoints: [PointValue] = []
+        var singleNetworkTxPoints: [PointValue] = []
+        var pidPoints: [PointValue] = []
+        var singlePIDPoints: [PointValue] = []
+
+        cpuPoints.reserveCapacity(count)
+        memoryPoints.reserveCapacity(count)
+        networkRxPoints.reserveCapacity(count)
+        networkTxPoints.reserveCapacity(count)
+        pidPoints.reserveCapacity(count)
+
+        let singles = series.singlePointSegments
+        for pt in series.points {
+            let isSingle = singles.contains(pt.segmentID)
+            let ts = pt.timestamp
+            let seg = pt.segmentID
+
+            if let cpu = pt.cpuPercent {
+                let v = PointValue(timestamp: ts, value: cpu, segmentID: seg)
+                cpuPoints.append(v)
+                if isSingle { singleCPUPoints.append(v) }
+            }
+
+            let memV = PointValue(timestamp: ts, value: Double(pt.memoryUsageBytes), segmentID: seg)
+            memoryPoints.append(memV)
+            if isSingle { singleMemoryPoints.append(memV) }
+
+            if let rx = pt.networkRxRate {
+                let v = PointValue(timestamp: ts, value: rx, segmentID: seg)
+                networkRxPoints.append(v)
+                if isSingle { singleNetworkRxPoints.append(v) }
+            }
+            if let tx = pt.networkTxRate {
+                let v = PointValue(timestamp: ts, value: tx, segmentID: seg)
+                networkTxPoints.append(v)
+                if isSingle { singleNetworkTxPoints.append(v) }
+            }
+
+            if let pids = pt.numProcesses {
+                let v = PointValue(timestamp: ts, value: pids, segmentID: seg)
+                pidPoints.append(v)
+                if isSingle { singlePIDPoints.append(v) }
+            }
+        }
+
+        let coreCeiling = Double(max(1, cpuCores ?? 1)) * 100.0
+        let cpuPeakTarget = ceil(((series.cpuPeak ?? 0) * 1.1) / 50.0) * 50.0
+        let cpuYMax = max(coreCeiling, cpuPeakTarget, 100)
+        let cpuYTicks: [Double] = [0, cpuYMax / 2, cpuYMax]
+
+        let effectiveMemLimit = (series.memoryLimitBytes ?? memoryLimitBytes).map(Double.init)
+        let memPeak = Double(series.memoryPeakBytes ?? 0)
+        let memScale = StatsHistory.memoryAxisScale(peakBytes: memPeak, limitBytes: effectiveMemLimit)
+
+        let maxRate = max(series.networkRxPeak ?? 0, series.networkTxPeak ?? 0)
+        let networkYMax = max(maxRate * 1.15, 1_024)
+        let networkYTicks: [Double] = [0, networkYMax / 2, networkYMax]
+
+        let pidsPeak = Double(series.pidsPeak ?? 0)
+        let pidsYMax = max(ceil(pidsPeak * 1.25 / 2.0) * 2.0, 4)
+        let pidsYTicks: [Double] = [0, pidsYMax / 2, pidsYMax]
+
+        let compactXTicks = StatsHistory.xAxisTicks(from: series.startDate, to: series.endDate, range: series.range, compact: true)
+        let regularXTicks = StatsHistory.xAxisTicks(from: series.startDate, to: series.endDate, range: series.range, compact: false)
+
+        let minBandWidth = max(10.0, series.range.duration * 0.012)
+        var cpuSpikeBands: [EventBand] = []
+        var memoryLimitBands: [EventBand] = []
+        var visibleLifecycleEvents: [ResourceEvent] = []
+
+        for ev in events {
+            if ev.kind.isLifecyclePoint {
+                if ev.timestamp >= series.startDate && ev.timestamp <= series.endDate {
+                    visibleLifecycleEvents.append(ev)
+                }
+            } else if ev.kind == .cpuSpike || ev.kind == .memoryAtLimit {
+                let start = max(series.startDate, ev.timestamp)
+                let rawEnd = max(ev.endTimestamp, ev.timestamp.addingTimeInterval(minBandWidth))
+                let end = min(series.endDate, rawEnd)
+                if end > start {
+                    let band = EventBand(id: ev.id, start: start, end: end)
+                    if ev.kind == .cpuSpike {
+                        cpuSpikeBands.append(band)
+                    } else {
+                        memoryLimitBands.append(band)
+                    }
+                }
+            }
+        }
+
+        let sortedEventsDescending = events.sorted { $0.timestamp > $1.timestamp }
+
+        return PreparedStatsSeries(
+            series: series,
+            cpuPoints: cpuPoints,
+            singleCPUPoints: singleCPUPoints,
+            memoryPoints: memoryPoints,
+            singleMemoryPoints: singleMemoryPoints,
+            networkRxPoints: networkRxPoints,
+            singleNetworkRxPoints: singleNetworkRxPoints,
+            networkTxPoints: networkTxPoints,
+            singleNetworkTxPoints: singleNetworkTxPoints,
+            pidPoints: pidPoints,
+            singlePIDPoints: singlePIDPoints,
+            cpuYMax: cpuYMax,
+            cpuYTicks: cpuYTicks,
+            memoryYMax: memScale.domainMax,
+            memoryYTicks: memScale.ticks,
+            networkYMax: networkYMax,
+            networkYTicks: networkYTicks,
+            pidsYMax: pidsYMax,
+            pidsYTicks: pidsYTicks,
+            compactXTicks: compactXTicks,
+            regularXTicks: regularXTicks,
+            cpuSpikeBands: cpuSpikeBands,
+            memoryLimitBands: memoryLimitBands,
+            visibleLifecycleEvents: visibleLifecycleEvents,
+            sortedEventsDescending: sortedEventsDescending
+        )
+    }
+
+    public static func empty(range: StatsTimeRange, now: Date = Date()) -> PreparedStatsSeries {
+        build(series: .empty(range: range, now: now))
+    }
+}
