@@ -62,7 +62,9 @@ enum SnapshotSampleData {
             mounts: [ContainerDetails.Mount] = [],
             cmd: [String] = [],
             workdir: String = "/app",
-            env: [String] = []
+            env: [String] = [],
+            cpus: Int? = nil,
+            memoryLimitBytes: UInt64? = nil
         ) -> ContainerDetails {
             var d = ContainerDetails()
             d.created = now.addingTimeInterval(-7200)
@@ -74,6 +76,8 @@ enum SnapshotSampleData {
             d.user = "0:0"
             d.environment = env
             d.platform = "linux/arm64"
+            d.cpus = cpus
+            d.memoryLimitBytes = memoryLimitBytes
             return d
         }
 
@@ -90,7 +94,9 @@ enum SnapshotSampleData {
                     nets: [.init(name: "default", address: "192.168.64.4", gateway: "192.168.64.1", macAddress: "fe:14:47:51:23:04", hostname: "web-api", mtu: 1500, aliases: ["api.container.local"])],
                     mounts: [.init(kind: "volume", source: "app-config", destination: "/etc/app", readOnly: true)],
                     cmd: ["./server", "--port", "8080"],
-                    env: ["APP_ENV=development", "DATABASE_URL=postgres://db.container.local:5432/app", "JWT_SECRET=demo-token-secret"]
+                    env: ["APP_ENV=development", "DATABASE_URL=postgres://db.container.local:5432/app", "JWT_SECRET=demo-token-secret"],
+                    cpus: 2,
+                    memoryLimitBytes: 512 * 1_048_576
                 )
             ),
             ContainerRow(
@@ -107,7 +113,9 @@ enum SnapshotSampleData {
                 details: details(
                     nets: [.init(name: "default", address: "192.168.64.5", gateway: "192.168.64.1", macAddress: "fe:14:47:51:23:05", hostname: "caddy-proxy", mtu: 1500)],
                     mounts: [.init(kind: "volume", source: "app-config", destination: "/etc/caddy", readOnly: true)],
-                    cmd: ["caddy", "run", "--config", "/etc/caddy/Caddyfile"]
+                    cmd: ["caddy", "run", "--config", "/etc/caddy/Caddyfile"],
+                    cpus: 1,
+                    memoryLimitBytes: 256 * 1_048_576
                 )
             ),
             ContainerRow(
@@ -120,7 +128,9 @@ enum SnapshotSampleData {
                 details: details(
                     nets: [.init(name: "default", address: "192.168.64.6", gateway: "192.168.64.1", macAddress: "fe:14:47:51:23:06", hostname: "queue-worker", mtu: 1500)],
                     mounts: [.init(kind: "volume", source: "app-config", destination: "/etc/app", readOnly: true)],
-                    cmd: ["./worker", "--concurrency", "4"]
+                    cmd: ["./worker", "--concurrency", "4"],
+                    cpus: 2,
+                    memoryLimitBytes: 512 * 1_048_576
                 )
             ),
             ContainerRow(
@@ -136,7 +146,9 @@ enum SnapshotSampleData {
                     mounts: [.init(kind: "volume", source: "pgdata", destination: "/var/lib/postgresql/data", readOnly: false)],
                     cmd: ["docker-entrypoint.sh", "postgres"],
                     workdir: "/",
-                    env: ["POSTGRES_DB=app", "POSTGRES_USER=harbor", "POSTGRES_PASSWORD=local-dev-pass"]
+                    env: ["POSTGRES_DB=app", "POSTGRES_USER=harbor", "POSTGRES_PASSWORD=local-dev-pass"],
+                    cpus: 2,
+                    memoryLimitBytes: 1_024 * 1_048_576
                 )
             ),
             ContainerRow(
@@ -152,7 +164,9 @@ enum SnapshotSampleData {
                     mounts: [
                         .init(kind: "volume", source: "app-config", destination: "/etc/app", readOnly: true)
                     ],
-                    cmd: ["./billing", "--listen", ":8090"]
+                    cmd: ["./billing", "--listen", ":8090"],
+                    cpus: 2,
+                    memoryLimitBytes: 512 * 1_048_576
                 )
             ),
             ContainerRow(
@@ -165,7 +179,9 @@ enum SnapshotSampleData {
                 details: details(
                     nets: [.init(name: "backend", address: "", gateway: "192.168.65.1", hostname: "db-migrate")],
                     mounts: [.init(kind: "volume", source: "pgdata", destination: "/var/lib/postgresql/data", readOnly: false)],
-                    cmd: ["psql", "-f", "/migrations/004_indexes.sql"]
+                    cmd: ["psql", "-f", "/migrations/004_indexes.sql"],
+                    cpus: 1,
+                    memoryLimitBytes: 256 * 1_048_576
                 )
             )
         ]
@@ -358,15 +374,159 @@ enum SnapshotSampleData {
     static func inspectJSON(for target: SwitchboardResourceID) -> String {
         "{\n  \"id\": \"\(target.id)\",\n  \"mode\": \"snapshot-sample\"\n}\n"
     }
+
+    static func latestStatsTimestamp(containerID: String, now: Date = Date()) -> Date? {
+        switch containerID {
+        case "db-migrate":
+            return now.addingTimeInterval(-7_200) // Ran 2 hours ago
+        case "cluster-dev-worker-2":
+            return now.addingTimeInterval(-420)   // Stopped 7 minutes ago
+        case "queue-worker":
+            return now.addingTimeInterval(-180)
+        default:
+            return now
+        }
+    }
+
+    /// Deterministic synthetic history for snapshot sample mode (zero randomness, zero CLI or DB calls).
+    static func statsSeries(
+        containerID: String,
+        range: StatsTimeRange,
+        cpuCores: Int? = nil,
+        memoryLimitBytes: UInt64? = nil,
+        now: Date = Date()
+    ) -> StatsSeries {
+        let startDate = now.addingTimeInterval(-range.duration)
+        let seed = containerID.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        let phase = Double(abs(seed) % 97) * 0.13
+
+        let defaultMemLimit: UInt64 = switch containerID {
+        case "postgres": 1_024 * 1_048_576
+        case "caddy-proxy", "db-migrate": 256 * 1_048_576
+        case "cluster-dev": 4_096 * 1_048_576
+        case "cluster-dev-worker-1", "cluster-dev-worker-2": 2_048 * 1_048_576
+        default: 512 * 1_048_576
+        }
+        let memLimit = memoryLimitBytes ?? defaultMemLimit
+
+        let baseCPU: Double = switch containerID {
+        case "web-api": 28
+        case "postgres": 19
+        case "caddy-proxy": 9
+        case "billing-svc": 14
+        case "db-migrate": 44
+        case "cluster-dev": 36
+        default: 18
+        }
+        let baseMemFrac: Double = switch containerID {
+        case "web-api": 0.36
+        case "postgres": 0.31
+        case "caddy-proxy": 0.21
+        case "billing-svc": 0.28
+        case "db-migrate": 0.48
+        default: 0.32
+        }
+        let basePids: Double = switch containerID {
+        case "web-api": 14
+        case "postgres": 22
+        case "caddy-proxy": 6
+        case "billing-svc": 11
+        case "db-migrate": 4
+        case "cluster-dev": 48
+        default: 16
+        }
+
+        let step: TimeInterval = switch range {
+        case .live: 2
+        case .oneHour: 30
+        case .sixHours: 120
+        case .twentyFourHours: 360
+        case .sevenDays: 2_400
+        }
+
+        // Stopped targets only have samples during their earlier active run.
+        let activeCutoff: Date? = switch containerID {
+        case "db-migrate": now.addingTimeInterval(-7_200)
+        case "cluster-dev-worker-2": now.addingTimeInterval(-420)
+        case "queue-worker": now.addingTimeInterval(-180)
+        default: nil
+        }
+
+        let isStopped = activeCutoff != nil
+        if range == .live && isStopped {
+            return .empty(range: range, now: now)
+        }
+
+        var points: [StatsChartPoint] = []
+        var t = startDate.timeIntervalSince1970
+        let end = now.timeIntervalSince1970
+        let span = max(1, end - t)
+
+        while t <= end {
+            let frac = (t - startDate.timeIntervalSince1970) / span
+            let ts = Date(timeIntervalSince1970: t)
+
+            if let cutoff = activeCutoff {
+                if containerID == "db-migrate" {
+                    // Short 45-minute migration run ending 2 hours ago.
+                    let runStart = cutoff.addingTimeInterval(-2_700)
+                    if ts < runStart || ts > cutoff { t += step; continue }
+                } else if ts > cutoff {
+                    t += step; continue
+                }
+            } else if range == .sixHours || range == .twentyFourHours || range == .sevenDays {
+                // Insert one deterministic maintenance gap in the middle so gap-breaking is exercised cleanly.
+                if frac > 0.36 && frac < 0.44 {
+                    t += step; continue
+                }
+            }
+
+            let wave1 = sin(frac * .pi * 6 + phase)
+            let wave2 = cos(frac * .pi * 15 + phase * 1.7)
+            let burst = max(0, sin(frac * .pi * 2.5 + phase * 0.5))
+            let maxCPU = Double((cpuCores ?? 2) * 100)
+            let cpu = min(maxCPU * 0.92, max(1.2, baseCPU + wave1 * 9.5 + wave2 * 4.2 + burst * 14.0))
+            let cpuPeak = min(maxCPU * 0.98, cpu * 1.18 + 3.0)
+
+            let memFrac = min(0.88, max(0.08, baseMemFrac + wave1 * 0.06 + frac * 0.04))
+            let memBytes = UInt64(Double(memLimit) * memFrac)
+            let memPeak = min(memLimit, UInt64(Double(memBytes) * 1.06))
+
+            let rxRate = max(600, (18_000 + wave1 * 9_500 + burst * 28_000) * (containerID == "postgres" ? 1.8 : 1.0))
+            let txRate = max(300, (7_500 + wave2 * 3_200 + burst * 11_000) * (containerID == "web-api" ? 1.5 : 0.9))
+            let pids = max(1, (basePids + wave1 * 2.5 + (burst > 0.7 ? 3 : 0)).rounded())
+
+            points.append(StatsChartPoint(
+                timestamp: ts,
+                cpuPercent: cpu,
+                cpuPeakPercent: cpuPeak,
+                memoryUsageBytes: memBytes,
+                memoryPeakBytes: memPeak,
+                memoryLimitBytes: memLimit,
+                networkRxRate: rxRate,
+                networkTxRate: txRate,
+                numProcesses: pids,
+                numProcessesPeak: UInt64(pids)
+            ))
+            t += step
+        }
+
+        var series = StatsHistory.finalizeSeries(points, range: range, startDate: startDate, endDate: now)
+        series.memoryLimitBytes = memLimit
+        return series
+    }
 }
 
 /// Inert verification hook: only active when `HARBOR_SNAPSHOT_DIR` is set in the environment.
 /// - Live mode (`HARBOR_SNAPSHOT_DIR` only): sizes the main window to 1280x800 and 1440x900 in light and dark
 ///   appearances, waits for the first live refresh, writes the four PNGs, and exits.
-/// - Sample mode (`HARBOR_SNAPSHOT_DIR` + `HARBOR_SNAPSHOT_SAMPLE=1`): runs zero `container` commands, renders
-///   populated overview (header issues button + columns + full-width logs deck) at 1440x900 and 1280x800 plus
-///   active trace, volume overview and network overview at 1440x900 plus the overview at 1120x700, in dark and light,
+/// - Sample mode (`HARBOR_SNAPSHOT_DIR` + `HARBOR_SNAPSHOT_SAMPLE=1`): runs zero `container` commands, writes no
+///   files outside `HARBOR_SNAPSHOT_DIR`, renders populated overview (header issues button + columns + full-width
+///   logs deck) at 1440x900 and 1280x800, active trace at 1440x900, Deck Stats tab captures (`std-1h`, `tall-24h`
+///   with gap + synced hover crosshair, `tall-7d`, `stopped` at 1440x900, plus `std-1280x800`), volume overview and
+///   network overview at 1440x900, and the overview at 1120x700, in dark and light,
 ///   writes `switchboard-sample-overview-{dark,light}.png`, `switchboard-sample-trace-{dark,light}.png`,
+///   `switchboard-sample-stats-{std-1h,tall-24h,tall-7d,stopped,std-1280x800}-{dark,light}.png`,
 ///   `switchboard-sample-volume-{dark,light}.png`, `switchboard-sample-network-{dark,light}.png`,
 ///   `switchboard-sample-overview-1280x800-{dark,light}.png` and `switchboard-sample-overview-1120x700-{dark,light}.png`, and exits.
 private struct SnapshotHookModifier: ViewModifier {
@@ -454,19 +614,56 @@ private struct SnapshotHookModifier: ViewModifier {
         await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-trace-dark.png"))
         await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-trace-light.png"))
 
-        // State 3: Volume overview (real allocated usage of the volume image against its capacity).
+        // State 3: Deck Stats tab — running container (web-api) at Std / 1H (1440x900 and 1280x800).
+        store.snapshotStatsHoverFraction = nil
+        store.snapshotStatsRange = .oneHour
+        store.focus(.container("web-api"), subTab: .stats, noTrace: true)
+        store.clearTrace()
+        store.deckHeight = .std
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-std-1h-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-std-1h-light.png"))
+        await capture(window: window, width: 1280, height: 800, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-std-1280x800-dark.png"))
+        await capture(window: window, width: 1280, height: 800, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-std-1280x800-light.png"))
+
+        // State 4: Deck Stats tab — Tall / 24H (2x2 grid, gap in line, synced hover crosshair + tooltip).
+        store.snapshotStatsRange = .twentyFourHours
+        store.snapshotStatsHoverFraction = 0.72
+        store.deckHeight = .tall
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-24h-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-24h-light.png"))
+
+        // State 5: Deck Stats tab — Tall / 7D (2x2 grid with daily weekday x-axis).
+        store.snapshotStatsHoverFraction = nil
+        store.snapshotStatsRange = .sevenDays
+        store.deckHeight = .tall
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-7d-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-7d-light.png"))
+
+        // State 6: Deck Stats tab — stopped container (db-migrate) at Std showing stored history.
+        store.snapshotStatsHoverFraction = nil
+        store.snapshotStatsRange = .sixHours
+        store.focus(.container("db-migrate"), subTab: .stats, noTrace: true)
+        store.clearTrace()
+        store.deckHeight = .std
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-stopped-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-stopped-light.png"))
+
+        store.snapshotStatsRange = nil
+        store.snapshotStatsHoverFraction = nil
+
+        // State 7: Volume overview (real allocated usage of the volume image against its capacity).
         store.focus(.volume("pgdata"), subTab: .overview)
         store.deckHeight = .std
         await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-volume-dark.png"))
         await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-volume-light.png"))
 
-        // State 4: Network overview (mode, subnets, gateway, IP pool use, members), as a header click opens it.
+        // State 8: Network overview (mode, subnets, gateway, IP pool use, members), as a header click opens it.
         store.selectNetwork("default")
         store.deckHeight = .std
         await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-network-dark.png"))
         await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-network-light.png"))
 
-        // State 5: The populated overview at the 1120x700 minimum window size.
+        // State 9: The populated overview at the 1120x700 minimum window size.
         store.focus(.container("web-api"), subTab: .logsExec, noTrace: true)
         store.clearTrace()
         store.deckHeight = .std

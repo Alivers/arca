@@ -1,0 +1,1018 @@
+#if canImport(SQLite3)
+import Foundation
+import SQLite3
+
+/// Off-main-actor SQLite WAL persistence for per-container statistics history.
+///
+/// Compact integer-only schema (schema version 3):
+/// - `stats_containers(id INTEGER PRIMARY KEY AUTOINCREMENT, container_id TEXT NOT NULL UNIQUE)`
+/// - `stats_raw(container_key, t, ...)` WITHOUT ROWID — raw 10 s samples for the last ~1 hour; all INTEGER columns
+///   (nullable CPU in basis points of a core, bytes & cumulative counters as integers).
+/// - `stats_1m(container_key, t, ...)` WITHOUT ROWID — 1-minute rollups for the last 24 hours; all INTEGER columns.
+/// - `stats_5m(container_key, t, ...)` WITHOUT ROWID — 5-minute rollups older than 24 hours up to retention; all INTEGER columns.
+///
+/// Uses `PRAGMA auto_vacuum = INCREMENTAL` set before table creation, `PRAGMA incremental_vacuum` after hourly pruning,
+/// WAL mode with a passive checkpoint after flushes, default `page_size`, batched transactions (~every 60 s and on quit),
+/// and reused prepared statements.
+public final class StatsDatabase: @unchecked Sendable {
+    public static let schemaVersion: Int32 = 3
+
+    public let url: URL
+    public let flushInterval: TimeInterval
+    public let maxBufferedSamples: Int
+
+    private let queue = DispatchQueue(label: "dev.local.harbor.stats-db", qos: .utility)
+    private var db: OpaquePointer?
+    private var buffer: [StatsSample] = []
+    private var lastFlush: Date = .distantPast
+    private var lastPrune: Date = .distantPast
+    private var containerKeyCache: [String: Int64] = [:]
+
+    // Reused prepared statements (finalized before closing `db`).
+    private var stmtSelectContainerKey: OpaquePointer?
+    private var stmtInsertContainerKey: OpaquePointer?
+    private var stmtInsertRaw: OpaquePointer?
+    private var stmtSelectRawRange: OpaquePointer?
+    private var stmtUpsert1m: OpaquePointer?
+    private var stmtRollup1mTo5m: OpaquePointer?
+    private var stmtPruneRaw: OpaquePointer?
+    private var stmtPrune1m: OpaquePointer?
+    private var stmtPrune5m: OpaquePointer?
+    private var stmtPruneContainers: OpaquePointer?
+    private var stmtQueryDownsampled: OpaquePointer?
+    private var stmtQuery1mExactRange: OpaquePointer?
+    private var stmtMaxRawTime: OpaquePointer?
+    private var stmtMax1mTime: OpaquePointer?
+    private var stmtMax5mTime: OpaquePointer?
+
+    private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    public static func defaultURL(fileManager: FileManager = .default) -> URL {
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base
+            .appendingPathComponent("Harbor", isDirectory: true)
+            .appendingPathComponent("stats.sqlite")
+    }
+
+    public init(
+        url: URL = StatsDatabase.defaultURL(),
+        flushInterval: TimeInterval = 60,
+        maxBufferedSamples: Int = 500
+    ) {
+        self.url = url
+        self.flushInterval = max(1, flushInterval)
+        self.maxBufferedSamples = max(10, maxBufferedSamples)
+    }
+
+    deinit {
+        finalizeStatementsLocked()
+        if let db {
+            sqlite3_close_v2(db)
+        }
+    }
+
+    // MARK: - Async API (All SQLite work runs off the main actor on `queue`)
+
+    /// Appends samples to the in-memory buffer and flushes to SQLite when due (~every 60 s or buffer full).
+    public func record(_ samples: [StatsSample], retention: StatsRetention, now: Date = Date()) async {
+        guard retention.isEnabled, !samples.isEmpty else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                if lastFlush == .distantPast { lastFlush = now }
+                buffer.append(contentsOf: samples)
+                if now.timeIntervalSince(lastFlush) >= flushInterval || buffer.count >= maxBufferedSamples {
+                    flushLocked(now: now, retention: retention)
+                }
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Forces an immediate batched flush of all buffered samples, runs hourly tiering/pruning if due, and checkpoints WAL.
+    public func flush(retention: StatsRetention, now: Date = Date()) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                flushLocked(now: now, retention: retention)
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Called once on `NSApplication.willTerminateNotification` to persist pending samples without running
+    /// pruning or vacuum, bounded by `timeout` so app termination never stalls on the main thread.
+    public func flushSynchronouslyForTermination(
+        retention: StatsRetention,
+        now: Date = Date(),
+        timeout: TimeInterval = 0.5
+    ) {
+        let done = DispatchSemaphore(value: 0)
+        queue.async { [self] in
+            if retention.isEnabled {
+                flushLocked(now: now, retention: retention, allowPrune: false)
+            }
+            closeLocked(checkpointMode: SQLITE_CHECKPOINT_PASSIVE)
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + max(0.05, timeout))
+    }
+
+    /// Applies an updated retention setting: `.off` clears all stored history; enabled retentions flush and prune immediately.
+    public func applyRetention(_ retention: StatsRetention, now: Date = Date()) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                if !retention.isEnabled {
+                    clearAllLocked()
+                } else {
+                    flushLocked(now: now, retention: retention, allowPrune: false)
+                    rollupAndPruneLocked(now: now, retention: retention)
+                }
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Deletes all stored stats history across all tiers and reclaims disk space.
+    public func clearAll() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                clearAllLocked()
+                continuation.resume()
+            }
+        }
+    }
+
+    private func clearAllLocked() {
+        buffer.removeAll(keepingCapacity: false)
+        containerKeyCache.removeAll(keepingCapacity: false)
+        guard openIfNeededLocked() else { return }
+        _ = execLocked("DELETE FROM stats_raw; DELETE FROM stats_1m; DELETE FROM stats_5m; DELETE FROM stats_containers;")
+        _ = execLocked("PRAGMA incremental_vacuum;")
+        checkpointLocked(mode: SQLITE_CHECKPOINT_TRUNCATE)
+        _ = execLocked("VACUUM;")
+        checkpointLocked(mode: SQLITE_CHECKPOINT_TRUNCATE)
+    }
+
+    /// Queries chart-ready history for `containerID` over `range`, merging any unflushed buffered samples.
+    public func query(
+        containerID: String,
+        range: StatsTimeRange,
+        now: Date = Date()
+    ) async -> StatsSeries {
+        await withCheckedContinuation { (continuation: CheckedContinuation<StatsSeries, Never>) in
+            queue.async { [self] in
+                let series = queryLocked(containerID: containerID, range: range, now: now)
+                continuation.resume(returning: series)
+            }
+        }
+    }
+
+    /// Returns raw samples (persisted + buffered) within the trailing `seconds` window for seamless Live seeding.
+    public func recentRawSamples(
+        containerID: String,
+        within seconds: TimeInterval,
+        now: Date = Date()
+    ) async -> [StatsSample] {
+        await withCheckedContinuation { (continuation: CheckedContinuation<[StatsSample], Never>) in
+            queue.async { [self] in
+                let startEpoch = Int64(floor(now.addingTimeInterval(-seconds).timeIntervalSince1970))
+                let endEpoch = Int64(ceil(now.timeIntervalSince1970))
+                let buffered = buffer.filter {
+                    $0.containerID == containerID &&
+                    Int64($0.timestamp.timeIntervalSince1970.rounded()) >= startEpoch &&
+                    Int64($0.timestamp.timeIntervalSince1970.rounded()) <= endEpoch
+                }
+                guard openIfNeededLocked(), let key = lookupContainerKeyLocked(containerID) else {
+                    continuation.resume(returning: buffered.sorted { $0.timestamp < $1.timestamp })
+                    return
+                }
+                let persisted = fetchRawLocked(containerID: containerID, containerKey: key, from: startEpoch, to: endEpoch + 1)
+                continuation.resume(returning: mergeRawSamples(persisted: persisted, buffered: buffered))
+            }
+        }
+    }
+
+    /// Returns the most recent timestamp recorded for `containerID` across buffer and all tiers.
+    public func latestTimestamp(containerID: String) async -> Date? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Date?, Never>) in
+            queue.async { [self] in
+                let latest = latestTimestampLocked(containerID: containerID)
+                continuation.resume(returning: latest)
+            }
+        }
+    }
+
+    /// Returns total bytes on disk (DB + WAL/SHM) and the count of distinct containers with stored history.
+    public func storageSummary() async -> StatsStorageSummary {
+        await withCheckedContinuation { (continuation: CheckedContinuation<StatsStorageSummary, Never>) in
+            queue.async { [self] in
+                let bytes = fileFootprintBytesLocked()
+                var ids = Set(buffer.map(\.containerID))
+                if openIfNeededLocked() {
+                    let storedCount = scalarIntLocked("SELECT COUNT(*) FROM stats_containers;") ?? 0
+                    if ids.isEmpty {
+                        continuation.resume(returning: StatsStorageSummary(sizeBytes: bytes, containerCount: storedCount))
+                        return
+                    }
+                    // Include any buffered container not yet flushed to `stats_containers`.
+                    for id in ids where lookupContainerKeyLocked(id) != nil {
+                        ids.remove(id)
+                    }
+                    continuation.resume(returning: StatsStorageSummary(sizeBytes: bytes, containerCount: storedCount + ids.count))
+                    return
+                }
+                continuation.resume(returning: StatsStorageSummary(sizeBytes: bytes, containerCount: ids.count))
+            }
+        }
+    }
+
+    /// Total bytes on disk across the SQLite database and its WAL/SHM sidecar files.
+    public func databaseSizeBytes() async -> Int64 {
+        await storageSummary().sizeBytes
+    }
+
+    /// Diagnostics / testing helper: returns row counts across `(raw, minute1m, minute5m, containers)`.
+    public func tierRowCounts() async -> (raw: Int, m1: Int, m5: Int, containers: Int) {
+        await withCheckedContinuation { (continuation: CheckedContinuation<(Int, Int, Int, Int), Never>) in
+            queue.async { [self] in
+                guard openIfNeededLocked() else {
+                    continuation.resume(returning: (0, 0, 0, 0))
+                    return
+                }
+                let raw = scalarIntLocked("SELECT COUNT(*) FROM stats_raw;") ?? 0
+                let m1 = scalarIntLocked("SELECT COUNT(*) FROM stats_1m;") ?? 0
+                let m5 = scalarIntLocked("SELECT COUNT(*) FROM stats_5m;") ?? 0
+                let containers = scalarIntLocked("SELECT COUNT(*) FROM stats_containers;") ?? 0
+                continuation.resume(returning: (raw, m1, m5, containers))
+            }
+        }
+    }
+
+    /// Diagnostics / testing helper: returns the active SQLite `auto_vacuum` mode (`2` = `INCREMENTAL`).
+    public func autoVacuumMode() async -> Int {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Int, Never>) in
+            queue.async { [self] in
+                guard openIfNeededLocked() else {
+                    continuation.resume(returning: 0)
+                    return
+                }
+                continuation.resume(returning: scalarIntLocked("PRAGMA auto_vacuum;") ?? 0)
+            }
+        }
+    }
+
+    // MARK: - Schema Initialization & Statement Lifecycle
+
+    private func openIfNeededLocked() -> Bool {
+        if db != nil { return true }
+        let dir = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        var handle: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        guard sqlite3_open_v2(url.path, &handle, flags, nil) == SQLITE_OK, let handle else {
+            if let handle { sqlite3_close_v2(handle) }
+            return false
+        }
+        db = handle
+
+        _ = execLocked("PRAGMA busy_timeout = 5000;")
+        _ = execLocked("PRAGMA temp_store = MEMORY;")
+
+        let currentVersion = Int32(scalarIntLocked("PRAGMA user_version;") ?? 0)
+        if currentVersion != Self.schemaVersion {
+            // Drop any legacy v1 tables and establish `auto_vacuum = INCREMENTAL` before creating compact v2 tables.
+            _ = execLocked("DROP TABLE IF EXISTS stats_raw; DROP TABLE IF EXISTS stats_1m; DROP TABLE IF EXISTS stats_5m; DROP TABLE IF EXISTS stats_containers;")
+            _ = execLocked("PRAGMA auto_vacuum = INCREMENTAL;")
+            let pageCount = scalarIntLocked("PRAGMA page_count;") ?? 0
+            if pageCount > 0 {
+                _ = execLocked("VACUUM;")
+            }
+        } else {
+            _ = execLocked("PRAGMA auto_vacuum = INCREMENTAL;")
+        }
+
+        _ = execLocked("PRAGMA journal_mode = WAL;")
+        _ = execLocked("PRAGMA synchronous = NORMAL;")
+
+        let schema = """
+        CREATE TABLE IF NOT EXISTS stats_containers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            container_id TEXT NOT NULL UNIQUE
+        );
+
+        CREATE TABLE IF NOT EXISTS stats_raw (
+            container_key INTEGER NOT NULL,
+            t INTEGER NOT NULL,
+            cpu_bp INTEGER,
+            mem_bytes INTEGER NOT NULL,
+            mem_limit INTEGER,
+            net_rx INTEGER,
+            net_tx INTEGER,
+            blk_read INTEGER,
+            blk_write INTEGER,
+            pids INTEGER,
+            PRIMARY KEY (container_key, t)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_stats_raw_t ON stats_raw (t);
+
+        CREATE TABLE IF NOT EXISTS stats_1m (
+            container_key INTEGER NOT NULL,
+            t INTEGER NOT NULL,
+            samples INTEGER NOT NULL,
+            cpu_avg_bp INTEGER,
+            cpu_max_bp INTEGER,
+            mem_avg INTEGER NOT NULL,
+            mem_max INTEGER NOT NULL,
+            mem_limit INTEGER,
+            net_rx_bps INTEGER,
+            net_tx_bps INTEGER,
+            blk_read_bps INTEGER,
+            blk_write_bps INTEGER,
+            pids_avg INTEGER,
+            pids_max INTEGER,
+            PRIMARY KEY (container_key, t)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_stats_1m_t ON stats_1m (t);
+
+        CREATE TABLE IF NOT EXISTS stats_5m (
+            container_key INTEGER NOT NULL,
+            t INTEGER NOT NULL,
+            samples INTEGER NOT NULL,
+            cpu_avg_bp INTEGER,
+            cpu_max_bp INTEGER,
+            mem_avg INTEGER NOT NULL,
+            mem_max INTEGER NOT NULL,
+            mem_limit INTEGER,
+            net_rx_bps INTEGER,
+            net_tx_bps INTEGER,
+            blk_read_bps INTEGER,
+            blk_write_bps INTEGER,
+            pids_avg INTEGER,
+            pids_max INTEGER,
+            PRIMARY KEY (container_key, t)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_stats_5m_t ON stats_5m (t);
+        """
+        guard execLocked(schema),
+              execLocked("PRAGMA user_version = \(Self.schemaVersion);"),
+              prepareStatementsLocked() else {
+            closeLocked(checkpointMode: nil)
+            return false
+        }
+        return true
+    }
+
+    private func prepareStatementsLocked() -> Bool {
+        guard let db else { return false }
+        finalizeStatementsLocked()
+
+        func prepare(_ sql: String, into target: inout OpaquePointer?) -> Bool {
+            sqlite3_prepare_v2(db, sql, -1, &target, nil) == SQLITE_OK
+        }
+
+        let ok = prepare("SELECT id FROM stats_containers WHERE container_id = ?1;", into: &stmtSelectContainerKey)
+            && prepare("INSERT OR IGNORE INTO stats_containers (container_id) VALUES (?1);", into: &stmtInsertContainerKey)
+            && prepare("""
+                INSERT OR REPLACE INTO stats_raw (
+                    container_key, t, cpu_bp, mem_bytes, mem_limit, net_rx, net_tx, blk_read, blk_write, pids
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);
+                """, into: &stmtInsertRaw)
+            && prepare("""
+                SELECT t, cpu_bp, mem_bytes, mem_limit, net_rx, net_tx, blk_read, blk_write, pids
+                FROM stats_raw
+                WHERE container_key = ?1 AND t >= ?2 AND t < ?3
+                ORDER BY t ASC;
+                """, into: &stmtSelectRawRange)
+            && prepare("""
+                INSERT OR REPLACE INTO stats_1m (
+                    container_key, t, samples, cpu_avg_bp, cpu_max_bp, mem_avg, mem_max, mem_limit,
+                    net_rx_bps, net_tx_bps, blk_read_bps, blk_write_bps, pids_avg, pids_max
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14);
+                """, into: &stmtUpsert1m)
+            && prepare("""
+                INSERT OR REPLACE INTO stats_5m (
+                    container_key, t, samples, cpu_avg_bp, cpu_max_bp, mem_avg, mem_max, mem_limit,
+                    net_rx_bps, net_tx_bps, blk_read_bps, blk_write_bps, pids_avg, pids_max
+                )
+                SELECT
+                    container_key,
+                    (t / 300) * 300 AS b_start,
+                    SUM(samples),
+                    CASE WHEN SUM(CASE WHEN cpu_avg_bp IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN CAST(ROUND(SUM(CASE WHEN cpu_avg_bp IS NOT NULL THEN CAST(cpu_avg_bp AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN cpu_avg_bp IS NOT NULL THEN samples ELSE 0 END)) AS INTEGER)
+                         ELSE NULL END,
+                    MAX(cpu_max_bp),
+                    CAST(ROUND(SUM(CAST(mem_avg AS REAL) * samples) / SUM(samples)) AS INTEGER),
+                    MAX(mem_max),
+                    MAX(mem_limit),
+                    CASE WHEN SUM(CASE WHEN net_rx_bps IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN CAST(ROUND(SUM(CASE WHEN net_rx_bps IS NOT NULL THEN CAST(net_rx_bps AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN net_rx_bps IS NOT NULL THEN samples ELSE 0 END)) AS INTEGER)
+                         ELSE NULL END,
+                    CASE WHEN SUM(CASE WHEN net_tx_bps IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN CAST(ROUND(SUM(CASE WHEN net_tx_bps IS NOT NULL THEN CAST(net_tx_bps AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN net_tx_bps IS NOT NULL THEN samples ELSE 0 END)) AS INTEGER)
+                         ELSE NULL END,
+                    CASE WHEN SUM(CASE WHEN blk_read_bps IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN CAST(ROUND(SUM(CASE WHEN blk_read_bps IS NOT NULL THEN CAST(blk_read_bps AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN blk_read_bps IS NOT NULL THEN samples ELSE 0 END)) AS INTEGER)
+                         ELSE NULL END,
+                    CASE WHEN SUM(CASE WHEN blk_write_bps IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN CAST(ROUND(SUM(CASE WHEN blk_write_bps IS NOT NULL THEN CAST(blk_write_bps AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN blk_write_bps IS NOT NULL THEN samples ELSE 0 END)) AS INTEGER)
+                         ELSE NULL END,
+                    CASE WHEN SUM(CASE WHEN pids_avg IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN CAST(ROUND(SUM(CASE WHEN pids_avg IS NOT NULL THEN CAST(pids_avg AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN pids_avg IS NOT NULL THEN samples ELSE 0 END)) AS INTEGER)
+                         ELSE NULL END,
+                    MAX(pids_max)
+                FROM stats_1m
+                WHERE t < ?1 AND t >= ?2
+                GROUP BY container_key, b_start;
+                """, into: &stmtRollup1mTo5m)
+            && prepare("DELETE FROM stats_raw WHERE t < ?1;", into: &stmtPruneRaw)
+            && prepare("DELETE FROM stats_1m WHERE t < ?1;", into: &stmtPrune1m)
+            && prepare("DELETE FROM stats_5m WHERE t < ?1;", into: &stmtPrune5m)
+            && prepare("""
+                DELETE FROM stats_containers
+                WHERE NOT EXISTS (SELECT 1 FROM stats_raw WHERE stats_raw.container_key = stats_containers.id)
+                  AND NOT EXISTS (SELECT 1 FROM stats_1m WHERE stats_1m.container_key = stats_containers.id)
+                  AND NOT EXISTS (SELECT 1 FROM stats_5m WHERE stats_5m.container_key = stats_containers.id);
+                """, into: &stmtPruneContainers)
+            && prepare("""
+                SELECT
+                    (t / ?1) * ?1 AS b_start,
+                    SUM(samples) AS cnt,
+                    CASE WHEN SUM(CASE WHEN cpu_avg_bp IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN SUM(CASE WHEN cpu_avg_bp IS NOT NULL THEN CAST(cpu_avg_bp AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN cpu_avg_bp IS NOT NULL THEN samples ELSE 0 END)
+                         ELSE NULL END AS cpu_bp_avg,
+                    MAX(cpu_max_bp) AS cpu_bp_max,
+                    CAST(ROUND(SUM(CAST(mem_avg AS REAL) * samples) / SUM(samples)) AS INTEGER) AS mem_avg,
+                    MAX(mem_max) AS mem_max,
+                    MAX(mem_limit) AS mem_limit,
+                    CASE WHEN SUM(CASE WHEN net_rx_bps IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN SUM(CASE WHEN net_rx_bps IS NOT NULL THEN CAST(net_rx_bps AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN net_rx_bps IS NOT NULL THEN samples ELSE 0 END)
+                         ELSE NULL END AS rx_avg,
+                    CASE WHEN SUM(CASE WHEN net_tx_bps IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN SUM(CASE WHEN net_tx_bps IS NOT NULL THEN CAST(net_tx_bps AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN net_tx_bps IS NOT NULL THEN samples ELSE 0 END)
+                         ELSE NULL END AS tx_avg,
+                    CASE WHEN SUM(CASE WHEN blk_read_bps IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN SUM(CASE WHEN blk_read_bps IS NOT NULL THEN CAST(blk_read_bps AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN blk_read_bps IS NOT NULL THEN samples ELSE 0 END)
+                         ELSE NULL END AS br_avg,
+                    CASE WHEN SUM(CASE WHEN blk_write_bps IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN SUM(CASE WHEN blk_write_bps IS NOT NULL THEN CAST(blk_write_bps AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN blk_write_bps IS NOT NULL THEN samples ELSE 0 END)
+                         ELSE NULL END AS bw_avg,
+                    CASE WHEN SUM(CASE WHEN pids_avg IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN SUM(CASE WHEN pids_avg IS NOT NULL THEN CAST(pids_avg AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN pids_avg IS NOT NULL THEN samples ELSE 0 END)
+                         ELSE NULL END AS pids_avg,
+                    MAX(pids_max) AS pids_max
+                FROM (
+                    SELECT t, samples, cpu_avg_bp, cpu_max_bp, mem_avg, mem_max, mem_limit,
+                           net_rx_bps, net_tx_bps, blk_read_bps, blk_write_bps, pids_avg, pids_max
+                    FROM stats_5m
+                    WHERE container_key = ?2 AND t >= ?3 AND t <= ?4
+                    UNION ALL
+                    SELECT t, samples, cpu_avg_bp, cpu_max_bp, mem_avg, mem_max, mem_limit,
+                           net_rx_bps, net_tx_bps, blk_read_bps, blk_write_bps, pids_avg, pids_max
+                    FROM stats_1m
+                    WHERE container_key = ?2 AND t >= ?3 AND t <= ?4
+                )
+                GROUP BY b_start
+                ORDER BY b_start ASC;
+                """, into: &stmtQueryDownsampled)
+            && prepare("""
+                SELECT t, samples, cpu_avg_bp, cpu_max_bp, mem_avg, mem_max, mem_limit,
+                       net_rx_bps, net_tx_bps, blk_read_bps, blk_write_bps, pids_avg, pids_max
+                FROM stats_1m
+                WHERE container_key = ?1 AND t >= ?2 AND t <= ?3
+                ORDER BY t ASC;
+                """, into: &stmtQuery1mExactRange)
+            && prepare("SELECT MAX(t) FROM stats_raw WHERE container_key = ?1;", into: &stmtMaxRawTime)
+            && prepare("SELECT MAX(t) FROM stats_1m WHERE container_key = ?1;", into: &stmtMax1mTime)
+            && prepare("SELECT MAX(t) FROM stats_5m WHERE container_key = ?1;", into: &stmtMax5mTime)
+
+        if !ok { finalizeStatementsLocked() }
+        return ok
+    }
+
+    private func finalizeStatementsLocked() {
+        let stmts: [OpaquePointer?] = [
+            stmtSelectContainerKey, stmtInsertContainerKey, stmtInsertRaw, stmtSelectRawRange,
+            stmtUpsert1m, stmtRollup1mTo5m, stmtPruneRaw, stmtPrune1m, stmtPrune5m,
+            stmtPruneContainers, stmtQueryDownsampled, stmtQuery1mExactRange,
+            stmtMaxRawTime, stmtMax1mTime, stmtMax5mTime
+        ]
+        for stmt in stmts {
+            if let stmt { sqlite3_finalize(stmt) }
+        }
+        stmtSelectContainerKey = nil; stmtInsertContainerKey = nil; stmtInsertRaw = nil
+        stmtSelectRawRange = nil; stmtUpsert1m = nil; stmtRollup1mTo5m = nil
+        stmtPruneRaw = nil; stmtPrune1m = nil; stmtPrune5m = nil
+        stmtPruneContainers = nil; stmtQueryDownsampled = nil; stmtQuery1mExactRange = nil
+        stmtMaxRawTime = nil; stmtMax1mTime = nil; stmtMax5mTime = nil
+    }
+
+    private func closeLocked(checkpointMode: Int32?) {
+        if let mode = checkpointMode {
+            checkpointLocked(mode: mode)
+        }
+        finalizeStatementsLocked()
+        containerKeyCache.removeAll(keepingCapacity: false)
+        if let db {
+            sqlite3_close_v2(db)
+            self.db = nil
+        }
+    }
+
+    @discardableResult
+    private func execLocked(_ sql: String) -> Bool {
+        guard let db else { return false }
+        return sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK
+    }
+
+    private func checkpointLocked(mode: Int32) {
+        guard let db else { return }
+        sqlite3_wal_checkpoint_v2(db, nil, mode, nil, nil)
+    }
+
+    private func scalarIntLocked(_ sql: String) -> Int? {
+        guard let db else { return nil }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return Int(sqlite3_column_int64(stmt, 0))
+    }
+
+    // MARK: - Container Integer Key Lookup
+
+    private func lookupContainerKeyLocked(_ containerID: String) -> Int64? {
+        if let cached = containerKeyCache[containerID] { return cached }
+        guard let stmt = stmtSelectContainerKey else { return nil }
+        defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+        bindText(stmt, index: 1, value: containerID)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        let key = sqlite3_column_int64(stmt, 0)
+        containerKeyCache[containerID] = key
+        return key
+    }
+
+    private func ensureContainerKeyLocked(_ containerID: String) -> Int64? {
+        if let existing = lookupContainerKeyLocked(containerID) { return existing }
+        guard let insert = stmtInsertContainerKey else { return nil }
+        defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
+        bindText(insert, index: 1, value: containerID)
+        guard sqlite3_step(insert) == SQLITE_DONE else { return nil }
+        return lookupContainerKeyLocked(containerID)
+    }
+
+    // MARK: - Batched Flush, Tiered Rollup, Pruning & Incremental Vacuum
+
+    private struct BucketKey: Hashable {
+        let containerID: String
+        let containerKey: Int64
+        let bucketStart: Int64
+    }
+
+    private func flushLocked(now: Date, retention: StatsRetention, allowPrune: Bool = true) {
+        guard openIfNeededLocked() else { return }
+
+        var didWrite = false
+        if !buffer.isEmpty {
+            let batch = buffer
+            if execLocked("BEGIN IMMEDIATE TRANSACTION;") {
+                var touched: Set<BucketKey> = []
+                if insertRawBatchLocked(batch, touched: &touched) {
+                    upsertMinuteBucketsLocked(touched)
+                    if execLocked("COMMIT;") {
+                        buffer.removeAll(keepingCapacity: true)
+                        lastFlush = now
+                        didWrite = true
+                    } else {
+                        _ = execLocked("ROLLBACK;")
+                    }
+                } else {
+                    _ = execLocked("ROLLBACK;")
+                }
+            }
+            // Bound memory if repeated disk errors prevent committing.
+            let maxRetained = maxBufferedSamples * 2
+            if buffer.count > maxRetained {
+                buffer.removeFirst(buffer.count - maxRetained)
+            }
+        }
+
+        let didPrune: Bool
+        if allowPrune && retention.isEnabled && now.timeIntervalSince(lastPrune) >= StatsRetention.pruneIntervalSeconds {
+            rollupAndPruneLocked(now: now, retention: retention)
+            didPrune = true
+        } else {
+            didPrune = false
+        }
+
+        if didWrite || didPrune {
+            checkpointLocked(mode: SQLITE_CHECKPOINT_PASSIVE)
+        }
+    }
+
+    private func insertRawBatchLocked(_ batch: [StatsSample], touched: inout Set<BucketKey>) -> Bool {
+        guard let stmt = stmtInsertRaw else { return false }
+        defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+
+        for sample in batch {
+            guard let key = ensureContainerKeyLocked(sample.containerID) else { return false }
+            let sec = Int64(sample.timestamp.timeIntervalSince1970.rounded())
+
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+            sqlite3_bind_int64(stmt, 1, key)
+            sqlite3_bind_int64(stmt, 2, sec)
+            bindOptionalCPUBasisPoints(stmt, index: 3, percent: sample.cpuPercent)
+            sqlite3_bind_int64(stmt, 4, clampToInt64(sample.memoryUsageBytes))
+            bindOptionalUInt64(stmt, index: 5, value: sample.memoryLimitBytes)
+            bindOptionalUInt64(stmt, index: 6, value: sample.networkRxBytes)
+            bindOptionalUInt64(stmt, index: 7, value: sample.networkTxBytes)
+            bindOptionalUInt64(stmt, index: 8, value: sample.blockReadBytes)
+            bindOptionalUInt64(stmt, index: 9, value: sample.blockWriteBytes)
+            bindOptionalUInt64(stmt, index: 10, value: sample.numProcesses)
+            if sqlite3_step(stmt) != SQLITE_DONE { return false }
+
+            touched.insert(BucketKey(
+                containerID: sample.containerID,
+                containerKey: key,
+                bucketStart: (sec / 60) * 60
+            ))
+        }
+        return true
+    }
+
+    private func upsertMinuteBucketsLocked(_ keys: Set<BucketKey>) {
+        guard let stmt = stmtUpsert1m, !keys.isEmpty else { return }
+        defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+
+        for key in keys {
+            let contextStart = key.bucketStart - Int64(StatsHistory.defaultMaxRateGap)
+            let bucketEnd = key.bucketStart + 60
+            let samples = fetchRawLocked(containerID: key.containerID, containerKey: key.containerKey, from: contextStart, to: bucketEnd)
+            guard let bucket = StatsHistory.rollupMinute(
+                containerID: key.containerID,
+                bucketStart: key.bucketStart,
+                samplesIncludingContext: samples
+            ) else { continue }
+
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+            sqlite3_bind_int64(stmt, 1, key.containerKey)
+            sqlite3_bind_int64(stmt, 2, bucket.bucketStart)
+            sqlite3_bind_int64(stmt, 3, Int64(bucket.sampleCount))
+            bindOptionalCPUBasisPoints(stmt, index: 4, percent: bucket.cpuAvg)
+            bindOptionalCPUBasisPoints(stmt, index: 5, percent: bucket.cpuMax)
+            sqlite3_bind_int64(stmt, 6, clampToInt64(bucket.memoryAvgBytes))
+            sqlite3_bind_int64(stmt, 7, clampToInt64(bucket.memoryMaxBytes))
+            bindOptionalUInt64(stmt, index: 8, value: bucket.memoryLimitBytes)
+            bindOptionalRateInt64(stmt, index: 9, value: bucket.netRxRateAvg)
+            bindOptionalRateInt64(stmt, index: 10, value: bucket.netTxRateAvg)
+            bindOptionalRateInt64(stmt, index: 11, value: bucket.blockReadRateAvg)
+            bindOptionalRateInt64(stmt, index: 12, value: bucket.blockWriteRateAvg)
+            bindOptionalRateInt64(stmt, index: 13, value: bucket.pidsAvg)
+            bindOptionalUInt64(stmt, index: 14, value: bucket.pidsMax)
+            _ = sqlite3_step(stmt)
+        }
+    }
+
+    /// Hourly tiering & pruning:
+    /// 1) Rolls up `stats_1m` older than 24 h into `stats_5m` (if within retention),
+    /// 2) Prunes `stats_raw` (> 1 h), `stats_1m` (> 24 h), `stats_5m` (> retention), and orphan container keys,
+    /// 3) Runs `PRAGMA incremental_vacuum` to reclaim freed pages without blocking the whole DB.
+    private func rollupAndPruneLocked(now: Date, retention: StatsRetention) {
+        guard openIfNeededLocked() else { return }
+        lastPrune = now
+        guard retention.isEnabled else { return }
+
+        let rawCutoff = Int64(floor(retention.rawCutoff(now: now).timeIntervalSince1970))
+        let retentionCutoff = Int64(floor(retention.rollupCutoff(now: now).timeIntervalSince1970))
+        // If retention is <= 1 day, everything older than retentionCutoff is pruned directly without needing 5m rows.
+        let minuteCutoff = max(retentionCutoff, retention.minuteTierCutoffEpoch(now: now))
+
+        guard execLocked("BEGIN IMMEDIATE TRANSACTION;") else { return }
+
+        if minuteCutoff > retentionCutoff, let rollup = stmtRollup1mTo5m {
+            sqlite3_reset(rollup)
+            sqlite3_clear_bindings(rollup)
+            sqlite3_bind_int64(rollup, 1, minuteCutoff)
+            sqlite3_bind_int64(rollup, 2, retentionCutoff)
+            _ = sqlite3_step(rollup)
+            sqlite3_reset(rollup)
+        }
+
+        if let pruneRaw = stmtPruneRaw {
+            sqlite3_reset(pruneRaw); sqlite3_clear_bindings(pruneRaw)
+            sqlite3_bind_int64(pruneRaw, 1, rawCutoff)
+            _ = sqlite3_step(pruneRaw)
+            sqlite3_reset(pruneRaw)
+        }
+        if let prune1m = stmtPrune1m {
+            sqlite3_reset(prune1m); sqlite3_clear_bindings(prune1m)
+            sqlite3_bind_int64(prune1m, 1, minuteCutoff)
+            _ = sqlite3_step(prune1m)
+            sqlite3_reset(prune1m)
+        }
+        if let prune5m = stmtPrune5m {
+            sqlite3_reset(prune5m); sqlite3_clear_bindings(prune5m)
+            sqlite3_bind_int64(prune5m, 1, retentionCutoff)
+            _ = sqlite3_step(prune5m)
+            sqlite3_reset(prune5m)
+        }
+        if let pruneContainers = stmtPruneContainers {
+            sqlite3_reset(pruneContainers)
+            _ = sqlite3_step(pruneContainers)
+            sqlite3_reset(pruneContainers)
+            containerKeyCache.removeAll(keepingCapacity: true)
+        }
+
+        _ = execLocked("COMMIT;")
+        _ = execLocked("PRAGMA incremental_vacuum;")
+        checkpointLocked(mode: SQLITE_CHECKPOINT_TRUNCATE)
+    }
+
+    // MARK: - Queries
+
+    private func queryLocked(containerID: String, range: StatsTimeRange, now: Date) -> StatsSeries {
+        let startDate = now.addingTimeInterval(-range.duration)
+        let endDate = now
+        let bufferedForTarget = buffer.filter { $0.containerID == containerID }
+
+        guard openIfNeededLocked(), let containerKey = lookupContainerKeyLocked(containerID) else {
+            if bufferedForTarget.isEmpty { return .empty(range: range, now: now) }
+            return StatsHistory.buildSeries(fromRaw: bufferedForTarget, range: range, startDate: startDate, endDate: endDate)
+        }
+
+        let startEpoch = Int64(floor(startDate.timeIntervalSince1970))
+        let endEpoch = Int64(ceil(endDate.timeIntervalSince1970))
+
+        if range == .live || range == .oneHour {
+            let lookbackEpoch = startEpoch - Int64(StatsHistory.defaultMaxRateGap)
+            var raw = fetchRawLocked(containerID: containerID, containerKey: containerKey, from: lookbackEpoch, to: endEpoch + 1)
+            if !bufferedForTarget.isEmpty {
+                raw = mergeRawSamples(persisted: raw, buffered: bufferedForTarget)
+            }
+            if !raw.isEmpty {
+                return StatsHistory.buildSeries(fromRaw: raw, range: range, startDate: startDate, endDate: endDate)
+            }
+            let fallbackBuckets = fetchDownsampledBucketsLocked(
+                containerID: containerID,
+                containerKey: containerKey,
+                from: startEpoch - 60,
+                to: endEpoch,
+                stride: 60
+            )
+            if !fallbackBuckets.isEmpty {
+                return StatsHistory.buildSeries(fromBuckets: fallbackBuckets, range: range, startDate: startDate, endDate: endDate)
+            }
+            return .empty(range: range, now: now)
+        }
+
+        let stride = max(Int64(60), range.bucketStrideSeconds)
+        var buckets = fetchDownsampledBucketsLocked(
+            containerID: containerID,
+            containerKey: containerKey,
+            from: startEpoch - stride,
+            to: endEpoch,
+            stride: stride
+        )
+
+        if !bufferedForTarget.isEmpty, let earliestBuffered = bufferedForTarget.map(\.timestamp).min() {
+            let earliestBufferedMinute = StatsHistory.minuteBucketStart(for: earliestBuffered)
+            let contextStart = Int64(floor(earliestBuffered.timeIntervalSince1970)) - Int64(StatsHistory.defaultMaxRateGap)
+            let contextRaw = fetchRawLocked(containerID: containerID, containerKey: containerKey, from: contextStart, to: endEpoch + 1)
+            let mergedRaw = mergeRawSamples(persisted: contextRaw, buffered: bufferedForTarget)
+            // Context lookback samples are ONLY for boundary rate derivation; never overwrite persisted minutes earlier than `earliestBufferedMinute`.
+            let bufferedBuckets = StatsHistory.rollupAllMinutes(containerID: containerID, samples: mergedRaw)
+                .filter { $0.bucketStart >= earliestBufferedMinute }
+            if let minAligned = bufferedBuckets.map({ ($0.bucketStart / stride) * stride }).min() {
+                buckets.removeAll { $0.bucketStart >= minAligned }
+                let tailPersisted = fetchExact1mLocked(
+                    containerID: containerID,
+                    containerKey: containerKey,
+                    from: max(startEpoch, minAligned),
+                    to: endEpoch
+                )
+                var mergedTail: [Int64: StatsMinuteBucket] = [:]
+                for b in tailPersisted where b.bucketStart >= minAligned { mergedTail[b.bucketStart] = b }
+                for b in bufferedBuckets where b.bucketStart >= earliestBufferedMinute { mergedTail[b.bucketStart] = b }
+                buckets.append(contentsOf: mergedTail.values)
+            }
+        }
+
+        return StatsHistory.buildSeries(fromBuckets: buckets, range: range, startDate: startDate, endDate: endDate)
+    }
+
+    private func mergeRawSamples(persisted: [StatsSample], buffered: [StatsSample]) -> [StatsSample] {
+        var bySec: [Int64: StatsSample] = [:]
+        bySec.reserveCapacity(persisted.count + buffered.count)
+        for s in persisted { bySec[Int64(s.timestamp.timeIntervalSince1970.rounded())] = s }
+        for s in buffered { bySec[Int64(s.timestamp.timeIntervalSince1970.rounded())] = s }
+        return bySec.values.sorted { $0.timestamp < $1.timestamp }
+    }
+
+    private func fetchRawLocked(containerID: String, containerKey: Int64, from startEpoch: Int64, to exclusiveEndEpoch: Int64) -> [StatsSample] {
+        guard let stmt = stmtSelectRawRange else { return [] }
+        defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+
+        sqlite3_bind_int64(stmt, 1, containerKey)
+        sqlite3_bind_int64(stmt, 2, startEpoch)
+        sqlite3_bind_int64(stmt, 3, exclusiveEndEpoch)
+
+        var rows: [StatsSample] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let t = sqlite3_column_int64(stmt, 0)
+            let cpuPercent = readOptionalInt64AsDouble(stmt, index: 1).map { $0 / 100.0 }
+            let mem = UInt64(max(0, sqlite3_column_int64(stmt, 2)))
+            rows.append(StatsSample(
+                containerID: containerID,
+                timestamp: Date(timeIntervalSince1970: TimeInterval(t)),
+                cpuPercent: cpuPercent,
+                memoryUsageBytes: mem,
+                memoryLimitBytes: readOptionalUInt64(stmt, index: 3),
+                networkRxBytes: readOptionalUInt64(stmt, index: 4),
+                networkTxBytes: readOptionalUInt64(stmt, index: 5),
+                blockReadBytes: readOptionalUInt64(stmt, index: 6),
+                blockWriteBytes: readOptionalUInt64(stmt, index: 7),
+                numProcesses: readOptionalUInt64(stmt, index: 8)
+            ))
+        }
+        return rows
+    }
+
+    private func fetchDownsampledBucketsLocked(
+        containerID: String,
+        containerKey: Int64,
+        from startEpoch: Int64,
+        to endEpoch: Int64,
+        stride: Int64
+    ) -> [StatsMinuteBucket] {
+        guard let stmt = stmtQueryDownsampled else { return [] }
+        defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+
+        sqlite3_bind_int64(stmt, 1, max(Int64(60), stride))
+        sqlite3_bind_int64(stmt, 2, containerKey)
+        sqlite3_bind_int64(stmt, 3, startEpoch)
+        sqlite3_bind_int64(stmt, 4, endEpoch)
+
+        var rows: [StatsMinuteBucket] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let rxAvg = readOptionalDouble(stmt, index: 7)
+            let txAvg = readOptionalDouble(stmt, index: 8)
+            rows.append(StatsMinuteBucket(
+                containerID: containerID,
+                bucketStart: sqlite3_column_int64(stmt, 0),
+                sampleCount: max(1, Int(sqlite3_column_int64(stmt, 1))),
+                cpuAvg: readOptionalDouble(stmt, index: 2).map { $0 / 100.0 },
+                cpuMax: readOptionalInt64AsDouble(stmt, index: 3).map { $0 / 100.0 },
+                memoryAvgBytes: UInt64(max(0, sqlite3_column_int64(stmt, 4))),
+                memoryMaxBytes: UInt64(max(0, sqlite3_column_int64(stmt, 5))),
+                memoryLimitBytes: readOptionalUInt64(stmt, index: 6),
+                netRxRateAvg: rxAvg,
+                netRxRateMax: rxAvg,
+                netTxRateAvg: txAvg,
+                netTxRateMax: txAvg,
+                blockReadRateAvg: readOptionalDouble(stmt, index: 9),
+                blockWriteRateAvg: readOptionalDouble(stmt, index: 10),
+                pidsAvg: readOptionalDouble(stmt, index: 11),
+                pidsMax: readOptionalUInt64(stmt, index: 12)
+            ))
+        }
+        return rows
+    }
+
+    private func fetchExact1mLocked(containerID: String, containerKey: Int64, from startEpoch: Int64, to endEpoch: Int64) -> [StatsMinuteBucket] {
+        guard let stmt = stmtQuery1mExactRange else { return [] }
+        defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+
+        sqlite3_bind_int64(stmt, 1, containerKey)
+        sqlite3_bind_int64(stmt, 2, startEpoch)
+        sqlite3_bind_int64(stmt, 3, endEpoch)
+
+        var rows: [StatsMinuteBucket] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let rxAvg = readOptionalInt64AsDouble(stmt, index: 7)
+            let txAvg = readOptionalInt64AsDouble(stmt, index: 8)
+            rows.append(StatsMinuteBucket(
+                containerID: containerID,
+                bucketStart: sqlite3_column_int64(stmt, 0),
+                sampleCount: max(1, Int(sqlite3_column_int64(stmt, 1))),
+                cpuAvg: readOptionalInt64AsDouble(stmt, index: 2).map { $0 / 100.0 },
+                cpuMax: readOptionalInt64AsDouble(stmt, index: 3).map { $0 / 100.0 },
+                memoryAvgBytes: UInt64(max(0, sqlite3_column_int64(stmt, 4))),
+                memoryMaxBytes: UInt64(max(0, sqlite3_column_int64(stmt, 5))),
+                memoryLimitBytes: readOptionalUInt64(stmt, index: 6),
+                netRxRateAvg: rxAvg,
+                netRxRateMax: rxAvg,
+                netTxRateAvg: txAvg,
+                netTxRateMax: txAvg,
+                blockReadRateAvg: readOptionalInt64AsDouble(stmt, index: 9),
+                blockWriteRateAvg: readOptionalInt64AsDouble(stmt, index: 10),
+                pidsAvg: readOptionalInt64AsDouble(stmt, index: 11),
+                pidsMax: readOptionalUInt64(stmt, index: 12)
+            ))
+        }
+        return rows
+    }
+
+    private func latestTimestampLocked(containerID: String) -> Date? {
+        var latest: Int64? = buffer
+            .filter { $0.containerID == containerID }
+            .map { Int64($0.timestamp.timeIntervalSince1970.rounded()) }
+            .max()
+
+        guard openIfNeededLocked(), let key = lookupContainerKeyLocked(containerID) else {
+            return latest.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+        }
+
+        for stmt in [stmtMaxRawTime, stmtMax1mTime, stmtMax5mTime] {
+            guard let stmt else { continue }
+            defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+            sqlite3_bind_int64(stmt, 1, key)
+            if sqlite3_step(stmt) == SQLITE_ROW, sqlite3_column_type(stmt, 0) != SQLITE_NULL {
+                let value = sqlite3_column_int64(stmt, 0)
+                latest = max(latest ?? value, value)
+            }
+        }
+        return latest.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+    }
+
+    private func fileFootprintBytesLocked() -> Int64 {
+        let fm = FileManager.default
+        let paths = [url.path, url.path + "-wal", url.path + "-shm"]
+        return paths.reduce(Int64(0)) { sum, path in
+            let attrs = try? fm.attributesOfItem(atPath: path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            return sum + size
+        }
+    }
+
+    // MARK: - Binding & Column Helpers
+
+    private func bindText(_ stmt: OpaquePointer, index: Int32, value: String) {
+        _ = value.withCString { cstr in
+            sqlite3_bind_text(stmt, index, cstr, -1, Self.sqliteTransient)
+        }
+    }
+
+    private func bindOptionalCPUBasisPoints(_ stmt: OpaquePointer, index: Int32, percent: Double?) {
+        if let percent, percent.isFinite, percent >= 0 {
+            let bp = (percent * 100.0).rounded()
+            let clamped = bp >= Double(Int64.max) ? Int64.max : Int64(bp)
+            sqlite3_bind_int64(stmt, index, max(0, clamped))
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func bindOptionalUInt64(_ stmt: OpaquePointer, index: Int32, value: UInt64?) {
+        if let value {
+            sqlite3_bind_int64(stmt, index, clampToInt64(value))
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func bindOptionalRateInt64(_ stmt: OpaquePointer, index: Int32, value: Double?) {
+        if let value, value.isFinite, value >= 0 {
+            let rounded = value.rounded()
+            let clamped = rounded >= Double(Int64.max) ? Int64.max : Int64(rounded)
+            sqlite3_bind_int64(stmt, index, clamped)
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func readOptionalUInt64(_ stmt: OpaquePointer, index: Int32) -> UInt64? {
+        guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
+        return UInt64(max(0, sqlite3_column_int64(stmt, index)))
+    }
+
+    private func readOptionalDouble(_ stmt: OpaquePointer, index: Int32) -> Double? {
+        guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
+        let v = sqlite3_column_double(stmt, index)
+        return v.isFinite ? v : nil
+    }
+
+    private func readOptionalInt64AsDouble(_ stmt: OpaquePointer, index: Int32) -> Double? {
+        guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
+        return Double(sqlite3_column_int64(stmt, index))
+    }
+
+    private func clampToInt64(_ value: UInt64) -> Int64 {
+        value > UInt64(Int64.max) ? Int64.max : Int64(value)
+    }
+}
+#endif
