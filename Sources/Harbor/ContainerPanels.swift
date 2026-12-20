@@ -908,17 +908,7 @@ struct ContainerStatsView: View {
 
     @AxisContentBuilder
     private func xAxisMarks(values: [Date]) -> some AxisContent {
-        AxisMarks(values: values) { value in
-            AxisTick(length: 3, stroke: StrokeStyle(lineWidth: 0.75))
-                .foregroundStyle(gridColor)
-            AxisValueLabel {
-                if let date = value.as(Date.self) {
-                    Text(StatsDateFormatting.axisLabel(for: date, range: activeSeries.range))
-                        .font(SBFont.chartAxis)
-                        .foregroundStyle(Color.sbInk3)
-                }
-            }
-        }
+        statsXAxisMarks(values: values, series: activeSeries, gridColor: gridColor)
     }
 
     // MARK: - Data Loading & Live Sampling
@@ -1200,17 +1190,7 @@ struct StatsNetworkChartView: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(values: xTicks) { value in
-                        AxisTick(length: 3, stroke: StrokeStyle(lineWidth: 0.75))
-                            .foregroundStyle(gridColor)
-                        AxisValueLabel {
-                            if let date = value.as(Date.self) {
-                                Text(StatsDateFormatting.axisLabel(for: date, range: series.range))
-                                    .font(SBFont.chartAxis)
-                                    .foregroundStyle(Color.sbInk3)
-                            }
-                        }
-                    }
+                    statsXAxisMarks(values: xTicks, series: series, gridColor: gridColor)
                 }
                 .chartOverlay { proxy in
                     StatsHoverOverlayView(
@@ -1230,6 +1210,35 @@ struct StatsNetworkChartView: View {
         .padding(.top, 6)
         .padding(.bottom, 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Shared x-axis marks for both the Stats tab and Network Traffic chart.
+/// Anchors edge labels inward (`.topLeading` near the left edge, `.topTrailing` near the right edge) and
+/// uses greedy collision resolution so labels never clip at the chart edge or bleed into adjacent column dividers.
+@AxisContentBuilder
+@MainActor
+private func statsXAxisMarks(
+    values: [Date],
+    series: StatsSeries,
+    gridColor: Color
+) -> some AxisContent {
+    let span = max(1.0, series.endDate.timeIntervalSince(series.startDate))
+    AxisMarks(values: values) { value in
+        AxisTick(length: 3, stroke: StrokeStyle(lineWidth: 0.75))
+            .foregroundStyle(gridColor)
+        if let date = value.as(Date.self) {
+            let frac = date.timeIntervalSince(series.startDate) / span
+            let anchor: UnitPoint = frac < 0.14 ? .topLeading : (frac > 0.84 ? .topTrailing : .top)
+            AxisValueLabel(
+                anchor: anchor,
+                collisionResolution: .greedy(priority: 1, minimumSpacing: 6)
+            ) {
+                Text(StatsDateFormatting.axisLabel(for: date, range: series.range))
+                    .font(SBFont.chartAxis)
+                    .foregroundStyle(Color.sbInk3)
+            }
+        }
     }
 }
 
