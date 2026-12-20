@@ -508,7 +508,10 @@ struct SlowRefreshScope: OptionSet {
             statsSource = wrapped
         }
 
-        statsDatabase = SnapshotMode.isSampleMode ? nil : StatsDatabase()
+        // `HARBOR_STATS_DB` points the history at another file (the perf harness uses a copy, never the user's).
+        let statsDBPath = ProcessInfo.processInfo.environment["HARBOR_STATS_DB"] ?? ""
+        statsDatabase = SnapshotMode.isSampleMode ? nil
+            : StatsDatabase(url: statsDBPath.isEmpty ? StatsDatabase.defaultURL() : URL(fileURLWithPath: statsDBPath))
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -545,7 +548,7 @@ struct SlowRefreshScope: OptionSet {
                     self.openContainerStatsFromNotification(containerID: containerID)
                 }
             }
-            router.installIfBundled()
+            if !PerfMode.isEnabled { router.installIfBundled() }
             notificationRouter = router
 
             #if canImport(XPC)
@@ -1084,7 +1087,7 @@ struct SlowRefreshScope: OptionSet {
             let forceInitial = !initialRefreshCompleted
             if forceInitial || NSApplication.shared.isActive {
                 await refresh(includeSlowDue: true)
-                Task { await checkForUpdate() }
+                if !PerfMode.isEnabled { Task { await checkForUpdate() } }
             } else if Preference.enabled(Preference.menuBarExtra), Date().timeIntervalSince(lastBackgroundRead) >= 30 {
                 lastBackgroundRead = Date()
                 await refresh(backgroundOnly: true)
@@ -1106,7 +1109,9 @@ struct SlowRefreshScope: OptionSet {
             pendingFullRefresh = false
             let runSlowDue = runFull ? pendingIncludeSlowDue : false
             if runFull { pendingIncludeSlowDue = false }
+            let probe = PerfProbe.begin()
             await readNativeState(tier: runFull ? (runSlowDue ? .activeFull : .activeFast) : .backgroundMenuBar, includeSlowDue: runSlowDue)
+            PerfProbe.end("list refresh (6 s)", probe)
         } while refreshQueued
         if !initialRefreshCompleted {
             initialRefreshCompleted = true
@@ -1399,6 +1404,8 @@ struct SlowRefreshScope: OptionSet {
 
     private func recordStatsRows(_ rows: [ContainerStats], at timestamp: Date) async {
         guard !rows.isEmpty else { return }
+        let probe = PerfProbe.begin()
+        defer { PerfProbe.end("stats batch (10 s)", probe) }
         var nextMetrics = liveMetrics
         var nextNetRates = liveNetworkRates
         for stat in rows {
@@ -1553,7 +1560,7 @@ struct SlowRefreshScope: OptionSet {
         guard !SnapshotMode.isSampleMode,
               Bundle.main.bundleIdentifier != nil,
               alertSettings.masterEnabled,
-              Preference.enabled(Preference.notifications) else { return }
+              !PerfMode.isEnabled, Preference.enabled(Preference.notifications) else { return }
         for alert in alerts {
             let content = UNMutableNotificationContent()
             content.title = alert.title
@@ -1726,6 +1733,8 @@ struct SlowRefreshScope: OptionSet {
         let readStatus = readHost || (readDF && (systemStatus?.appRoot.isEmpty ?? true))
         let readMachines = scope.contains(.machines)
         let readNodes = scope.contains(.clusterNodes)
+        let probe = PerfProbe.begin()
+        defer { PerfProbe.end("slow refresh", probe) }
 
         async let dfOut: String? = readDF ? (try? Runner.checked(snap.nativeCommand(["system", "df", "--format", "json"]), timeout: 12)) : nil
         async let statusOut: String? = readStatus ? (try? Runner.checked(snap.nativeCommand(["system", "status", "--format", "json"]), timeout: 10)) : nil
@@ -1986,7 +1995,7 @@ struct SlowRefreshScope: OptionSet {
     }
 
     private func notifyIfInactive(_ job: Job) {
-        guard !NSApplication.shared.isActive, Preference.enabled(Preference.notifications), job.status != .canceled,
+        guard !NSApplication.shared.isActive, !PerfMode.isEnabled, Preference.enabled(Preference.notifications), job.status != .canceled,
               job.status == .failed || Date().timeIntervalSince(job.started) >= 5 else { return }
         let content = UNMutableNotificationContent()
         content.title = job.status == .failed ? "\(job.title) failed" : "\(job.title) finished"

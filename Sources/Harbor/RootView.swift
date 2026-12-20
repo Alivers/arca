@@ -82,6 +82,7 @@ struct RootView: View {
         }
         .dropDestination(for: URL.self) { urls, _ in store.open(urls) }
         .snapshotHook(store: store)
+        .perfHarness(store: store)
     }
 
     private var isEngineStopped: Bool {
