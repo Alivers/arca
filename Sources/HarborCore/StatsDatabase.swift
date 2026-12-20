@@ -15,7 +15,7 @@ import SQLite3
 /// WAL mode with a passive checkpoint after flushes, default `page_size`, batched transactions (~every 60 s and on quit),
 /// and reused prepared statements.
 public final class StatsDatabase: @unchecked Sendable {
-    public static let schemaVersion: Int32 = 3
+    public static let schemaVersion: Int32 = 4
 
     public let url: URL
     public let flushInterval: TimeInterval
@@ -24,6 +24,7 @@ public final class StatsDatabase: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.local.harbor.stats-db", qos: .utility)
     private var db: OpaquePointer?
     private var buffer: [StatsSample] = []
+    private var eventBuffer: [String: ResourceEvent] = [:]
     private var lastFlush: Date = .distantPast
     private var lastPrune: Date = .distantPast
     private var containerKeyCache: [String: Int64] = [:]
@@ -38,12 +39,15 @@ public final class StatsDatabase: @unchecked Sendable {
     private var stmtPruneRaw: OpaquePointer?
     private var stmtPrune1m: OpaquePointer?
     private var stmtPrune5m: OpaquePointer?
+    private var stmtPruneEvents: OpaquePointer?
     private var stmtPruneContainers: OpaquePointer?
     private var stmtQueryDownsampled: OpaquePointer?
     private var stmtQuery1mExactRange: OpaquePointer?
     private var stmtMaxRawTime: OpaquePointer?
     private var stmtMax1mTime: OpaquePointer?
     private var stmtMax5mTime: OpaquePointer?
+    private var stmtInsertEvent: OpaquePointer?
+    private var stmtSelectEventsRange: OpaquePointer?
 
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
@@ -142,11 +146,75 @@ public final class StatsDatabase: @unchecked Sendable {
         }
     }
 
+    /// Appends resource events to the in-memory event buffer (deduplicated by `(containerID, t, kind)`) and flushes when due.
+    public func recordEvents(_ events: [ResourceEvent], retention: StatsRetention, now: Date = Date()) async {
+        guard retention.isEnabled, !events.isEmpty else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                if lastFlush == .distantPast { lastFlush = now }
+                for event in events {
+                    eventBuffer[event.id] = event
+                }
+                if now.timeIntervalSince(lastFlush) >= flushInterval || eventBuffer.count >= 100 {
+                    flushLocked(now: now, retention: retention)
+                }
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Queries persisted and buffered events overlapping `[startDate, endDate]` for `containerID`.
+    public func queryEvents(
+        containerID: String,
+        from startDate: Date,
+        to endDate: Date
+    ) async -> [ResourceEvent] {
+        await withCheckedContinuation { (continuation: CheckedContinuation<[ResourceEvent], Never>) in
+            queue.async { [self] in
+                let result = queryEventsLocked(containerID: containerID, from: startDate, to: endDate)
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
+    /// Queries chart-ready history for several containers in one serialized database pass (used for per-network traffic).
+    public func queryMultiple(
+        containerIDs: [String],
+        range: StatsTimeRange,
+        now: Date = Date()
+    ) async -> [String: StatsSeries] {
+        guard !containerIDs.isEmpty else { return [:] }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<[String: StatsSeries], Never>) in
+            queue.async { [self] in
+                var out: [String: StatsSeries] = [:]
+                out.reserveCapacity(containerIDs.count)
+                for id in containerIDs {
+                    out[id] = queryLocked(containerID: id, range: range, now: now)
+                }
+                continuation.resume(returning: out)
+            }
+        }
+    }
+
+    /// Diagnostics / testing helper: returns persisted row count in `stats_events`.
+    public func eventRowCount() async -> Int {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Int, Never>) in
+            queue.async { [self] in
+                guard openIfNeededLocked() else {
+                    continuation.resume(returning: 0)
+                    return
+                }
+                continuation.resume(returning: scalarIntLocked("SELECT COUNT(*) FROM stats_events;") ?? 0)
+            }
+        }
+    }
+
     private func clearAllLocked() {
         buffer.removeAll(keepingCapacity: false)
+        eventBuffer.removeAll(keepingCapacity: false)
         containerKeyCache.removeAll(keepingCapacity: false)
         guard openIfNeededLocked() else { return }
-        _ = execLocked("DELETE FROM stats_raw; DELETE FROM stats_1m; DELETE FROM stats_5m; DELETE FROM stats_containers;")
+        _ = execLocked("DELETE FROM stats_raw; DELETE FROM stats_1m; DELETE FROM stats_5m; DELETE FROM stats_events; DELETE FROM stats_containers;")
         _ = execLocked("PRAGMA incremental_vacuum;")
         checkpointLocked(mode: SQLITE_CHECKPOINT_TRUNCATE)
         _ = execLocked("VACUUM;")
@@ -208,6 +276,7 @@ public final class StatsDatabase: @unchecked Sendable {
             queue.async { [self] in
                 let bytes = fileFootprintBytesLocked()
                 var ids = Set(buffer.map(\.containerID))
+                ids.formUnion(eventBuffer.values.map(\.containerID))
                 if openIfNeededLocked() {
                     let storedCount = scalarIntLocked("SELECT COUNT(*) FROM stats_containers;") ?? 0
                     if ids.isEmpty {
@@ -280,9 +349,10 @@ public final class StatsDatabase: @unchecked Sendable {
         _ = execLocked("PRAGMA temp_store = MEMORY;")
 
         let currentVersion = Int32(scalarIntLocked("PRAGMA user_version;") ?? 0)
-        if currentVersion != Self.schemaVersion {
-            // Drop any legacy v1 tables and establish `auto_vacuum = INCREMENTAL` before creating compact v2 tables.
-            _ = execLocked("DROP TABLE IF EXISTS stats_raw; DROP TABLE IF EXISTS stats_1m; DROP TABLE IF EXISTS stats_5m; DROP TABLE IF EXISTS stats_containers;")
+        if currentVersion < 3 {
+            // Drop any legacy v1/v2 tables and establish `auto_vacuum = INCREMENTAL` before creating compact tables.
+            // Existing v3 databases migrate in place to v4 by adding `stats_events` without losing samples.
+            _ = execLocked("DROP TABLE IF EXISTS stats_raw; DROP TABLE IF EXISTS stats_1m; DROP TABLE IF EXISTS stats_5m; DROP TABLE IF EXISTS stats_events; DROP TABLE IF EXISTS stats_containers;")
             _ = execLocked("PRAGMA auto_vacuum = INCREMENTAL;")
             let pageCount = scalarIntLocked("PRAGMA page_count;") ?? 0
             if pageCount > 0 {
@@ -353,6 +423,17 @@ public final class StatsDatabase: @unchecked Sendable {
             PRIMARY KEY (container_key, t)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS idx_stats_5m_t ON stats_5m (t);
+
+        CREATE TABLE IF NOT EXISTS stats_events (
+            container_key INTEGER NOT NULL,
+            t INTEGER NOT NULL,
+            kind INTEGER NOT NULL,
+            val INTEGER,
+            dur INTEGER,
+            peak INTEGER,
+            PRIMARY KEY (container_key, t, kind)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_stats_events_t ON stats_events (t);
         """
         guard execLocked(schema),
               execLocked("PRAGMA user_version = \(Self.schemaVersion);"),
@@ -435,11 +516,13 @@ public final class StatsDatabase: @unchecked Sendable {
             && prepare("DELETE FROM stats_raw WHERE t < ?1;", into: &stmtPruneRaw)
             && prepare("DELETE FROM stats_1m WHERE t < ?1;", into: &stmtPrune1m)
             && prepare("DELETE FROM stats_5m WHERE t < ?1;", into: &stmtPrune5m)
+            && prepare("DELETE FROM stats_events WHERE t < ?1 AND (t + COALESCE(dur, 0)) < ?1;", into: &stmtPruneEvents)
             && prepare("""
                 DELETE FROM stats_containers
                 WHERE NOT EXISTS (SELECT 1 FROM stats_raw WHERE stats_raw.container_key = stats_containers.id)
                   AND NOT EXISTS (SELECT 1 FROM stats_1m WHERE stats_1m.container_key = stats_containers.id)
-                  AND NOT EXISTS (SELECT 1 FROM stats_5m WHERE stats_5m.container_key = stats_containers.id);
+                  AND NOT EXISTS (SELECT 1 FROM stats_5m WHERE stats_5m.container_key = stats_containers.id)
+                  AND NOT EXISTS (SELECT 1 FROM stats_events WHERE stats_events.container_key = stats_containers.id);
                 """, into: &stmtPruneContainers)
             && prepare("""
                 SELECT
@@ -498,6 +581,17 @@ public final class StatsDatabase: @unchecked Sendable {
             && prepare("SELECT MAX(t) FROM stats_raw WHERE container_key = ?1;", into: &stmtMaxRawTime)
             && prepare("SELECT MAX(t) FROM stats_1m WHERE container_key = ?1;", into: &stmtMax1mTime)
             && prepare("SELECT MAX(t) FROM stats_5m WHERE container_key = ?1;", into: &stmtMax5mTime)
+            && prepare("""
+                INSERT OR REPLACE INTO stats_events (
+                    container_key, t, kind, val, dur, peak
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6);
+                """, into: &stmtInsertEvent)
+            && prepare("""
+                SELECT t, kind, val, dur, peak
+                FROM stats_events
+                WHERE container_key = ?1 AND (t + COALESCE(dur, 0)) >= ?2 AND t <= ?3
+                ORDER BY t ASC, kind ASC;
+                """, into: &stmtSelectEventsRange)
 
         if !ok { finalizeStatementsLocked() }
         return ok
@@ -506,18 +600,19 @@ public final class StatsDatabase: @unchecked Sendable {
     private func finalizeStatementsLocked() {
         let stmts: [OpaquePointer?] = [
             stmtSelectContainerKey, stmtInsertContainerKey, stmtInsertRaw, stmtSelectRawRange,
-            stmtUpsert1m, stmtRollup1mTo5m, stmtPruneRaw, stmtPrune1m, stmtPrune5m,
+            stmtUpsert1m, stmtRollup1mTo5m, stmtPruneRaw, stmtPrune1m, stmtPrune5m, stmtPruneEvents,
             stmtPruneContainers, stmtQueryDownsampled, stmtQuery1mExactRange,
-            stmtMaxRawTime, stmtMax1mTime, stmtMax5mTime
+            stmtMaxRawTime, stmtMax1mTime, stmtMax5mTime, stmtInsertEvent, stmtSelectEventsRange
         ]
         for stmt in stmts {
             if let stmt { sqlite3_finalize(stmt) }
         }
         stmtSelectContainerKey = nil; stmtInsertContainerKey = nil; stmtInsertRaw = nil
         stmtSelectRawRange = nil; stmtUpsert1m = nil; stmtRollup1mTo5m = nil
-        stmtPruneRaw = nil; stmtPrune1m = nil; stmtPrune5m = nil
+        stmtPruneRaw = nil; stmtPrune1m = nil; stmtPrune5m = nil; stmtPruneEvents = nil
         stmtPruneContainers = nil; stmtQueryDownsampled = nil; stmtQuery1mExactRange = nil
         stmtMaxRawTime = nil; stmtMax1mTime = nil; stmtMax5mTime = nil
+        stmtInsertEvent = nil; stmtSelectEventsRange = nil
     }
 
     private func closeLocked(checkpointMode: Int32?) {
@@ -586,14 +681,20 @@ public final class StatsDatabase: @unchecked Sendable {
         guard openIfNeededLocked() else { return }
 
         var didWrite = false
-        if !buffer.isEmpty {
+        if !buffer.isEmpty || !eventBuffer.isEmpty {
             let batch = buffer
+            let eventsBatch = Array(eventBuffer.values)
             if execLocked("BEGIN IMMEDIATE TRANSACTION;") {
                 var touched: Set<BucketKey> = []
-                if insertRawBatchLocked(batch, touched: &touched) {
-                    upsertMinuteBucketsLocked(touched)
+                let samplesOK = batch.isEmpty || insertRawBatchLocked(batch, touched: &touched)
+                let eventsOK = eventsBatch.isEmpty || insertEventsBatchLocked(eventsBatch)
+                if samplesOK && eventsOK {
+                    if !touched.isEmpty {
+                        upsertMinuteBucketsLocked(touched)
+                    }
                     if execLocked("COMMIT;") {
                         buffer.removeAll(keepingCapacity: true)
+                        eventBuffer.removeAll(keepingCapacity: true)
                         lastFlush = now
                         didWrite = true
                     } else {
@@ -607,6 +708,9 @@ public final class StatsDatabase: @unchecked Sendable {
             let maxRetained = maxBufferedSamples * 2
             if buffer.count > maxRetained {
                 buffer.removeFirst(buffer.count - maxRetained)
+            }
+            if eventBuffer.count > 500 {
+                eventBuffer.removeAll(keepingCapacity: true)
             }
         }
 
@@ -731,6 +835,12 @@ public final class StatsDatabase: @unchecked Sendable {
             _ = sqlite3_step(prune5m)
             sqlite3_reset(prune5m)
         }
+        if let pruneEvents = stmtPruneEvents {
+            sqlite3_reset(pruneEvents); sqlite3_clear_bindings(pruneEvents)
+            sqlite3_bind_int64(pruneEvents, 1, retentionCutoff)
+            _ = sqlite3_step(pruneEvents)
+            sqlite3_reset(pruneEvents)
+        }
         if let pruneContainers = stmtPruneContainers {
             sqlite3_reset(pruneContainers)
             _ = sqlite3_step(pruneContainers)
@@ -813,6 +923,82 @@ public final class StatsDatabase: @unchecked Sendable {
         }
 
         return StatsHistory.buildSeries(fromBuckets: buckets, range: range, startDate: startDate, endDate: endDate)
+    }
+
+    private func insertEventsBatchLocked(_ batch: [ResourceEvent]) -> Bool {
+        guard let stmt = stmtInsertEvent else { return false }
+        defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+
+        for event in batch {
+            guard let key = ensureContainerKeyLocked(event.containerID) else { return false }
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+            sqlite3_bind_int64(stmt, 1, key)
+            sqlite3_bind_int64(stmt, 2, event.epochSeconds)
+            sqlite3_bind_int64(stmt, 3, Int64(event.kind.rawValue))
+            if let code = event.exitCode {
+                sqlite3_bind_int64(stmt, 4, Int64(code))
+            } else {
+                sqlite3_bind_null(stmt, 4)
+            }
+            if let dur = event.durationSeconds {
+                sqlite3_bind_int64(stmt, 5, Int64(max(0, dur)))
+            } else {
+                sqlite3_bind_null(stmt, 5)
+            }
+            if let peak = event.peakValue {
+                sqlite3_bind_int64(stmt, 6, peak)
+            } else {
+                sqlite3_bind_null(stmt, 6)
+            }
+            if sqlite3_step(stmt) != SQLITE_DONE { return false }
+        }
+        return true
+    }
+
+    private func queryEventsLocked(containerID: String, from startDate: Date, to endDate: Date) -> [ResourceEvent] {
+        let startEpoch = Int64(floor(startDate.timeIntervalSince1970))
+        let endEpoch = Int64(ceil(endDate.timeIntervalSince1970))
+
+        var byID: [String: ResourceEvent] = [:]
+
+        if openIfNeededLocked(), let key = lookupContainerKeyLocked(containerID), let stmt = stmtSelectEventsRange {
+            defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+            sqlite3_bind_int64(stmt, 1, key)
+            sqlite3_bind_int64(stmt, 2, startEpoch)
+            sqlite3_bind_int64(stmt, 3, endEpoch)
+
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let t = sqlite3_column_int64(stmt, 0)
+                let kindRaw = Int32(sqlite3_column_int64(stmt, 1))
+                guard let kind = ResourceEventKind(rawValue: kindRaw) else { continue }
+                let exitCode: Int32? = sqlite3_column_type(stmt, 2) == SQLITE_NULL ? nil : Int32(clamping: sqlite3_column_int64(stmt, 2))
+                let dur: Int? = sqlite3_column_type(stmt, 3) == SQLITE_NULL ? nil : Int(max(0, sqlite3_column_int64(stmt, 3)))
+                let peak: Int64? = sqlite3_column_type(stmt, 4) == SQLITE_NULL ? nil : sqlite3_column_int64(stmt, 4)
+                let ev = ResourceEvent(
+                    containerID: containerID,
+                    timestamp: Date(timeIntervalSince1970: TimeInterval(t)),
+                    kind: kind,
+                    exitCode: exitCode,
+                    durationSeconds: dur,
+                    peakValue: peak
+                )
+                byID[ev.id] = ev
+            }
+        }
+
+        // Merge any buffered (not yet flushed) events overlapping `[startEpoch, endEpoch]`.
+        for ev in eventBuffer.values where ev.containerID == containerID {
+            let evEnd = ev.epochSeconds + Int64(max(0, ev.durationSeconds ?? 0))
+            if evEnd >= startEpoch && ev.epochSeconds <= endEpoch {
+                byID[ev.id] = ev
+            }
+        }
+
+        return byID.values.sorted { lhs, rhs in
+            if lhs.timestamp != rhs.timestamp { return lhs.timestamp < rhs.timestamp }
+            return lhs.kind.rawValue < rhs.kind.rawValue
+        }
     }
 
     private func mergeRawSamples(persisted: [StatsSample], buffered: [StatsSample]) -> [StatsSample] {
