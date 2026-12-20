@@ -1287,7 +1287,9 @@ struct SlowRefreshScope: OptionSet {
             if imageError != failure { imageError = failure }
             if failure == nil, imageWarning != warning { imageWarning = warning }
         }
-        let imagesRead = !preserveImages && failure == nil
+        // A list that skipped unreadable images (1.8.0) is partial: an image being pulled or deleted can be
+        // skipped for one read, so it must not close that image's tab.
+        let imagesRead = !preserveImages && failure == nil && warning == nil
         observeInventory(SwitchboardInventory(
             containers: listFailure == nil ? Set(rows.map(\.id)) : nil,
             images: imagesRead ? imageRows.map(\.reference) : nil,
