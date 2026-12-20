@@ -13,6 +13,12 @@ public enum ArcaCLI {
         case container([String])
         /// `arca prune`.
         case prune(PruneOptions)
+        /// `arca stats` with history options (without them it is `container stats`).
+        case stats(StatsOptions)
+        /// `arca usage`.
+        case usage(UsageOptions)
+        /// Print this text (a subcommand's help).
+        case text(String)
         /// Docker-syntax arguments for `DockerCommand` (`arca docker …`, or this binary linked as `docker`).
         case docker([String])
         case help
@@ -37,9 +43,11 @@ public enum ArcaCLI {
         public var translated: Bool
     }
 
-    /// Reads one command line. `arguments` excludes the program name.
+    /// Reads one command line. `arguments` excludes the program name. `memoryAdvisor` answers `--memory auto`
+    /// for a container name from its stats history (only called when that flag is used).
     public static func route(_ arguments: [String], defaults: CLIDefaults, environment: [String: String],
-                             hostArchitecture: String = HostPlatform.architecture) throws -> Invocation {
+                             hostArchitecture: String = HostPlatform.architecture,
+                             memoryAdvisor: (String) -> MemoryAdvice.Resolution? = { _ in nil }) throws -> Invocation {
         var globals = Globals()
         var rest = arguments[...]
         while let first = rest.first {
@@ -59,7 +67,7 @@ public enum ArcaCLI {
         case "docker":
             return plain(.docker(Array(args.dropFirst())))
         case "run", "create":
-            let expanded = try RunFlags.expand(Array(args.dropFirst()), verb: verb, defaults: defaults)
+            let expanded = try RunFlags.expand(Array(args.dropFirst()), verb: verb, defaults: defaults, memoryAdvisor: memoryAdvisor)
             return Invocation(globals: globals, route: .container([verb] + expanded.arguments), notes: expanded.notes,
                               translated: expanded.arguments != Array(args.dropFirst()))
         case "pull":
@@ -81,6 +89,16 @@ public enum ArcaCLI {
                 options.removeAll { $0 == "-n" || $0 == "--dry-run" }
             }
             return plain(.prune(try PruneOptions.parse(options)))
+        case "stats":
+            let rest = Array(args.dropFirst())
+            if rest.contains("-h") || rest.contains("--help") { return plain(.text(StatsOptions.usage)) }
+            // Without history options it is container's live view.
+            guard StatsOptions.wantsHistory(rest) else { return plain(.container(args)) }
+            return plain(.stats(try StatsOptions.parse(rest)))
+        case "usage":
+            let rest = Array(args.dropFirst())
+            if rest.contains("-h") || rest.contains("--help") { return plain(.text(UsageOptions.usage)) }
+            return plain(.usage(try UsageOptions.parse(rest)))
         default:
             return plain(.container(args))
         }
@@ -96,6 +114,7 @@ public enum ArcaCLI {
               --sysctl KEY=VALUE        set a kernel parameter at boot (--kernel-arg sysctl.KEY=VALUE)
               --size NAME               CPU and memory preset (\(SizePreset.builtIn.map(\.name).joined(separator: ", ")))
               --keep                    keep the container after it stops (overrides the default --rm)
+              --memory auto             the 7-day memory peak of containers with this --name × 1.25
           arca pull IMAGE [--all-platforms]
                                         pull only this Mac's platform (linux/\(HostPlatform.architecture)) unless
                                         --platform, --arch or --os is given
@@ -103,6 +122,10 @@ public enum ArcaCLI {
                        [--older-than 7d] [-n] [-f|--force]
                                         show what can be deleted and how much space it frees, then ask;
                                         --all is everything but volumes, which need --volumes
+          arca stats [CONTAINER…] --since 24h [--every 1m] [--summary] [--format table|csv|json]
+                                        read the stats history Arca records (arca stats --help);
+                                        without history options, the same as container stats
+          arca usage [CONTAINER…]      memory limit, peak, p95 and a suggested limit per container
           arca docker build|push|tag …  Docker syntax, run with Apple Container
           arca <anything else>         the same as `container <anything else>`
 
@@ -229,11 +252,13 @@ public enum RunFlags {
 
     /// Expands the arguments after `run`/`create`. Arca's flags are only read before the image; everything from
     /// the image on is passed through unchanged.
-    public static func expand(_ arguments: [String], verb: String = "run", defaults: CLIDefaults) throws -> Expansion {
+    public static func expand(_ arguments: [String], verb: String = "run", defaults: CLIDefaults,
+                              memoryAdvisor: (String) -> MemoryAdvice.Resolution? = { _ in nil }) throws -> Expansion {
         var out: [String] = []
         var added: [String] = []
         var notes: [String] = []
-        var hasRemove = false, keep = false, explicitCPUs = false, explicitMemory = false
+        var hasRemove = false, keep = false, explicitCPUs = false, explicitMemory = false, autoMemory = false
+        var name: String?
         var size: SizePreset?
         var i = 0
         var imageIndex: Int?
@@ -273,16 +298,33 @@ public enum RunFlags {
             case "--rm", "--remove":
                 hasRemove = true
                 out.append(token)
+            case let memory where (memory == "-m" || memory == "--memory")
+                && (inline ?? (i + 1 < arguments.count ? arguments[i + 1] : "")).lowercased() == "auto":
+                if inline == nil { i += 1 }
+                autoMemory = true
             default:
                 if flag == "-c" || flag == "--cpus" { explicitCPUs = true }
                 if flag == "-m" || flag == "--memory" { explicitMemory = true }
                 out.append(token)
                 if inline == nil, valueOptions.contains(flag) || groupEndsInValueOption(flag) { out.append(try value(flag)) }
+                if flag == "--name" { name = out.last.map { inline ?? $0 } }
             }
             i += 1
         }
 
         if keep && hasRemove { throw ArcaError.message("--keep and --rm contradict each other.") }
+        if autoMemory && explicitMemory { throw ArcaError.message("--memory auto and another --memory contradict each other.") }
+        if autoMemory {
+            if let name, let advice = memoryAdvisor(name) {
+                added += ["--memory", advice.memory]
+                explicitMemory = true
+                notes.append("--memory auto: \(advice.memory) (\(name) peaked at \(StatsHistory.formatBytesCompact(Double(advice.peakBytes))) in the last \(StatsQuery.formatDuration(advice.window)); × 1.25, rounded up to 256 MiB).")
+            } else if let name {
+                notes.append("--memory auto: no stats history for \(name), so it gets \(size.map { "the \($0.name) preset's" } ?? "the default") memory.")
+            } else {
+                notes.append("--memory auto needs --name to find the history of earlier containers with that name; using \(size.map { "the \($0.name) preset's" } ?? "the default") memory.")
+            }
+        }
         if let size {
             if !explicitCPUs { added += ["--cpus", String(size.cpus)] }
             if !explicitMemory { added += ["--memory", size.memory] }

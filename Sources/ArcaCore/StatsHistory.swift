@@ -29,8 +29,9 @@ public enum StatsRetention: String, CaseIterable, Identifiable, Codable, Sendabl
 
     public var isEnabled: Bool { self != .off }
 
-    /// Raw 10 s samples are kept for the last hour; 1-minute buckets for 24 h; 5-minute buckets for the retention period.
-    public static let rawRetentionSeconds: TimeInterval = 3_600
+    /// Raw 10 s samples are kept for the last 24 hours (so `arca stats` percentiles over a day are exact, ~0.7 MB per
+    /// container-week in total); 1-minute buckets for 24 h; 5-minute buckets for the retention period.
+    public static let rawRetentionSeconds: TimeInterval = 86_400
 
     /// 1-minute rollup buckets are kept for the last 24 hours before rolling up into 5-minute buckets.
     public static let minuteTierRetentionSeconds: TimeInterval = 86_400
@@ -497,7 +498,7 @@ public struct CLIStatsSource: StatsSource, Sendable {
 
 /// Pure algorithms and policy for stats history: cadence, rate derivation, 1-minute bucketing, downsampling, gap segmentation, axis ticks, and formatting.
 public enum StatsHistory {
-    /// Decoupled background and active sampling interval (10 s raw tier for ~1 h, then 1-minute / 5-minute rollups).
+    /// Decoupled background and active sampling interval (10 s raw tier for 24 h, then 1-minute / 5-minute rollups).
     public static let sampleIntervalSeconds: TimeInterval = 10
 
     /// Maximum interval between consecutive raw samples across which a cumulative byte counter delta is converted to a rate.

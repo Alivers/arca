@@ -1517,6 +1517,153 @@ final class ArcaCoreTests {
                                                    linkTarget: { _ in nil }, exists: { _ in false }), "/opt/homebrew/bin/arca")
     }
 
+    func testStatsQueryUsageAndMemoryAuto() throws {
+        // Durations and times for --since/--until/--every.
+        XCTAssertEqual(StatsQuery.parseDuration("10s"), 10); XCTAssertEqual(StatsQuery.parseDuration("90m"), 5_400)
+        XCTAssertEqual(StatsQuery.parseDuration("7d"), 604_800); XCTAssertNil(StatsQuery.parseDuration("7x"))
+        XCTAssertNil(StatsQuery.parseDuration("-1h")); XCTAssertEqual(StatsQuery.formatDuration(300), "5m")
+        var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(identifier: "UTC")!
+        let now = Date(timeIntervalSince1970: 1_766_224_800) // 2025-12-20 10:00:00 UTC
+        XCTAssertEqual(StatsTimeSpec.parse("24h")?.resolve(now: now, calendar: utc), now.addingTimeInterval(-86_400))
+        XCTAssertEqual(StatsTimeSpec.parse("2025-12-20T08:30")?.resolve(now: now, calendar: utc), now.addingTimeInterval(-5_400))
+        XCTAssertEqual(StatsTimeSpec.parse("2025-12-20 08:30:15")?.resolve(now: now, calendar: utc), now.addingTimeInterval(-5_385))
+        XCTAssertEqual(StatsTimeSpec.parse("2025-12-19")?.resolve(now: now, calendar: utc), now.addingTimeInterval(-122_400))
+        XCTAssertEqual(StatsTimeSpec.parse("09:00")?.resolve(now: now, calendar: utc), now.addingTimeInterval(-3_600))
+        XCTAssertEqual(StatsTimeSpec.parse("2025-12-20T09:00:00+01:00")?.resolve(now: now), now.addingTimeInterval(-7_200))
+        XCTAssertNil(StatsTimeSpec.parse("yesterday")); XCTAssertNil(StatsTimeSpec.parse("2025-13-01"))
+        XCTAssertNil(StatsTimeSpec.parse("25:00")); XCTAssertNil(StatsTimeSpec.parse("2025-02-30")?.resolve(now: now, calendar: utc))
+
+        // Without history options, `arca stats` is container's live stats; with them, a history read.
+        func route(_ args: [String], advisor: (String) -> MemoryAdvice.Resolution? = { _ in nil }) throws -> ArcaCLI.Invocation {
+            try ArcaCLI.route(args, defaults: CLIDefaults(), environment: [:], hostArchitecture: "arm64", memoryAdvisor: advisor)
+        }
+        XCTAssertEqual(try route(["stats", "web", "--no-stream", "--format", "json"]).route, .container(["stats", "web", "--no-stream", "--format", "json"]))
+        XCTAssertEqual(try route(["stats"]).route, .container(["stats"]))
+        guard case .stats(let read) = try route(["stats", "web", "db", "--since", "24h", "--every=1m", "--fields", "mem,cpu", "--format", "csv", "--run", "all"]).route
+        else { return XCTFail("stats history route") }
+        XCTAssertEqual(read.containers, ["web", "db"]); XCTAssertEqual(read.since, .ago(86_400)); XCTAssertEqual(read.every, 60)
+        XCTAssertEqual(read.fields, [.cpu, .mem]); XCTAssertEqual(read.format, .csv); XCTAssertEqual(read.run, .all)
+        guard case .stats(let csvOnly) = try route(["stats", "web", "--format=csv"]).route else { return XCTFail("csv is history") }
+        XCTAssertNil(csvOnly.since); XCTAssertFalse(csvOnly.summary)
+        guard case .stats(let watch) = try route(["stats", "web", "--watch", "--interval", "1s", "--for", "6h"]).route else { return XCTFail("watch") }
+        XCTAssertTrue(watch.watch); XCTAssertEqual(watch.interval, 1); XCTAssertEqual(watch.watchFor, 21_600)
+        XCTAssertThrowsError(try route(["stats", "--watch"]))
+        XCTAssertThrowsError(try route(["stats", "web", "--watch", "--since", "1h"]))
+        XCTAssertThrowsError(try route(["stats", "web", "--interval", "1s", "--since", "1h"]))
+        XCTAssertThrowsError(try route(["stats", "web", "--since", "soon"]))
+        XCTAssertThrowsError(try route(["stats", "web", "--fields", "gpu"]))
+        XCTAssertThrowsError(try route(["stats", "web", "--summary", "--format", "xml"]))
+        XCTAssertEqual(try route(["stats", "--help"]).route, .text(StatsOptions.usage))
+        guard case .usage(let usage) = try route(["usage", "--since", "3d", "--peak", "web"]).route else { return XCTFail("usage") }
+        XCTAssertEqual(usage.since, .ago(259_200)); XCTAssertTrue(usage.peak); XCTAssertEqual(usage.containers, ["web"])
+        XCTAssertThrowsError(try route(["usage", "--format", "csv"]))
+
+        // --memory auto: from the name's history, or the default (or preset) memory with a note.
+        let advisor: (String) -> MemoryAdvice.Resolution? = { $0 == "web" ? MemoryAdvice.resolve(peakBytes: 600 << 20) : nil }
+        let auto = try route(["run", "--memory", "auto", "--name", "web", "nginx"], advisor: advisor)
+        XCTAssertEqual(auto.route, .container(["run", "--name", "web", "--memory", "768m", "nginx"])); XCTAssertEqual(auto.notes.count, 1)
+        let inline = try route(["run", "--name=web", "-m", "auto", "--size", "large", "nginx"], advisor: advisor)
+        XCTAssertEqual(inline.route, .container(["run", "--name=web", "--memory", "768m", "--cpus", "8", "nginx"]))
+        let unknown = try route(["run", "--memory=auto", "--name", "db", "--size", "small", "postgres"], advisor: advisor)
+        XCTAssertEqual(unknown.route, .container(["run", "--name", "db", "--cpus", "2", "--memory", "1g", "postgres"]))
+        XCTAssertTrue(unknown.notes[0].contains("small"))
+        XCTAssertEqual(try route(["run", "-m", "auto", "alpine"], advisor: advisor).route, .container(["run", "alpine"]))
+        XCTAssertThrowsError(try route(["run", "-m", "auto", "--memory", "1g", "alpine"]))
+        XCTAssertEqual(try route(["run", "alpine", "-m", "auto"]).route, .container(["run", "alpine", "-m", "auto"]))
+
+        // Suggested limits: peak × 1.25, rounded up to 256 MiB, at least 512 MiB.
+        XCTAssertEqual(MemoryAdvice.suggest(peakBytes: 600 << 20), 768 << 20)
+        XCTAssertEqual(MemoryAdvice.suggest(peakBytes: 100 << 20), 512 << 20)
+        XCTAssertEqual(MemoryAdvice.suggest(peakBytes: 1_638 << 20), 2_048 << 20)
+        XCTAssertEqual(MemoryAdvice.flag(2 << 30), "2g"); XCTAssertEqual(MemoryAdvice.flag(1_280 << 20), "1280m")
+        XCTAssertNil(MemoryAdvice.resolve(peakBytes: nil)); XCTAssertNil(MemoryAdvice.resolve(peakBytes: 0))
+
+        // Finest rows: raw where it exists, then 1-minute, then 5-minute buckets; overlapping buckets are dropped.
+        let t0: Int64 = 1_766_200_000 - (1_766_200_000 % 300)
+        func sample(_ t: Int64, mem: UInt64, rx: UInt64, cpu: Double) -> StatsSample {
+            StatsSample(containerID: "web", timestamp: Date(timeIntervalSince1970: TimeInterval(t)), cpuPercent: cpu,
+                        memoryUsageBytes: mem, memoryLimitBytes: 4 << 30, networkRxBytes: rx, numProcesses: 5)
+        }
+        let raw: [StatsSample] = (0..<6).map { (i: Int) -> StatsSample in
+            let mem: UInt64 = UInt64(100 + i) << 20
+            return sample(t0 + 600 + Int64(i) * 10, mem: mem, rx: UInt64(i) * 10_000, cpu: Double(i) * 10)
+        }
+        let minute = [StatsMinuteBucket(containerID: "web", bucketStart: t0 + 540, sampleCount: 6, cpuAvg: 5, cpuMax: 9,
+                                        memoryAvgBytes: 90 << 20, memoryMaxBytes: 95 << 20),
+                      StatsMinuteBucket(containerID: "web", bucketStart: t0 + 600, sampleCount: 6, cpuAvg: 25, cpuMax: 50,
+                                        memoryAvgBytes: 102 << 20, memoryMaxBytes: 105 << 20)]
+        let five = [StatsMinuteBucket(containerID: "web", bucketStart: t0, sampleCount: 30, cpuAvg: 1, cpuMax: 80,
+                                      memoryAvgBytes: 80 << 20, memoryMaxBytes: 300 << 20),
+                    StatsMinuteBucket(containerID: "web", bucketStart: t0 + 300, sampleCount: 30, cpuAvg: 2, cpuMax: 3,
+                                      memoryAvgBytes: 85 << 20, memoryMaxBytes: 88 << 20)]
+        let set = StatsHistorySet(containerID: "web", runs: [Date(timeIntervalSince1970: TimeInterval(t0 + 560)), Date(timeIntervalSince1970: 1)],
+                                  raw: raw, minute: minute, fiveMinute: five)
+        let rows = set.finestRows()
+        XCTAssertEqual(rows.map(\.tier), [.fiveMinute, .minute, .raw, .raw, .raw, .raw, .raw, .raw])
+        XCTAssertNil(rows[2].netRx); XCTAssertEqual(rows[3].netRx, 1_000)
+        // The 5-minute bucket at t0+300 overlaps the minute at t0+540, so it is left out.
+        XCTAssertEqual(rows[0].start.timeIntervalSince1970, TimeInterval(t0))
+        XCTAssertEqual(set.runStart(.latest)?.timeIntervalSince1970, TimeInterval(t0 + 560)); XCTAssertNil(set.runStart(.all))
+        let from = Date(timeIntervalSince1970: TimeInterval(t0)), until = Date(timeIntervalSince1970: TimeInterval(t0 + 3_600))
+        XCTAssertEqual(StatsQuery.window(rows, from: from, until: until, runStart: set.runStart(.all)).count, 8)
+        XCTAssertEqual(StatsQuery.window(rows, from: from, until: until, runStart: set.runStart(.latest)).count, 6)
+
+        // Aggregation weights averages by samples and keeps the largest maximum.
+        let merged = StatsQuery.aggregate(Array(rows[1...]), every: 300, timeZone: TimeZone(identifier: "UTC")!)
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged[0].samples, 6); XCTAssertEqual(merged[0].tier, .minute)
+        XCTAssertEqual(merged[1].samples, 6); XCTAssertEqual(merged[1].cpuAvg, 25); XCTAssertEqual(merged[1].cpuMax, 50)
+        XCTAssertEqual(merged[1].memMax, 105 << 20); XCTAssertEqual(merged[1].memAvg, 107_479_040); XCTAssertEqual(merged[1].memLimit, 4 << 30)
+        XCTAssertEqual(merged[1].start.timeIntervalSince1970, TimeInterval(t0 + 600)); XCTAssertEqual(merged[1].seconds, 300)
+        XCTAssertEqual(StatsQuery.autoEvery(window: 3_600, finest: .raw), 60)
+        XCTAssertEqual(StatsQuery.autoEvery(window: 600, finest: .raw), 10)
+        XCTAssertEqual(StatsQuery.autoEvery(window: 600, finest: .fiveMinute), 300)
+        XCTAssertEqual(StatsQuery.autoEvery(window: 604_800, finest: .raw), 3 * 3600)
+
+        // Percentiles are sample-weighted; summaries flag averaged tiers.
+        XCTAssertEqual(StatsQuery.percentile((1...100).map { (Double($0), 1) }, 0.95), 95)
+        XCTAssertEqual(StatsQuery.percentile([(1, 1), (50, 99)], 0.95), 50)
+        XCTAssertNil(StatsQuery.percentile([], 0.95))
+        let rawSummary = StatsSummary.make(containerID: "web", rows: Array(rows[2...]))
+        XCTAssertEqual(rawSummary.tier, .raw); XCTAssertEqual(rawSummary.samples, 6); XCTAssertEqual(rawSummary.memLimit, 4 << 30)
+        let mem = try XCTUnwrap(rawSummary.line(.mem))
+        XCTAssertEqual(mem.min, Double(100 << 20)); XCTAssertEqual(mem.max, Double(105 << 20)); XCTAssertEqual(mem.p95, Double(105 << 20))
+        XCTAssertEqual(rawSummary.line(.cpu)?.avg, 25); XCTAssertNil(rawSummary.line(.blkRead))
+        XCTAssertEqual(rawSummary.line(.netRx)?.avg, 1_000); XCTAssertEqual(rawSummary.line(.pids)?.max, 5)
+        let mixed = StatsSummary.make(containerID: "web", rows: rows, fields: [.mem])
+        XCTAssertEqual(mixed.tier, .fiveMinute); XCTAssertEqual(mixed.lines.map(\.metric), [.mem]); XCTAssertEqual(mixed.line(.mem)?.max, Double(300 << 20))
+
+        // Usage lines: the exact cgroup peak wins when larger; savings against the limit.
+        let line = try XCTUnwrap(UsageLine.make(summary: rawSummary))
+        XCTAssertEqual(line.suggestedBytes, 512 << 20); XCTAssertEqual(line.savingBytes, Int64((4 << 30) - (512 << 20)))
+        XCTAssertFalse(line.peakIsExact)
+        let exact = try XCTUnwrap(UsageLine.make(summary: rawSummary, exactPeak: 900 << 20))
+        XCTAssertEqual(exact.peakBytes, 900 << 20); XCTAssertTrue(exact.peakIsExact); XCTAssertEqual(exact.suggestedBytes, 1_280 << 20)
+        let report = UsageReport.table([exact])
+        XCTAssertTrue(report.contains("1280m")); XCTAssertTrue(report.contains("frees")); XCTAssertTrue(report.contains("--memory 1280m --name web"))
+        XCTAssertEqual(UsageReport.json([exact])[0]["suggested_memory"] as? String, "1280m")
+
+        // csv and json rows.
+        let utcZone = TimeZone(identifier: "UTC")!
+        XCTAssertEqual(StatsFormatter.csvHeader([.cpu, .pids]), "container,time,seconds,samples,cpu_avg,cpu_max,pids_avg,pids_max")
+        XCTAssertEqual(StatsFormatter.csvLine(container: "a,b", row: rows[3], fields: [.cpu, .net], timeZone: utcZone),
+                       "\"a,b\",2025-12-20T03:15:10Z,10,1,10,10,1000,")
+        let object = StatsFormatter.jsonObject(container: "web", row: rows[3], fields: [.mem], timeZone: utcZone)
+        XCTAssertEqual(object["mem_max"] as? Int64, Int64(101 << 20)); XCTAssertTrue(object["cpu_avg"] == nil)
+        XCTAssertTrue(StatsFormatter.summaryTable([rawSummary], peaks: ["web": CgroupPeaks(memoryBytes: 200 << 20, pids: 9)]).contains("exact peak 200M"))
+        XCTAssertEqual(StatsFormatter.table(["A", "B"], [["x", "1"], ["yy", "22"]]), "A    B\nx    1\nyy  22")
+
+        // cgroup peaks and --watch rates.
+        XCTAssertEqual(CgroupPeaks.parse("734003200\n17\n"), CgroupPeaks(memoryBytes: 734_003_200, pids: 17))
+        XCTAssertNil(CgroupPeaks.parse("cat: can't open\n"))
+        XCTAssertEqual(CgroupPeaks.command(container: "web"), ["exec", "web", "cat", "/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/pids.peak"])
+        var watchState = StatsWatchState()
+        let first = watchState.ingest(try NativeParser.stats(#"[{"id":"web","memoryUsageBytes":1,"networkRxBytes":100}]"#), at: Date(timeIntervalSince1970: 100))
+        XCTAssertNil(first[0].1.netRx)
+        let second = watchState.ingest(try NativeParser.stats(#"[{"id":"web","memoryUsageBytes":1,"networkRxBytes":300}]"#), at: Date(timeIntervalSince1970: 102))
+        XCTAssertEqual(second[0].1.netRx, 100)
+    }
+
     func testPrunePlanAndContainerResourceDefaults() throws {
         var webDetails = ContainerDetails()
         webDetails.mounts = [.init(kind: "volume", source: "pgdata", destination: "/data", readOnly: false)]
@@ -1761,7 +1908,7 @@ final class ArcaCoreTests {
         XCTAssertEqual(StatsRetention.oneDay.days, 1)
         XCTAssertEqual(StatsRetention.sevenDays.days, 7)
         XCTAssertEqual(StatsRetention.thirtyDays.days, 30)
-        XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rawCutoff(now: now)), 3_600)
+        XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rawCutoff(now: now)), 86_400)
         XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rollupCutoff(now: now)), 7 * 86_400)
         XCTAssertEqual(StatsRetention.pruneIntervalSeconds, 3_600)
         XCTAssertFalse(StatsHistory.shouldSample(engineRunning: false, isActive: true, menuBarExtraEnabled: true, retention: .sevenDays))
@@ -2333,6 +2480,59 @@ final class ArcaCoreTests {
         #endif
     }
 
+    func testStatsHistoryReaderAndRuns() async throws {
+        #if canImport(SQLite3)
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("arca-stats-reader-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        let dbURL = tempDir.appendingPathComponent("stats.sqlite")
+        XCTAssertNil(StatsHistoryReader(url: dbURL))
+
+        let now = Date(timeIntervalSince1970: 1_766_224_800)
+        let oldRun = now.addingTimeInterval(-2 * 86_400), newRun = now.addingTimeInterval(-300)
+        func batch(_ start: TimeInterval, memBase: UInt64) -> [StatsSample] {
+            (0..<6).map { i in
+                StatsSample(containerID: "web", timestamp: now.addingTimeInterval(start + Double(i) * 10), cpuPercent: 12.5,
+                            memoryUsageBytes: memBase + UInt64(i) << 20, memoryLimitBytes: 1 << 30, networkRxBytes: UInt64(i) * 5_000,
+                            numProcesses: 4)
+            }
+        }
+        let db = StatsDatabase(url: dbURL, flushInterval: 60)
+        // The earlier container named web, then the one created 5 minutes ago.
+        await db.record(batch(-900, memBase: 400 << 20), runs: ["web": oldRun], retention: .sevenDays, now: now.addingTimeInterval(-840))
+        await db.record(batch(-200, memBase: 100 << 20), runs: ["web": newRun], retention: .sevenDays, now: now.addingTimeInterval(-140))
+        await db.flush(retention: .sevenDays, now: now)
+
+        let reader = try XCTUnwrap(StatsHistoryReader(url: dbURL))
+        XCTAssertEqual(reader.containerIDs(), ["web"])
+        XCTAssertNil(reader.history(containerID: "db", from: now.addingTimeInterval(-3_600), until: now))
+        let set = try XCTUnwrap(reader.history(containerID: "web", from: now.addingTimeInterval(-3_600), until: now))
+        XCTAssertEqual(set.runs, [oldRun, newRun]); XCTAssertEqual(set.raw.count, 12); XCTAssertFalse(set.minute.isEmpty)
+        XCTAssertEqual(set.lastSeen, now.addingTimeInterval(-150))
+        XCTAssertEqual(set.raw[0].cpuPercent, 12.5)
+        let window = (from: now.addingTimeInterval(-3_600), until: now)
+        XCTAssertEqual(StatsQuery.window(set.finestRows(), from: window.from, until: window.until, runStart: set.runStart(.all)).count, 12)
+        let latest = StatsQuery.window(set.finestRows(), from: window.from, until: window.until, runStart: set.runStart(.latest))
+        XCTAssertEqual(latest.count, 6); XCTAssertEqual(latest.map(\.memMax).compactMap { $0 }.max(), (100 << 20) + (5 << 20))
+        XCTAssertEqual(reader.peakMemory(containerID: "web", since: now.addingTimeInterval(-7 * 86_400)), (400 << 20) + (5 << 20))
+        XCTAssertEqual(reader.peakMemory(containerID: "web", since: now.addingTimeInterval(-600)), (100 << 20) + (5 << 20))
+
+        // Retention drops runs older than it (here 1 day), but keeps each name's newest run.
+        await db.record(batch(0, memBase: 100 << 20), runs: ["web": newRun], retention: .oneDay, now: now.addingTimeInterval(60))
+        await db.applyRetention(.oneDay, now: now.addingTimeInterval(60))
+        let pruned = try XCTUnwrap(StatsHistoryReader(url: dbURL)?.history(containerID: "web", from: window.from, until: now.addingTimeInterval(60)))
+        XCTAssertEqual(pruned.runs, [newRun]); XCTAssertEqual(pruned.raw.count, 18)
+
+        await db.clearAll()
+        XCTAssertTrue(try XCTUnwrap(StatsHistoryReader(url: dbURL)).containerIDs().isEmpty)
+        // After a clear, the next sample writes its run again.
+        await db.record(batch(120, memBase: 100 << 20), runs: ["web": newRun], retention: .sevenDays, now: now.addingTimeInterval(200))
+        await db.flush(retention: .sevenDays, now: now.addingTimeInterval(200))
+        XCTAssertEqual(StatsHistoryReader(url: dbURL)?.history(containerID: "web", from: now, until: now.addingTimeInterval(300))?.runs, [newRun])
+        #endif
+    }
+
     func testStatsDatabaseSevenDaySizeProbe() async throws {
         #if canImport(SQLite3)
         let fm = FileManager.default
@@ -2395,7 +2595,7 @@ final class ArcaCoreTests {
         print("PROBE: 7d@10s (1 container, 60,480 samples) -> \(summary.label) (\(summary.sizeBytes) bytes; raw=\(counts.raw), 1m=\(counts.m1), 5m=\(counts.m5))")
 
         XCTAssertEqual(counts.containers, 1)
-        XCTAssertTrue((350...370).contains(counts.raw))
+        XCTAssertTrue((8_630...8_650).contains(counts.raw))
         XCTAssertTrue((1_420...1_450).contains(counts.m1))
         XCTAssertTrue((1_720...1_740).contains(counts.m5))
         // Target: well under 1 MB per container-week.
@@ -3990,12 +4190,14 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testDockerCommandRoutes()
         try suite.testArcaCLIRoutesAndRunFlags()
         try suite.testPrunePlanAndContainerResourceDefaults()
+        try suite.testStatsQueryUsageAndMemoryAuto()
         suite.testInspectSearchAndJSONPath()
         try suite.testStatsHistoryCoreLogic()
         try await suite.testStatsSourceAbstraction()
         try await suite.testXPCStatsDecodingDeltaMathAndFallback()
         try await suite.testStatsDatabasePersistence()
         try await suite.testStatsDatabaseSevenDaySizeProbe()
+        try await suite.testStatsHistoryReaderAndRuns()
         try suite.testVolumeUsageImageCatalogAndNetworkDetails()
         try suite.testDiskOverviewAndScanner()
         try suite.testResourceEventDetectorEpisodesAndLifecycle()
@@ -4008,6 +4210,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testPreparedStatsSeriesFilteringScalesAndEvents()
         suite.testDeckTabsCloseWhenResourcesAreGone()
         try suite.testLegacyHarborMigration()
-        print("PASS: 63 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
+        print("PASS: 65 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
     }
 }
