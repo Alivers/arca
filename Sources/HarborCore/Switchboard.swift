@@ -655,6 +655,14 @@ public enum SwitchboardResourceID: Hashable, Sendable, Identifiable {
         }
     }
 
+    /// True for host-level resources shown in the toolbar's segmented Host bar.
+    public var isHostResource: Bool {
+        switch self {
+        case .engine, .builder, .dns, .registry: true
+        default: false
+        }
+    }
+
     /// Deck sub-tabs supported by this resource kind in Apple Container 1.8.0.
     public var supportedDeckTabs: [SwitchboardDeckTab] {
         switch self {
@@ -938,6 +946,18 @@ public enum SwitchboardTrace {
         public var relations: [SwitchboardResourceID: String]
         /// Ordered clickable trace links for the 29 pt Trace bar.
         public var links: [Link]
+
+        public init(
+            origin: SwitchboardResourceID,
+            originName: String,
+            relations: [SwitchboardResourceID: String],
+            links: [Link]
+        ) {
+            self.origin = origin
+            self.originName = originName
+            self.relations = relations
+            self.links = links
+        }
     }
 
     private struct Edge {
@@ -1356,7 +1376,7 @@ public enum SwitchboardCommandParser {
         }
     }
 
-    public struct Context: Sendable {
+    public struct Context: Equatable, Sendable {
         public var containers: [ContainerRow]
         public var clusters: [ClusterRecord]
         public var machines: [MachineRecord]
@@ -2354,5 +2374,159 @@ public struct SwitchboardColumnLayout: Equatable, Sendable {
             let storage = max(300, w - containers - clusters)
             return Widths(containers: containers, storage: storage, clusters: clusters)
         }
+    }
+}
+
+/// Single-slot memoization cache keyed by an `Equatable` input snapshot.
+public struct ValueMemo<Key: Equatable, Value> {
+    private var lastKey: Key?
+    private var lastValue: Value?
+
+    public init() {}
+
+    public mutating func get(for key: Key, compute: () -> Value) -> Value {
+        if let lastKey, lastKey == key, let lastValue {
+            return lastValue
+        }
+        let value = compute()
+        lastKey = key
+        lastValue = value
+        return value
+    }
+
+    public mutating func invalidate() {
+        lastKey = nil
+        lastValue = nil
+    }
+}
+
+/// Visual highlight state for a Switchboard resource row.
+public enum SwitchboardHighlight: Equatable, Sendable {
+    case normal
+    case selected
+    case related
+    case traced
+    case tracedOrigin
+}
+
+/// Pre-resolved visual state passed as a value to a single Switchboard row view,
+/// decoupling rows from global selection, trace, and command-bar state.
+public struct SwitchboardRowVisualState: Equatable, Sendable {
+    public var highlight: SwitchboardHighlight
+    public var dimmed: Bool
+    public var relation: String?
+    public var isSelected: Bool
+
+    public var opacity: Double { dimmed ? 0.40 : 1.0 }
+
+    public init(
+        highlight: SwitchboardHighlight = .normal,
+        dimmed: Bool = false,
+        relation: String? = nil,
+        isSelected: Bool = false
+    ) {
+        self.highlight = highlight
+        self.dimmed = dimmed
+        self.relation = relation
+        self.isSelected = isSelected
+    }
+}
+
+/// Pre-resolved visual state for a network rail header and section in Column 01.
+public struct SwitchboardNetworkVisualState: Equatable, Sendable {
+    public var isTraced: Bool
+    public var isSelected: Bool
+    public var dimmed: Bool
+
+    public var opacity: Double { dimmed ? 0.44 : 1.0 }
+
+    public init(isTraced: Bool = false, isSelected: Bool = false, dimmed: Bool = false) {
+        self.isTraced = isTraced
+        self.isSelected = isSelected
+        self.dimmed = dimmed
+    }
+}
+
+/// Snapshot of selection, trace, related-storage, and command-filter state computed once per state change
+/// and queried per row to produce an `Equatable` `SwitchboardRowVisualState`.
+public struct SwitchboardVisualContext: Equatable, Sendable {
+    public var focusedTarget: SwitchboardResourceID?
+    public var trace: SwitchboardTrace.Result?
+    public var relatedStorage: Set<SwitchboardResourceID>
+    public var trimmedQuery: String
+    public var lowercasedQuery: String
+    public var labelFilters: [ContainerLabelFilter]?
+    public var filterByQuery: Bool
+
+    public init(
+        focusedTarget: SwitchboardResourceID?,
+        trace: SwitchboardTrace.Result?,
+        relatedStorage: Set<SwitchboardResourceID>,
+        commandQuery: String,
+        hasParsedCommand: Bool
+    ) {
+        self.focusedTarget = focusedTarget
+        self.trace = trace
+        self.relatedStorage = relatedStorage
+        let raw = commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.trimmedQuery = raw
+        self.lowercasedQuery = raw.lowercased()
+        let labels = ContainerLabelFilter.query(raw)
+        self.labelFilters = labels
+        self.filterByQuery = labels != nil || (!raw.isEmpty && !hasParsedCommand)
+    }
+
+    /// `labels` is set for containers: a `label:` query (`ContainerLabelFilter.query`) matches only containers.
+    /// `searchableFields` is evaluated lazily only when text filtering is active.
+    public func rowState(
+        for id: SwitchboardResourceID,
+        searchableFields: @autoclosure () -> [String] = [],
+        labels: [String: String]? = nil
+    ) -> SwitchboardRowVisualState {
+        let isFocused = focusedTarget == id
+        let rel = trace?.relations[id]
+        let isTraced = trace != nil && (trace?.origin == id || rel != nil)
+
+        let qHit: Bool = if let labelFilters {
+            labels.map { ContainerLabelFilter.matches($0, all: labelFilters) } ?? false
+        } else if filterByQuery {
+            searchableFields().contains { $0.lowercased().contains(lowercasedQuery) }
+        } else {
+            false
+        }
+
+        let dimmed: Bool = if filterByQuery { !qHit } else if trace != nil { !isTraced } else { false }
+        let isRelated = trace == nil && !filterByQuery && relatedStorage.contains(id)
+
+        let isTraceOrigin = trace?.origin == id
+        let highlight: SwitchboardHighlight = if isFocused && isTraceOrigin {
+            .tracedOrigin
+        } else if isFocused {
+            .selected
+        } else if isTraced || qHit {
+            .traced
+        } else if isRelated {
+            .related
+        } else {
+            .normal
+        }
+        return SwitchboardRowVisualState(
+            highlight: highlight,
+            dimmed: dimmed,
+            relation: rel,
+            isSelected: isFocused
+        )
+    }
+
+    public func networkState(name: String, memberContainerIDs: [String]) -> SwitchboardNetworkVisualState {
+        let netID = SwitchboardResourceID.network(name)
+        let netTraced = trace?.origin == netID || trace?.relations[netID] != nil
+        let netSelected = focusedTarget == netID
+        let childTraced = memberContainerIDs.contains { cid in
+            let id = SwitchboardResourceID.container(cid)
+            return trace?.origin == id || trace?.relations[id] != nil
+        }
+        let dimmed = trace != nil && !netTraced && !childTraced && trimmedQuery.isEmpty
+        return SwitchboardNetworkVisualState(isTraced: netTraced, isSelected: netSelected, dimmed: dimmed)
     }
 }
