@@ -73,6 +73,9 @@ public enum NativeParser {
         if let platform = config["platform"] as? [String: Any], let os = platform["os"] as? String, let arch = platform["architecture"] as? String {
             d.platform = os + "/" + arch
         }
+        let resources = config["resources"] as? [String: Any] ?? [:]
+        if let cpus = (resources["cpus"] as? NSNumber)?.intValue, cpus > 0 { d.cpus = cpus }
+        if let mem = (resources["memoryInBytes"] as? NSNumber)?.uint64Value, mem > 0 { d.memoryLimitBytes = mem }
         return d
     }
     /// An address without its prefix length.

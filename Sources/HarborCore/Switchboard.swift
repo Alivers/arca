@@ -1750,7 +1750,10 @@ public enum SwitchboardPollTier: Equatable, Sendable {
     public var commandPaths: [[String]] {
         switch self {
         case .backgroundMenuBar:
-            return [["list", "--all", "--format", "json"]]
+            return [
+                ["list", "--all", "--format", "json"],
+                ["stats", "--format", "json", "--no-stream"]
+            ]
         case .activeFast:
             return [
                 ["list", "--all", "--format", "json"],

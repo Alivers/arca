@@ -1056,8 +1056,11 @@ final class HarborCoreTests {
         XCTAssertNil(offline.builderStatus)
         XCTAssertNil(offline.systemStatus)
 
-        // 3) 30 s background menu-bar poll reads ONLY the container list (engine state + containers).
-        XCTAssertEqual(SwitchboardPollTier.backgroundMenuBar.commandPaths, [["list", "--all", "--format", "json"]])
+        // 3) 30 s background menu-bar poll reads engine state, the container list, and one batched stats sample for history.
+        XCTAssertEqual(SwitchboardPollTier.backgroundMenuBar.commandPaths, [
+            ["list", "--all", "--format", "json"],
+            ["stats", "--format", "json", "--no-stream"]
+        ])
         XCTAssertFalse(SwitchboardPollTier.backgroundMenuBar.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFast.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFast.commandPaths.contains(["image", "list", "--format", "json"]))
@@ -1493,6 +1496,257 @@ final class HarborCoreTests {
         XCTAssertEqual(JSONPath.at(utf16Offset: 13, in: #"{"a": {"b": [1, 2"#), ".a.b[0]")
         XCTAssertNil(JSONPath.at(utf16Offset: 2, in: "Engine is not running."))
     }
+
+    func testStatsHistoryCoreLogic() throws {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+
+        // 1) Retention cutoffs & settings
+        XCTAssertFalse(StatsRetention.off.isEnabled)
+        XCTAssertTrue(StatsRetention.sevenDays.isEnabled)
+        XCTAssertEqual(StatsRetention.oneDay.days, 1)
+        XCTAssertEqual(StatsRetention.sevenDays.days, 7)
+        XCTAssertEqual(StatsRetention.thirtyDays.days, 30)
+        XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rawCutoff(now: now)), 3_600)
+        XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rollupCutoff(now: now)), 7 * 86_400)
+        XCTAssertEqual(StatsRetention.pruneIntervalSeconds, 3_600)
+
+        // 2) Rate derivation: normal delta, counter reset (restart) -> 0, across gap -> nil
+        XCTAssertEqual(StatsHistory.deriveRate(earlier: 1_000, later: 7_000, interval: 6), 1_000)
+        XCTAssertEqual(StatsHistory.deriveRate(earlier: 9_000, later: 500, interval: 6), 0)
+        XCTAssertNil(StatsHistory.deriveRate(earlier: 1_000, later: 7_000, interval: 180, maxGap: 120))
+        XCTAssertNil(StatsHistory.deriveRate(earlier: 1_000, later: 7_000, interval: 0))
+        XCTAssertNil(StatsHistory.deriveRate(earlier: nil, later: 7_000, interval: 6))
+
+        // 3) 1-minute rollup with context sample across minute boundary (including block I/O & PIDs)
+        let m0: Int64 = 1_759_999_920 // aligned to 60 s
+        let rawSamples: [StatsSample] = [
+            StatsSample(containerID: "web", timestamp: Date(timeIntervalSince1970: Double(m0) - 6),
+                        cpuPercent: 10, memoryUsageBytes: 100_000_000, memoryLimitBytes: 512_000_000,
+                        networkRxBytes: 10_000, networkTxBytes: 5_000, blockReadBytes: 2_000, blockWriteBytes: 1_000, numProcesses: 10),
+            StatsSample(containerID: "web", timestamp: Date(timeIntervalSince1970: Double(m0)),
+                        cpuPercent: 20, memoryUsageBytes: 120_000_000, memoryLimitBytes: 512_000_000,
+                        networkRxBytes: 16_000, networkTxBytes: 8_000, blockReadBytes: 5_000, blockWriteBytes: 4_000, numProcesses: 12),
+            StatsSample(containerID: "web", timestamp: Date(timeIntervalSince1970: Double(m0) + 6),
+                        cpuPercent: 40, memoryUsageBytes: 160_000_000, memoryLimitBytes: 512_000_000,
+                        networkRxBytes: 28_000, networkTxBytes: 11_000, blockReadBytes: 11_000, blockWriteBytes: 7_000, numProcesses: 16)
+        ]
+        let bucket = try XCTUnwrap(StatsHistory.rollupMinute(containerID: "web", bucketStart: m0, samplesIncludingContext: rawSamples))
+        XCTAssertEqual(bucket.bucketStart, m0)
+        XCTAssertEqual(bucket.sampleCount, 2)
+        XCTAssertEqual(bucket.cpuAvg, 30)
+        XCTAssertEqual(bucket.cpuMax, 40)
+        XCTAssertEqual(bucket.memoryAvgBytes, 140_000_000)
+        XCTAssertEqual(bucket.memoryMaxBytes, 160_000_000)
+        XCTAssertEqual(bucket.memoryLimitBytes, 512_000_000)
+        // First rate: (16000-10000)/6 = 1000, second rate: (28000-16000)/6 = 2000 -> avg 1500, max 2000
+        XCTAssertEqual(bucket.netRxRateAvg, 1_500)
+        XCTAssertEqual(bucket.netRxRateMax, 2_000)
+        XCTAssertEqual(bucket.netTxRateAvg, 500)
+        XCTAssertEqual(bucket.blockReadRateAvg, 750)
+        XCTAssertEqual(bucket.blockWriteRateAvg, 500)
+        XCTAssertEqual(bucket.pidsAvg, 14)
+        XCTAssertEqual(bucket.pidsMax, 16)
+
+        // 4) Downsampling caps output at <= maxPoints while preserving peaks & weighted averages
+        let hourStart = now.addingTimeInterval(-3_600)
+        let denseRaw = (0..<600).map { i in
+            StatsSample(
+                containerID: "web",
+                timestamp: hourStart.addingTimeInterval(Double(i) * 6),
+                cpuPercent: i == 300 ? 185 : 25,
+                memoryUsageBytes: 128_000_000,
+                memoryLimitBytes: 512_000_000,
+                networkRxBytes: UInt64(i) * 6_000,
+                networkTxBytes: UInt64(i) * 3_000,
+                numProcesses: 12
+            )
+        }
+        let oneHourSeries = StatsHistory.buildSeries(fromRaw: denseRaw, range: .oneHour, startDate: hourStart, endDate: now)
+        XCTAssertTrue(oneHourSeries.points.count <= StatsTimeRange.oneHour.maxPoints)
+        XCTAssertGreaterThan(oneHourSeries.points.count, 100)
+        XCTAssertEqual(oneHourSeries.cpuPeak, 185)
+        XCTAssertFalse(oneHourSeries.hasGaps)
+
+        // 7D minute buckets (10,080 minutes) downsample cleanly to <= 360 points and preserve max peak
+        let weekStartEpoch = Int64(floor(now.addingTimeInterval(-604_800).timeIntervalSince1970 / 60.0)) * 60
+        let weekBuckets = (0..<10_080).map { i in
+            StatsMinuteBucket(
+                containerID: "web",
+                bucketStart: weekStartEpoch + Int64(i) * 60,
+                sampleCount: 10,
+                cpuAvg: 20,
+                cpuMax: i == 5_000 ? 192 : 30,
+                memoryAvgBytes: 200_000_000,
+                memoryMaxBytes: 240_000_000,
+                memoryLimitBytes: 512_000_000,
+                netRxRateAvg: 12_000,
+                netTxRateAvg: 4_000,
+                pidsAvg: 14,
+                pidsMax: 18
+            )
+        }
+        let weekSeries = StatsHistory.buildSeries(
+            fromBuckets: weekBuckets,
+            range: .sevenDays,
+            startDate: now.addingTimeInterval(-604_800),
+            endDate: now
+        )
+        XCTAssertTrue(weekSeries.points.count <= StatsTimeRange.sevenDays.maxPoints)
+        XCTAssertEqual(weekSeries.cpuPeak, 192)
+        XCTAssertFalse(weekSeries.hasGaps)
+
+        // 5) Gap detection: 30 s background cadence stays contiguous; 5-minute stop breaks into segments; single point flagged
+        let gappedSamples: [StatsSample] = [
+            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(60), cpuPercent: 10, memoryUsageBytes: 100),
+            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(95), cpuPercent: 12, memoryUsageBytes: 100),
+            // 5-minute gap (300 s > 90 s threshold)
+            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(395), cpuPercent: 20, memoryUsageBytes: 100),
+            // Another 5-minute gap leaving a lone point at the end
+            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(695), cpuPercent: 25, memoryUsageBytes: 100)
+        ]
+        let gapped = StatsHistory.buildSeries(fromRaw: gappedSamples, range: .oneHour, startDate: hourStart, endDate: now)
+        XCTAssertTrue(gapped.hasGaps)
+        XCTAssertEqual(gapped.points.map(\.segmentID), [0, 0, 1, 2])
+        XCTAssertEqual(gapped.singlePointSegments, [1, 2])
+
+        // 6) Nearest point hover snapping refuses to snap across a wide gap
+        let nearFirst = StatsHistory.nearestPoint(to: hourStart.addingTimeInterval(65), in: gapped.points, maxDistance: 30)
+        XCTAssertEqual(nearFirst?.cpuPercent, 10)
+        let inGap = StatsHistory.nearestPoint(to: hourStart.addingTimeInterval(240), in: gapped.points, maxDistance: 30)
+        XCTAssertNil(inGap)
+
+        // 7) CPU core parsing, recommended range, and compact formatting
+        XCTAssertEqual(StatsHistory.parseCPUs(from: "2 CPU · 512 MB · 192.168.64.4"), 2)
+        XCTAssertEqual(StatsHistory.parseCPUs(from: "4 CPU · 4 GB"), 4)
+        XCTAssertNil(StatsHistory.parseCPUs(from: "? CPU · 512 MB"))
+        XCTAssertEqual(StatsTimeRange.recommendedHistoryRange(for: now.addingTimeInterval(-600), now: now), .oneHour)
+        XCTAssertEqual(StatsTimeRange.recommendedHistoryRange(for: now.addingTimeInterval(-7_200), now: now), .sixHours)
+        XCTAssertEqual(StatsTimeRange.recommendedHistoryRange(for: now.addingTimeInterval(-40_000), now: now), .twentyFourHours)
+        XCTAssertEqual(StatsTimeRange.recommendedHistoryRange(for: now.addingTimeInterval(-200_000), now: now), .sevenDays)
+        XCTAssertEqual(StatsHistory.formatBytesCompact(512 * 1_048_576), "512M")
+        XCTAssertEqual(StatsHistory.formatRate(24_000), "24K/s")
+        XCTAssertEqual(StatsHistory.formatCPU(27.4), "27.4%")
+        XCTAssertEqual(StatsHistory.formatCPU(184.2), "184%")
+
+        // 8) NativeParser.containers populates numeric cpus and memoryLimitBytes on ContainerDetails
+        let ctrJSON = #"[{"configuration":{"id":"api","image":{"reference":"api:dev"},"resources":{"cpus":4,"memoryInBytes":1073741824}},"status":{"state":"running"}}]"#
+        let parsedCtr = try XCTUnwrap(try NativeParser.containers(ctrJSON).first)
+        XCTAssertEqual(parsedCtr.details?.cpus, 4)
+        XCTAssertEqual(parsedCtr.details?.memoryLimitBytes, 1_073_741_824)
+    }
+
+    func testStatsDatabasePersistence() async throws {
+        #if canImport(SQLite3)
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("harbor-stats-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let dbURL = tempDir.appendingPathComponent("stats.sqlite")
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+
+        let db = StatsDatabase(url: dbURL, flushInterval: 60)
+
+        // 1) Record samples across two containers (one container, one cluster node) — buffered before flush
+        let baseMinute = now.addingTimeInterval(-120)
+        var initialBatch: [StatsSample] = []
+        for i in 0..<10 {
+            let ts = baseMinute.addingTimeInterval(Double(i) * 6)
+            initialBatch.append(StatsSample(
+                containerID: "web-api",
+                timestamp: ts,
+                cpuPercent: 20 + Double(i) * 2,
+                memoryUsageBytes: 180_000_000 + UInt64(i) * 1_000_000,
+                memoryLimitBytes: 512_000_000,
+                networkRxBytes: UInt64(i) * 60_000,
+                networkTxBytes: UInt64(i) * 24_000,
+                blockReadBytes: UInt64(i) * 12_000,
+                blockWriteBytes: UInt64(i) * 6_000,
+                numProcesses: 14
+            ))
+        }
+        initialBatch.append(StatsSample(
+            containerID: "cluster-dev-worker-1",
+            timestamp: baseMinute.addingTimeInterval(30),
+            cpuPercent: 55,
+            memoryUsageBytes: 900_000_000,
+            memoryLimitBytes: 2_000_000_000,
+            numProcesses: 42
+        ))
+
+        await db.record(initialBatch, retention: .sevenDays, now: now)
+        // Buffered samples are immediately visible to 1H and 6H queries even before flushing to disk.
+        let preFlush1H = await db.query(containerID: "web-api", range: .oneHour, now: now)
+        XCTAssertEqual(preFlush1H.points.count, 10)
+        let preFlush6H = await db.query(containerID: "web-api", range: .sixHours, now: now)
+        XCTAssertFalse(preFlush6H.isEmpty)
+
+        // 2) Flush and verify persistence by reopening the SQLite file from a new StatsDatabase instance.
+        await db.flush(retention: .sevenDays, now: now)
+        let counts = await db.rowCounts()
+        XCTAssertEqual(counts.raw, 11)
+        XCTAssertGreaterThan(counts.buckets, 0)
+        XCTAssertGreaterThan(await db.databaseSizeBytes(), 0)
+
+        let reopened = StatsDatabase(url: dbURL, flushInterval: 60)
+        let reopened1H = await reopened.query(containerID: "web-api", range: .oneHour, now: now)
+        XCTAssertEqual(reopened1H.points.count, 10)
+        XCTAssertEqual(reopened1H.memoryLimitBytes, 512_000_000)
+        XCTAssertEqual(reopened1H.pidsPeak, 14)
+
+        let nodeSeries = await reopened.query(containerID: "cluster-dev-worker-1", range: .oneHour, now: now)
+        XCTAssertEqual(nodeSeries.points.count, 1)
+        XCTAssertEqual(nodeSeries.cpuPeak, 55)
+
+        let latestWeb = await reopened.latestTimestamp(containerID: "web-api")
+        XCTAssertNotNil(latestWeb)
+
+        // 3) Partial-stride tail merge: buffered samples in the latest minute of a 5-min (24H) stride preserve earlier persisted minutes in that stride.
+        let strideBase: Int64 = (Int64(now.timeIntervalSince1970) / 300) * 300
+        await reopened.record([
+            StatsSample(containerID: "tail-test", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 10), cpuPercent: 10, memoryUsageBytes: 100_000_000),
+            StatsSample(containerID: "tail-test", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 70), cpuPercent: 20, memoryUsageBytes: 100_000_000)
+        ], retention: .sevenDays, now: now)
+        await reopened.flush(retention: .sevenDays, now: now)
+        // Now buffer one more sample in minute 3 of the same 5-minute stride (NOT yet flushed)
+        await reopened.record([
+            StatsSample(containerID: "tail-test", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 130), cpuPercent: 60, memoryUsageBytes: 100_000_000)
+        ], retention: .sevenDays, now: now)
+        let tail24H = await reopened.query(containerID: "tail-test", range: .twentyFourHours, now: Date(timeIntervalSince1970: Double(strideBase) + 180))
+        XCTAssertEqual(tail24H.points.count, 1)
+        // Average across all three minutes (10, 20, 60) = 30, peak = 60 (earlier persisted minutes were NOT overwritten!)
+        XCTAssertEqual(tail24H.points[0].cpuPercent, 30)
+        XCTAssertEqual(tail24H.points[0].cpuPeakPercent, 60)
+        let recentRaw = await reopened.recentRawSamples(containerID: "tail-test", within: 300, now: Date(timeIntervalSince1970: Double(strideBase) + 180))
+        XCTAssertEqual(recentRaw.count, 3)
+
+        // 4) Old samples (2 days ago) survive 7D retention, age out under 1D retention, and raw > 1h ages out while 1m stays.
+        let twoDaysAgo = now.addingTimeInterval(-2 * 86_400)
+        await reopened.record([
+            StatsSample(containerID: "web-api", timestamp: twoDaysAgo, cpuPercent: 88, memoryUsageBytes: 210_000_000, numProcesses: 19)
+        ], retention: .sevenDays, now: now)
+        await reopened.flush(retention: .sevenDays, now: now)
+
+        let weekSeries = await reopened.query(containerID: "web-api", range: .sevenDays, now: now)
+        XCTAssertEqual(weekSeries.cpuPeak, 88)
+        XCTAssertTrue(weekSeries.hasGaps) // 2-day gap between twoDaysAgo and baseMinute
+        XCTAssertTrue(weekSeries.points.count <= StatsTimeRange.sevenDays.maxPoints)
+
+        // Switching to 1-day retention prunes the 2-day-old bucket while keeping recent data.
+        await reopened.applyRetention(.oneDay, now: now)
+        let afterPrune7D = await reopened.query(containerID: "web-api", range: .sevenDays, now: now)
+        XCTAssertLessThan(afterPrune7D.cpuPeak ?? 0, 80)
+        XCTAssertFalse(afterPrune7D.isEmpty)
+
+        // 4) Clear stats history empties raw & rollup tables cleanly.
+        await reopened.clearAll()
+        let clearedCounts = await reopened.rowCounts()
+        XCTAssertEqual(clearedCounts.raw, 0)
+        XCTAssertEqual(clearedCounts.buckets, 0)
+        XCTAssertTrue(await reopened.query(containerID: "web-api", range: .oneHour, now: now).isEmpty)
+        XCTAssertNil(await reopened.latestTimestamp(containerID: "web-api"))
+        #endif
+    }
 }
 
 final class Chunks: @unchecked Sendable {
@@ -1509,7 +1763,7 @@ func XCTAssertFalse(_ value: Bool) { precondition(!value) }
 func XCTAssertNil<T>(_ value: T?) { precondition(value == nil) }
 func XCTAssertNotNil<T>(_ value: T?) { precondition(value != nil) }
 func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw HarborError.message("Unexpected nil") }; return value }
-func XCTAssertEqual<T: Equatable>(_ a: T, _ b: T) { precondition(a == b, "Values differ") }
+func XCTAssertEqual<T: Equatable>(_ a: T, _ b: T) { precondition(a == b, "Values differ: \(a) != \(b)") }
 func XCTAssertGreaterThan<T: Comparable>(_ a: T, _ b: T) { precondition(a > b) }
 func XCTAssertLessThan<T: Comparable>(_ a: T, _ b: T) { precondition(a < b) }
 func XCTAssertThrowsError<T>(_ expression: @autoclosure () throws -> T) {
@@ -1566,6 +1820,8 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testDockerBuildCommandLines()
         try suite.testDockerCommandRoutes()
         suite.testInspectSearchAndJSONPath()
-        print("PASS: 45 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths")
+        try suite.testStatsHistoryCoreLogic()
+        try await suite.testStatsDatabasePersistence()
+        print("PASS: 47 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, stats history core logic (retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping), SQLite WAL stats persistence")
     }
 }
