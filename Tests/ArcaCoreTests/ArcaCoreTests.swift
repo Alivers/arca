@@ -1694,6 +1694,288 @@ final class ArcaCoreTests {
         XCTAssertEqual(second[0].1.netRx, 100); XCTAssertEqual(second[0].1.seconds, 2)
     }
 
+    func testComposeFileLoading() throws {
+        // Interpolation: defaults, required, alternatives, $$ and nesting; .env loses to the environment.
+        let lookup: (String) -> String? = { ["A": "1", "EMPTY": ""][$0] }
+        XCTAssertEqual(try ComposeInterpolation.apply("x$A-${A}-${B:-two}-${EMPTY:-d}-${EMPTY-d}-$${A}", lookup: lookup), "x1-1-two-d--${A}")
+        XCTAssertEqual(try ComposeInterpolation.apply("${A:+set}${B:+no}${B:-${A}}", lookup: lookup), "set1")
+        XCTAssertThrowsError(try ComposeInterpolation.apply("${B:?need B}", lookup: lookup))
+        let env = ComposeInterpolation.parseEnvFile("# c\nexport K=v\nQ=\"a b\"\nS='$x'\nBARE\n")
+        XCTAssertEqual(env.map(\.key), ["K", "Q", "S", "BARE"])
+        XCTAssertEqual(env.map { $0.value ?? "nil" }, ["v", "a b", "$x", "nil"])
+
+        let text = """
+        x-base: &base
+          image: alpine:${TAG:-3.21}
+          environment: [MODE=base]
+        services:
+          app:
+            <<: *base
+            command: echo "hello world"
+            ports: ["127.0.0.1:8080:80", "9000:9000/udp"]
+            volumes: ["./data:/data:ro", "cache:/cache", {type: tmpfs, target: /tmp}]
+            depends_on: [db]
+            restart: always
+          db:
+            image: postgres:17
+            environment: {POSTGRES_PASSWORD: $PW, EMPTY: null}
+            profiles: [full]
+        volumes:
+          cache: {}
+        """
+        let project = try ComposeLoader.load(text: text, file: "/w/My App/compose.yaml", directory: "/w/My App", projectName: nil,
+                                             environment: ["PW": "env"], dotEnv: "PW=dotenv\nTAG=3.20\n")
+        XCTAssertEqual(project.name, "my-app")
+        let app = try XCTUnwrap(project.service("app"))
+        XCTAssertEqual(app.image, "alpine:3.20")
+        XCTAssertEqual(app.command, ["echo", "hello world"])
+        XCTAssertEqual(app.environment, ["MODE=base"])
+        XCTAssertEqual(app.ports, ["127.0.0.1:8080:80", "9000:9000/udp"])
+        XCTAssertEqual(app.mounts, [.bind(source: "/w/My App/data", target: "/data", readOnly: true),
+                                    .volume(key: "cache", target: "/cache", readOnly: false), .tmpfs(target: "/tmp")])
+        XCTAssertEqual(app.dependsOn.map(\.service), ["db"])
+        XCTAssertEqual(project.service("db")?.environment, ["POSTGRES_PASSWORD=env", "EMPTY"])
+        XCTAssertEqual(project.volume("cache")?.name, "my-app_cache")
+        XCTAssertEqual(project.network("default")?.name, "my-app_default")
+        XCTAssertTrue(project.warnings.contains { $0.contains("restart") })
+        let pg = try ComposeLoader.load(text: "services:\n  db: {image: postgres:17, volumes: [\"d:/var/lib/postgresql/data\"]}\nvolumes: {d: {}}\n",
+                                        file: "c.yaml", directory: "/w", projectName: "p", environment: [:], dotEnv: nil)
+        XCTAssertTrue(pg.warnings.contains { $0.contains("PGDATA") })
+
+        // What 1.8.0 can't do is refused, not dropped.
+        func refuses(_ service: String) {
+            XCTAssertThrowsError(try ComposeLoader.load(text: "services:\n  a:\n    image: x\n" + service, file: "c.yaml", directory: "/w",
+                                                        projectName: "p", environment: [:], dotEnv: nil))
+        }
+        refuses("    network_mode: \"service:b\"\n")
+        refuses("    pid: host\n")
+        refuses("    devices: [\"/dev/kvm\"]\n")
+        refuses("    ports: [\"80\"]\n")
+        refuses("    volumes: [\"/data\"]\n")
+        refuses("    networks:\n      n:\n        ipv4_address: 10.0.0.5\nnetworks:\n  n: {}\n")
+        refuses("    secrets: [token]\n")
+        refuses("    deploy: {replicas: 0}\n")
+        refuses("  A: {image: x}\n")
+        refuses("    container_name: \"-bad\"\n")
+        XCTAssertThrowsError(try ComposeLoader.load(text: "services:\n  a: {image: x}\n", file: "c.yaml", directory: "/w",
+                                                    projectName: "!!", environment: [:], dotEnv: nil))
+
+        // Project name order as in docker compose: -p, COMPOSE_PROJECT_NAME (environment or .env), name:, folder.
+        let named = "name: fromfile\nservices:\n  a: {image: x}\n"
+        XCTAssertEqual(try ComposeLoader.load(text: named, file: "/w/c.yaml", directory: "/w", projectName: nil,
+                                              environment: ["COMPOSE_PROJECT_NAME": "fromenv"], dotEnv: nil).name, "fromenv")
+        XCTAssertEqual(try ComposeLoader.load(text: named, file: "/w/c.yaml", directory: "/w", projectName: nil,
+                                              environment: [:], dotEnv: "COMPOSE_PROJECT_NAME=dotenv\n").name, "dotenv")
+        XCTAssertEqual(try ComposeLoader.load(text: named, file: "/w/c.yaml", directory: "/w", projectName: "flag",
+                                              environment: ["COMPOSE_PROJECT_NAME": "fromenv"], dotEnv: nil).name, "flag")
+        XCTAssertEqual(try ComposeLoader.load(text: named, file: "/w/c.yaml", directory: "/w", projectName: nil,
+                                              environment: [:], dotEnv: nil).name, "fromfile")
+
+        // External networks and volumes without name: are their key as is, not <project>_<key>.
+        let external = """
+        services:
+          a: {image: x, networks: [proxy, shared], volumes: ["certs:/certs", "data:/data"]}
+        networks:
+          proxy: {external: true}
+          shared: {external: true, name: edge}
+        volumes:
+          certs: {external: true}
+          data: {}
+        """
+        let ext = try ComposeLoader.load(text: external, file: "/w/c.yaml", directory: "/w", projectName: "p", environment: [:], dotEnv: nil)
+        XCTAssertEqual(ext.network("proxy")?.name, "proxy")
+        XCTAssertEqual(ext.network("shared")?.name, "edge")
+        XCTAssertEqual(ext.volume("certs")?.name, "certs")
+        XCTAssertEqual(ext.volume("data")?.name, "p_data")
+    }
+
+    func testComposePlans() throws {
+        let webDB = """
+        name: demo
+        services:
+          web:
+            image: nginx:1.27
+            ports: ["8080:80"]
+            depends_on:
+              db: {condition: service_healthy}
+              migrate: {condition: service_completed_successfully}
+            volumes: ["./site:/usr/share/nginx/html:ro"]
+            stop_grace_period: 20s
+          migrate:
+            image: alpine:3.21
+            command: ["true"]
+            depends_on: [db]
+          db:
+            image: postgres:17
+            volumes: ["pgdata:/var/lib/postgresql/data"]
+            healthcheck: {test: ["CMD-SHELL", "pg_isready"], interval: 5s, retries: 3}
+        volumes:
+          pgdata:
+        """
+        let project = try ComposeLoader.load(text: webDB, file: "/w/compose.yaml", directory: "/w", projectName: nil,
+                                             environment: [:], dotEnv: nil)
+        XCTAssertEqual(try ComposePlanner.order(project, services: [], profiles: []).map(\.name), ["db", "migrate", "web"])
+        XCTAssertEqual(try ComposePlanner.order(project, services: ["migrate"], profiles: []).map(\.name), ["db", "migrate"])
+        let noFolders: (String) -> (exists: Bool, isFolder: Bool) = { _ in (false, false) }
+        let plan = try ComposePlanner.up(project, state: ComposeState(), fileExists: noFolders)
+        XCTAssertEqual(plan.steps.map(\.summary), ["Create network demo_default", "Create volume demo_pgdata", "Create folder /w/site",
+                                                   "Start demo-db", "Wait for demo-db to be healthy", "Run demo-migrate to completion",
+                                                   "Start demo-web"])
+        let db = plan.steps[3].arguments
+        XCTAssertEqual(Array(db.prefix(4)), ["run", "--detach", "--name", "demo-db"])
+        XCTAssertTrue(db.contains("demo_default,alias=db.demo") && db.contains("--dns-search"))
+        XCTAssertTrue(db.contains("type=volume,source=demo_pgdata,target=/var/lib/postgresql/data"))
+        XCTAssertEqual(plan.steps[4].kind, .waitHealthy(container: "demo-db", test: ["sh", "-c", "pg_isready"], interval: 2, checkTimeout: 30, timeout: 30))
+        XCTAssertEqual(plan.steps[5].kind, .runToCompletion)
+        XCTAssertFalse(plan.steps[5].arguments.contains("--detach"))
+        XCTAssertTrue(plan.steps[6].arguments.contains("8080:80"))
+        XCTAssertThrowsError(try ComposePlanner.up(project, state: ComposeState(), fileExists: { _ in (true, false) }))
+        // The engine's default DNS domain and search list follow the project (--dns-search replaces them).
+        let withDNS = try ComposePlanner.up(project, state: ComposeState(dnsDefaults: ContainerDNSDefaults(domain: "test", searchDomains: ["corp.example"])),
+                                            fileExists: noFolders)
+        let searches = withDNS.steps[3].arguments.enumerated().filter { $0.offset > 0 && withDNS.steps[3].arguments[$0.offset - 1] == "--dns-search" }.map(\.element)
+        XCTAssertEqual(searches, ["demo", "corp.example", "test"])
+        // A project network whose subnet changed in the file isn't reused silently.
+        var moved = try ComposeLoader.load(text: "services:\n  a: {image: x, networks: [n]}\nnetworks:\n  n: {ipam: {config: [{subnet: 192.168.9.0/24}]}}\n",
+                                           file: "/p/c.yaml", directory: "/p", projectName: "p", environment: [:], dotEnv: nil)
+        let old = ComposeState(networks: [NetworkRecord(name: "p_n", subnet: "192.168.8.0/24", labels: [ComposeLabels.project: "p"])])
+        XCTAssertThrowsError(try ComposePlanner.up(moved, state: old, fileExists: noFolders))
+        moved.networks[0].subnets = ["192.168.8.0/24"]
+        XCTAssertEqual(try ComposePlanner.up(moved, state: old, fileExists: noFolders).steps.first?.summary, "Start p-a")
+
+        // A second up: unchanged containers are kept (a stopped one is started), a changed one is recreated.
+        func row(_ service: String, running: Bool, hash: String) -> ContainerRow {
+            var details = ContainerDetails()
+            details.labels = [ComposeLabels.project: "demo", ComposeLabels.service: service, ComposeLabels.configHash: hash]
+            return ContainerRow(id: "demo-\(service)", name: "demo-\(service)", image: "", state: running ? "running" : "stopped",
+                                status: "", ports: "", details: details)
+        }
+        let dbHash = try ComposePlanner.runArguments(try XCTUnwrap(project.service("db")), project: project).hash
+        let webHash = try ComposePlanner.runArguments(try XCTUnwrap(project.service("web")), project: project).hash
+        XCTAssertEqual(dbHash, try ComposePlanner.runArguments(try XCTUnwrap(project.service("db")), project: project, detach: false).hash)
+        let network = NetworkRecord(name: "demo_default", labels: [ComposeLabels.project: "demo"])
+        let volume = VolumeRecord(name: "demo_pgdata", labels: [ComposeLabels.project: "demo"])
+        let state = ComposeState(containers: [row("db", running: false, hash: dbHash), row("web", running: true, hash: "old"),
+                                              row("migrate", running: false, hash: "x"), row("gone", running: false, hash: "x")],
+                                 networks: [network], volumes: [volume])
+        let again = try ComposePlanner.up(project, state: state, fileExists: { _ in (true, true) })
+        XCTAssertEqual(again.steps.map(\.summary), ["Start demo-db", "Wait for demo-db to be healthy",
+                                                    "Recreate demo-migrate (its configuration changed)", "Run demo-migrate to completion",
+                                                    "Recreate demo-web (its configuration changed)", "Start demo-web"])
+        XCTAssertEqual(again.orphans, ["demo-gone"])
+        var force = ComposeUpOptions(); force.forceRecreate = true; force.removeOrphans = true
+        let forced = try ComposePlanner.up(project, state: state, options: force, fileExists: { _ in (true, true) })
+        XCTAssertEqual(forced.steps.first?.arguments, ["delete", "--force", "demo-db"])
+        XCTAssertEqual(forced.steps.last?.arguments, ["delete", "--force", "demo-gone"])
+        _ = webHash
+
+        // Names owned by another project, or someone else's container, stop the plan.
+        let foreign = ComposeState(networks: [NetworkRecord(name: "demo_default", labels: [ComposeLabels.project: "other"])])
+        XCTAssertThrowsError(try ComposePlanner.up(project, state: foreign, fileExists: { _ in (true, true) }))
+        let squatter = ComposeState(containers: [ContainerRow(id: "demo-db", name: "demo-db", image: "", state: "stopped", status: "", ports: "")])
+        XCTAssertThrowsError(try ComposePlanner.up(project, state: squatter, fileExists: { _ in (true, true) }))
+
+        // down: stop with the longest grace period, delete, then networks; volumes only with -v.
+        let down = ComposePlanner.down(project: "demo", state: state, file: project)
+        XCTAssertEqual(down.commands, [["stop", "--time", "20", "demo-web"], ["delete", "--force", "demo-db", "demo-web", "demo-migrate", "demo-gone"],
+                                       ["network", "delete", "demo_default"]])
+        XCTAssertTrue(down.notes.first?.contains("demo_pgdata") ?? false)
+        XCTAssertEqual(ComposePlanner.down(project: "demo", state: state, file: nil, options: .init(volumes: true, timeout: 3)).commands.last,
+                       ["volume", "delete", "demo_pgdata"])
+
+        // The three-segment topology: client — left — router — right — server, router forwarding.
+        let topology = """
+        services:
+          client: {image: alpine:3.21, command: sleep infinity, networks: [left]}
+          router:
+            image: alpine:3.21
+            command: sleep infinity
+            cap_add: [NET_ADMIN]
+            sysctls: {net.ipv4.ip_forward: 1}
+            networks: [left, right]
+          server:
+            image: nginx:1.27
+            networks:
+              right: {aliases: [web]}
+        networks:
+          left: {ipam: {config: [{subnet: 192.168.50.0/24}]}}
+          right: {internal: true, ipam: {config: [{subnet: 192.168.60.0/24}]}}
+        """
+        let lab = try ComposeLoader.load(text: topology, file: "/x/lab/compose.yaml", directory: "/x/lab", projectName: nil,
+                                         environment: [:], dotEnv: nil)
+        let labPlan = try ComposePlanner.up(lab, state: ComposeState(), fileExists: noFolders)
+        XCTAssertEqual(labPlan.commands[0], ["network", "create", "--label", "com.arca.compose.project=lab", "--label", "com.arca.compose.network=left",
+                                             "--subnet", "192.168.50.0/24", "lab_left"])
+        XCTAssertTrue(labPlan.commands[1].contains("--internal"))
+        let router = try XCTUnwrap(labPlan.steps.first { $0.service == "router" }).arguments
+        XCTAssertTrue(router.contains("lab_left,alias=router.lab") && router.contains("lab_right,alias=router.right.lab"))
+        XCTAssertTrue(router.contains("sysctl.net.ipv4.ip_forward=1") && router.contains("NET_ADMIN"))
+        XCTAssertEqual(Array(router.suffix(3)), ["alpine:3.21", "sleep", "infinity"])
+        let server = try XCTUnwrap(labPlan.steps.first { $0.service == "server" }).arguments
+        XCTAssertTrue(server.contains("lab_right,alias=server.lab,alias=web.lab"))
+
+        // An edited env_file changes the hash; an image this up rebuilds recreates the container even with the same hash.
+        let built = """
+        name: b
+        services:
+          api:
+            build: ./api
+            env_file: [./api.env]
+            stop_signal: SIGINT
+          worker: {image: alpine:3.21, stop_grace_period: 1m}
+        """
+        let b = try ComposeLoader.load(text: built, file: "/b/compose.yaml", directory: "/b", projectName: nil, environment: [:], dotEnv: nil)
+        let api = try XCTUnwrap(b.service("api"))
+        let hashA = try ComposePlanner.runArguments(api, project: b, envFileText: { _ in "A=1\n" }).hash
+        let hashB = try ComposePlanner.runArguments(api, project: b, envFileText: { _ in "A=2\n" }).hash
+        XCTAssertTrue(hashA != hashB)
+        var apiDetails = ContainerDetails()
+        apiDetails.labels = [ComposeLabels.project: "b", ComposeLabels.service: "api", ComposeLabels.configHash: hashA]
+        let apiState = ComposeState(containers: [ContainerRow(id: "b-api", name: "b-api", image: "b-api", state: "running", status: "",
+                                                              ports: "", details: apiDetails)],
+                                    networks: [NetworkRecord(name: "b_default", labels: [ComposeLabels.project: "b"])],
+                                    images: [ImageRow(reference: "b-api:latest", repository: "b-api", tag: "latest", digest: "", size: "")])
+        var only = ComposeUpOptions(); only.services = ["api"]
+        let kept = try ComposePlanner.up(b, state: apiState, options: only, fileExists: { _ in (true, true) }, envFileText: { _ in "A=1\n" })
+        XCTAssertTrue(kept.steps.isEmpty)
+        only.build = true
+        let rebuilt = try ComposePlanner.up(b, state: apiState, options: only, fileExists: { _ in (true, true) }, envFileText: { _ in "A=1\n" })
+        XCTAssertEqual(rebuilt.steps.map(\.summary), ["Build b-api", "Recreate b-api (its image is rebuilt)", "Start b-api"])
+
+        // stop: each service's grace period (10 s by default) and stop_signal, one command per distinct pair.
+        XCTAssertEqual(ComposePlanner.stopCommands([("b-api", "api"), ("b-worker", "worker"), ("b-x", nil)], file: b, timeout: nil),
+                       [["stop", "--time", "10", "--signal", "SIGINT", "b-api"], ["stop", "--time", "60", "b-worker"], ["stop", "--time", "10", "b-x"]])
+        XCTAssertEqual(ComposePlanner.stopCommands([("b-worker", "worker"), ("b-x", nil)], file: nil, timeout: 3),
+                       [["stop", "--time", "3", "b-worker", "b-x"]])
+    }
+
+    func testComposeCommandLine() throws {
+        let defaults = CLIDefaults()
+        func route(_ args: [String]) throws -> ArcaCLI.Invocation { try ArcaCLI.route(args, defaults: defaults, environment: [:]) }
+        guard case .compose(let up) = try route(["up", "-d", "--build", "web"]).route else { return XCTFail("up") }
+        XCTAssertEqual(up.verb, .up); XCTAssertTrue(up.detach && up.up.build); XCTAssertEqual(up.up.services, ["web"])
+        let dry = try route(["up", "-n"])
+        XCTAssertTrue(dry.globals.dryRun)
+        guard case .compose(let down) = try route(["down", "-v", "-t", "3"]).route else { return XCTFail("down") }
+        XCTAssertEqual(down.down, .init(volumes: true, timeout: 3))
+        XCTAssertThrowsError(try route(["down", "web"]))
+        guard case .compose(let exec) = try route(["compose", "-p", "demo", "-f", "c.yml", "exec", "-T", "-e", "A=1", "web", "ls", "-h"]).route else {
+            return XCTFail("exec")
+        }
+        XCTAssertEqual(exec.projectName, "demo"); XCTAssertEqual(exec.file, "c.yml"); XCTAssertTrue(exec.noTTY)
+        XCTAssertEqual(exec.execFlags, ["-e", "A=1"]); XCTAssertEqual(exec.services, ["web"]); XCTAssertEqual(exec.command, ["ls", "-h"])
+        guard case .compose(let logs) = try route(["compose", "logs", "-f", "-n", "50", "web", "db"]).route else { return XCTFail("logs") }
+        XCTAssertTrue(logs.follow); XCTAssertEqual(logs.tail, "50"); XCTAssertEqual(logs.services, ["web", "db"])
+        guard case .compose(let ps) = try route(["compose", "ps", "--format", "json"]).route else { return XCTFail("ps") }
+        XCTAssertEqual(ps.listArguments, ["--format", "json"])
+        XCTAssertEqual(try route(["compose"]).route, .text(ComposeCommand.usage))
+        XCTAssertEqual(try route(["up", "--help"]).route, .text(ComposeCommand.usage))
+        XCTAssertThrowsError(try route(["compose", "frobnicate"]))
+        XCTAssertThrowsError(try route(["compose", "exec", "web"]))
+        XCTAssertThrowsError(try route(["up", "--build", "--no-build"]))
+        XCTAssertThrowsError(try route(["compose", "ps", "a", "b"]))
+    }
+
     func testImageSlimPlan() throws {
         // `image list --format json` (1.8.0): per-platform variants, attestation manifests as unknown/unknown.
         let json = """
@@ -4479,6 +4761,9 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testArcaCLIRoutesAndRunFlags()
         try suite.testPrunePlanAndContainerResourceDefaults()
         try suite.testImageSlimPlan()
+        try suite.testComposeFileLoading()
+        try suite.testComposePlans()
+        try suite.testComposeCommandLine()
         try suite.testStatsQueryUsageAndMemoryAuto()
         suite.testInspectSearchAndJSONPath()
         try suite.testStatsHistoryCoreLogic()
@@ -4500,6 +4785,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testPreparedStatsSeriesFilteringScalesAndEvents()
         suite.testDeckTabsCloseWhenResourcesAreGone()
         try suite.testLegacyHarborMigration()
-        print("PASS: 67 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
+        print("PASS: 70 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
     }
 }
