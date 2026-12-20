@@ -1773,6 +1773,11 @@ final class ArcaCoreTests {
         XCTAssertTrue(report.contains("drops 2 platforms"))
         XCTAssertTrue(report.contains("also deletes 1 untagged image"))
         XCTAssertTrue(report.contains("Tags stay; digests change."))
+        XCTAssertTrue(report.contains("used by build on linux/arm64/v8, which is kept"))
+        XCTAssertFalse(all.hasMissing)
+        var partial = all
+        partial.unlistedNote = "1 image could not be read and is not listed."
+        XCTAssertTrue(partial.report().contains("is not listed. If any of them is untagged, container image prune deletes it too."))
 
         // Named images: short names match, the other tag joins, unknown sizes stay unknown.
         let named = ImageSlimPlan.make(images: images, containers: [], options: try ImageSlimOptions.parse(["rust:latest", "alpine:3", "nope:1", "redis@sha256:ddd"]),
@@ -1781,6 +1786,7 @@ final class ArcaCoreTests {
         XCTAssertNil(named.entries[0].droppedSnapshotBytes)
         XCTAssertEqual(named.entries[0].droppedBytes, 1_150_000_000)
         XCTAssertEqual(named.skipped.map { String($0.reason.prefix(14)) }, ["no such image", "already only l", "untagged; cont"])
+        XCTAssertTrue(named.hasMissing)
         // Keeping amd64 for nginx works, since its container runs on amd64.
         let nginx = ImageSlimPlan.make(images: images, containers: containers,
                                        options: try ImageSlimOptions.parse(["nginx:1.29", "--platform", "linux/amd64"]), hostArchitecture: "arm64")

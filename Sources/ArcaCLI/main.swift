@@ -155,6 +155,7 @@ func prune(_ options: PruneOptions) async -> Never {
         let answer = readLine()?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
         guard answer == "y" || answer == "yes" else { print("Nothing deleted."); exit(0) }
     }
+    fflush(stdout)
     signal(SIGINT) { _ in }
     for command in plan.commands {
         if !globals.quiet { show(command) }
@@ -169,11 +170,11 @@ func prune(_ options: PruneOptions) async -> Never {
 func imageSlim(_ options: ImageSlimOptions) async -> Never {
     let config = RuntimeConfig(container: container)
     @Sendable func json(_ args: [String]) async -> String? { try? await Runner.checked(config.nativeCommand(args), timeout: 20) }
-    let images: [ImageRow], containers: [ContainerRow]
+    let images: [ImageRow], containers: [ContainerRow], unlisted: String?
     do {
         let listing = try await Runner.run(config.nativeCommand(["image", "list", "--format", "json"]), timeout: 60)
         let read = try NativeParser.imageListing(output: listing.output, errorOutput: listing.errorOutput, status: listing.status)
-        if let skipped = read.skipped { say(skipped) }
+        unlisted = read.skipped
         images = read.rows
         containers = try NativeParser.containers(try await Runner.checked(config.nativeCommand(["list", "--all", "--format", "json"]), timeout: 20))
     } catch {
@@ -183,11 +184,12 @@ func imageSlim(_ options: ImageSlimOptions) async -> Never {
     async let clusterJSON = json(["cluster", "list", "--format", "json"])
     let appRoot = await statusJSON.flatMap { try? SystemStatusInfo.parse($0) }?.appRoot ?? ""
     let clusters = await clusterJSON.flatMap { try? NativeParser.clusters($0) }
-    let plan = ImageSlimPlan.make(images: images, containers: containers, options: options,
+    var plan = ImageSlimPlan.make(images: images, containers: containers, options: options,
                                   snapshotBytes: { ImageSnapshotSizes.bytes(appRoot: appRoot, digestHex: $0) },
                                   imageHold: PrunePlan.imageHold(clusters: clusters))
+    plan.unlistedNote = unlisted
     print(plan.report())
-    guard !plan.isEmpty else { exit(plan.refusal == nil ? 0 : 1) }
+    guard !plan.isEmpty else { exit(plan.refusal == nil && !plan.hasMissing ? 0 : 1) }
 
     // Each archive goes in a fresh private folder; the engine writes and reads it as this user.
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("arca-slim-" + UUID().uuidString, isDirectory: true)
@@ -210,6 +212,8 @@ func imageSlim(_ options: ImageSlimOptions) async -> Never {
         fail("could not create \(folder.path): \(error.localizedDescription)")
     }
     defer { try? FileManager.default.removeItem(at: folder) }
+    // The plan goes out before any command output, also when stdout is a pipe.
+    fflush(stdout)
     signal(SIGINT) { _ in }
     var failed: [String] = []
     var slimmed = 0
@@ -239,7 +243,7 @@ func imageSlim(_ options: ImageSlimOptions) async -> Never {
     let status = run(container, ["container"] + prune)
     if status != 0 { fail("container image prune failed with status \(status); the images are slimmed, but the space is only freed once it runs.", code: status) }
     if !failed.isEmpty { fail("slimmed \(slimmed) of \(plan.entries.count); unchanged: \(DiskOverview.formatItemList(failed)).") }
-    exit(0)
+    exit(plan.hasMissing ? 1 : 0)
 }
 
 // MARK: stats and usage

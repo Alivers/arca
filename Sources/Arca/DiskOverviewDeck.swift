@@ -168,6 +168,9 @@ struct DiskDeckContent: View {
         if !plan.danglingAlsoPruned.isEmpty {
             notes.append("container image prune also deletes \(plan.danglingAlsoPruned.count) untagged image\(plan.danglingAlsoPruned.count == 1 ? "" : "s").")
         }
+        if let unlisted = plan.unlistedNote {
+            notes.append("\(unlisted) If any of them is untagged, container image prune deletes it too.")
+        }
         if !plan.skipped.isEmpty {
             notes.append("Skipped: " + plan.skipped.map { "\($0.reference) (\($0.reason))" }.joined(separator: "; ") + ".")
         }

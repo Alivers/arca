@@ -2670,9 +2670,11 @@ struct SlowRefreshScope: OptionSet {
     /// `appRoot` the unpacked snapshots of those platforms are left out of the sizes.
     func imageSlimPlan(readSnapshots: Bool = false) -> ImageSlimPlan {
         let appRoot = systemStatus?.appRoot ?? ""
-        return ImageSlimPlan.make(images: images, containers: containers, options: ImageSlimOptions(all: true),
-                                  snapshotBytes: { readSnapshots ? ImageSnapshotSizes.bytes(appRoot: appRoot, digestHex: $0) : nil },
-                                  imageHold: PrunePlan.imageHold(clusters: clusters))
+        var plan = ImageSlimPlan.make(images: images, containers: containers, options: ImageSlimOptions(all: true),
+                                      snapshotBytes: { readSnapshots ? ImageSnapshotSizes.bytes(appRoot: appRoot, digestHex: $0) : nil },
+                                      imageHold: PrunePlan.imageHold(clusters: clusters))
+        plan.unlistedNote = imageWarning
+        return plan
     }
     /// Saves each image's kept platform, loads it back under the same tags and prunes, like `arca image slim`.
     func slimImages(_ plan: ImageSlimPlan, commands: [[String]], folder: URL) {

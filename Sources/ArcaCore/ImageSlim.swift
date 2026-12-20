@@ -91,6 +91,8 @@ public struct ImageSlimPlan: Equatable, Sendable {
     public struct Skip: Equatable, Sendable {
         public var reference: String
         public var reason: String
+        /// The named image isn't in the store (the command then fails, so scripts can tell).
+        public var missing = false
     }
 
     public var platform: String
@@ -98,10 +100,15 @@ public struct ImageSlimPlan: Equatable, Sendable {
     public var skipped: [Skip]
     /// Untagged images that the final `image prune` also deletes.
     public var danglingAlsoPruned: [String]
+    /// What `image list` said about images it could not read (they are not listed, and `image prune` deletes the
+    /// untagged ones among them too). The hidden init and builder images are always tagged, so prune keeps them.
+    public var unlistedNote: String?
     /// Set when nothing may be slimmed at all (the plan is then empty).
     public var refusal: String?
 
     public var isEmpty: Bool { entries.isEmpty }
+    /// A named image that isn't there.
+    public var hasMissing: Bool { skipped.contains(where: \.missing) }
     public var totalBytes: Int64 { entries.reduce(0) { $0 + $1.droppedBytes } }
     /// Extra disk the largest image needs while it runs: its archive plus the copy `image load` unpacks.
     public var peakExtraBytes: Int64 { entries.map { 2 * max(0, $0.keep.size) }.max() ?? 0 }
@@ -114,7 +121,7 @@ public struct ImageSlimPlan: Equatable, Sendable {
                             hostArchitecture: String = HostPlatform.architecture,
                             snapshotBytes: (String) -> Int64? = { _ in nil }, imageHold: String? = nil) -> ImageSlimPlan {
         let platform = options.platform ?? "linux/" + hostArchitecture
-        var plan = ImageSlimPlan(platform: platform, entries: [], skipped: [], danglingAlsoPruned: [], refusal: nil)
+        var plan = ImageSlimPlan(platform: platform, entries: [], skipped: [], danglingAlsoPruned: [], unlistedNote: nil, refusal: nil)
         if let imageHold {
             plan.refusal = "Nothing slimmed: \(imageHold)."
             return plan
@@ -133,7 +140,7 @@ public struct ImageSlimPlan: Equatable, Sendable {
             for reference in options.references {
                 let matches = images.filter { $0.reference == reference || ImageReference.sameImage($0.reference, reference) }
                 guard let row = matches.first else {
-                    plan.skipped.append(Skip(reference: reference, reason: "no such image"))
+                    plan.skipped.append(Skip(reference: reference, reason: "no such image", missing: true))
                     continue
                 }
                 if named[row.digest]?.contains(row.reference) == true { continue }
@@ -216,7 +223,8 @@ public struct ImageSlimPlan: Equatable, Sendable {
                 lines.append("  also tagged \(DiskOverview.formatItemList(entry.alsoTagged)) (same image, slimmed together)")
             }
             if !entry.users.isEmpty {
-                lines.append("  used by \(DiskOverview.formatItemList(entry.users)) on \(entry.keep.platform); they keep running")
+                lines.append("  used by \(DiskOverview.formatItemList(entry.users)) on \(entry.keep.platform), which is kept; "
+                             + "containers keep their own copy of the image's files")
             }
         }
         if !skipped.isEmpty {
@@ -229,6 +237,9 @@ public struct ImageSlimPlan: Equatable, Sendable {
         if !danglingAlsoPruned.isEmpty {
             lines.append("container image prune, which frees the space, also deletes \(danglingAlsoPruned.count) untagged image"
                          + "\(danglingAlsoPruned.count == 1 ? "" : "s"): \(DiskOverview.formatItemList(danglingAlsoPruned))")
+        }
+        if let unlistedNote {
+            lines.append("\(unlistedNote) If any of them is untagged, container image prune deletes it too.")
         }
         lines.append("Frees about \(DiskOverview.formatBytes(totalBytes)). Needs about \(DiskOverview.formatBytes(peakExtraBytes)) free while it runs. "
                      + "Tags stay; digests change.")
