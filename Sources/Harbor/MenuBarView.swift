@@ -9,6 +9,18 @@ struct MenuBarContent: View {
     @Environment(\.openSettings) private var openSettings
     var body: some View {
         Text(engineTitle)
+        if !store.activeAlerts.isEmpty {
+            Divider()
+            Text(store.activeAlerts.count == 1 ? "Alerts (1)" : "Alerts (\(store.activeAlerts.count))")
+            ForEach(store.activeAlerts) { alert in
+                Button {
+                    show()
+                    store.focus(.container(alert.containerID), subTab: .stats, forceTrace: true)
+                } label: {
+                    Label("\(alert.title) · \(alert.detail)", systemImage: alert.sfSymbol)
+                }
+            }
+        }
         if store.engine.isRunning {
             Button { confirmStop() } label: { Label("Stop engine…", systemImage: "stop.circle") }
                 .disabled(store.isBusy("engine"))
@@ -59,6 +71,9 @@ struct MenuBarContent: View {
         Divider()
         Button { NSApplication.shared.terminate(nil) } label: { Label("Quit Harbor", systemImage: "power") }
             .keyboardShortcut("q")
+            .onAppear {
+                store.onOpenMainWindow = { openWindow(id: "main") }
+            }
     }
     /// The same confirmation as the Engine page: stopping the engine stops every container.
     private func confirmStop() {

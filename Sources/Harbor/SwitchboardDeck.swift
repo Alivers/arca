@@ -1071,6 +1071,15 @@ private struct DeckOverviewPane: View {
     @ViewState<Bool> private var showEnvValues = false
 
     var body: some View {
+        if case .network(let netName) = target {
+            NetworkOverviewPane(networkName: netName)
+        } else {
+            standardOverviewBody
+        }
+    }
+
+    @ViewBuilder
+    private var standardOverviewBody: some View {
         let trace = SwitchboardTrace.compute(
             origin: target,
             containers: store.containers,
@@ -1128,19 +1137,6 @@ private struct DeckOverviewPane: View {
                             }
                             .padding(.vertical, 3)
                             .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
-                        }
-                    } else if case .network(let netName) = target {
-                        let members = store.containers(on: netName)
-                        if members.isEmpty {
-                            Text("No containers attached to \(netName).")
-                                .font(SBFont.secondary)
-                                .foregroundStyle(Color.sbInk2)
-                        } else {
-                            VStack(spacing: 0) {
-                                ForEach(members) { ctr in
-                                    NetworkMemberRow(container: ctr, networkName: netName)
-                                }
-                            }
                         }
                     } else if case .registry = target, !store.registries.isEmpty {
                         ForEach(store.registries) { reg in
@@ -1459,51 +1455,278 @@ private struct DeckOverviewPane: View {
     }
 }
 
-private struct NetworkMemberRow: View {
+private struct NetworkOverviewPane: View {
     @Environment(Store.self) private var store
-    let container: ContainerRow
+    @Environment(\.colorSchemeContrast) private var contrast
     let networkName: String
+
+    private struct QueryKey: Hashable {
+        let networkName: String
+        let range: StatsTimeRange
+        let revision: Int
+        let memberIDs: [String]
+    }
+
+    @ViewState<StatsTimeRange> private var selectedRange: StatsTimeRange = .oneHour
+    @ViewState<NetworkTrafficSummary> private var summary: NetworkTrafficSummary = .empty(networkName: "", range: .oneHour)
+    @ViewState<StatsHoverModel> private var hoverModel = StatsHoverModel()
+
+    private var separatorColor: Color { contrast == .increased ? .sbBorder : .sbHairline }
+
+    var body: some View {
+        let net = store.effectiveNetworks.first { $0.name == networkName }
+        let leaseCount = net.map(store.ipv4Leases(on:)) ?? 0
+        let members = store.containers(on: networkName)
+        let memberIDs = members.map(\.id)
+        let liveRate = store.networkLiveRate(for: networkName)
+        let displayLiveRx = SnapshotMode.isSampleMode ? (liveRate.rx > 0 ? liveRate.rx : summary.liveRxRate) : liveRate.rx
+        let displayLiveTx = SnapshotMode.isSampleMode ? (liveRate.tx > 0 ? liveRate.tx : summary.liveTxRate) : liveRate.tx
+
+        HStack(spacing: 0) {
+            // Left column: Network runtime details
+            ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                    SBSectionHeader("Runtime details")
+                        .frame(height: 20)
+                    detailRow("mode", net?.mode.isEmpty == false ? net!.mode : "—")
+                    detailRow("IPv4 subnet", net?.subnet.isEmpty == false ? net!.subnet : "—")
+                    detailRow("gateway", net?.gateway.isEmpty == false ? net!.gateway : "—")
+                    detailRow("IPv6 subnet", net?.ipv6Subnet.isEmpty == false ? net!.ipv6Subnet : "—", muted: net?.ipv6Subnet.isEmpty ?? true)
+                    detailRow(
+                        "IPs used",
+                        net?.usableIPv4Hosts.map { "\(leaseCount) / \($0)" } ?? "\(leaseCount)",
+                        meterFraction: net?.ipPoolFraction(used: leaseCount)
+                    )
+                    detailRow("created", net?.creationDate?.formatted(date: .abbreviated, time: .shortened) ?? "—", muted: true)
+                    detailRow("plugin", net?.plugin.isEmpty == false ? net!.plugin : "—", muted: true)
+                    detailRow("builtin", (net?.isBuiltin ?? (networkName == "default")) ? "yes" : "no", muted: true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+            .frame(minWidth: 230, idealWidth: 270, maxWidth: 310)
+
+            Rectangle().fill(separatorColor).frame(width: 1)
+
+            // Middle column: Aggregated Traffic chart (reuses Stats tab's range picker, chart, and crosshair)
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    SBSectionHeader("Traffic")
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text("↓\(StatsHistory.formatRate(displayLiveRx))")
+                            .font(SBFont.monoSmallMedium)
+                            .foregroundStyle(Color.sbAccent)
+                        Text("↑\(StatsHistory.formatRate(displayLiveTx))")
+                            .font(SBFont.monoSmall)
+                            .foregroundStyle(Color.sbInk2)
+                    }
+                    .fixedSize()
+                    .help("Live combined rate across running members on \(networkName)")
+                    Spacer(minLength: 6)
+                    StatsRangePicker(selectedRange: $selectedRange) { _ in
+                        hoverModel.clear()
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(Color.sbWell)
+
+                Rectangle().fill(separatorColor).frame(height: 1)
+
+                StatsNetworkChartView(
+                    series: summary.series,
+                    hoverModel: hoverModel,
+                    compact: true,
+                    title: "THROUGHPUT (\(selectedRange.rawValue))",
+                    emptyLabel: members.isEmpty
+                        ? "No containers attached to \(networkName)."
+                        : (!store.statsRetention.isEnabled && !SnapshotMode.isSampleMode
+                           ? "Stats history is turned off in Settings. Enable retention to chart network traffic."
+                           : "No traffic recorded in the last \(selectedRange.longLabel)."),
+                    tooltipMode: .networkOnly
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Rectangle().fill(separatorColor).frame(width: 1)
+
+            // Right column: Top talkers sorted by traffic in the selected range
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    SBSectionHeader("Top talkers")
+                    Spacer(minLength: 4)
+                    if summary.totalBytes > 0 {
+                        Text("↓\(StatsHistory.formatBytesCompact(summary.totalRxBytes)) ↑\(StatsHistory.formatBytesCompact(summary.totalTxBytes))")
+                            .font(SBFont.chartAxis)
+                            .foregroundStyle(Color.sbInk3)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(Color.sbWell)
+
+                Rectangle().fill(separatorColor).frame(height: 1)
+
+                ScrollView {
+                    if summary.topTalkers.isEmpty && members.isEmpty {
+                        Text("No containers attached to \(networkName).")
+                            .font(SBFont.secondary)
+                            .foregroundStyle(Color.sbInk2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                    } else {
+                        let list = summary.topTalkers.isEmpty
+                            ? members.map {
+                                NetworkTrafficMember(
+                                    containerID: $0.id,
+                                    containerName: $0.name,
+                                    running: $0.running,
+                                    networkCount: NetworkTrafficAggregator.networkCount(for: $0)
+                                )
+                            }
+                            : summary.topTalkers
+                        VStack(spacing: 0) {
+                            ForEach(list) { talker in
+                                let ctr = members.first { $0.id == talker.containerID }
+                                NetworkTalkerRow(
+                                    member: talker,
+                                    container: ctr,
+                                    networkName: networkName,
+                                    networkTotalBytes: summary.totalBytes
+                                )
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                    }
+                }
+                .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+            }
+            .frame(minWidth: 240, idealWidth: 310, maxWidth: 370)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: QueryKey(
+            networkName: networkName,
+            range: selectedRange,
+            revision: store.statsHistoryRevision,
+            memberIDs: memberIDs
+        )) {
+            if SnapshotMode.isSampleMode, let override = store.snapshotNetworkRange, selectedRange != override {
+                selectedRange = override
+                return
+            }
+            let loaded = await store.queryNetworkTraffic(networkName: networkName, range: selectedRange)
+            if !Task.isCancelled {
+                summary = loaded
+            }
+        }
+        .onChange(of: store.snapshotNetworkRange) { _, next in
+            guard SnapshotMode.isSampleMode, let next else { return }
+            hoverModel.clear()
+            selectedRange = next
+        }
+        .onChange(of: networkName) { _, _ in
+            hoverModel.clear()
+        }
+    }
+
+    private func detailRow(_ key: String, _ value: String, muted: Bool = false, meterFraction: Double? = nil) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(key)
+                .font(SBFont.secondary)
+                .foregroundStyle(Color.sbInk2)
+                .lineLimit(1)
+                .frame(width: 80, alignment: .leading)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(value)
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(muted ? Color.sbInk2 : Color.sbInk)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let meterFraction {
+                    SBUsageBar(fraction: meterFraction)
+                }
+            }
+        }
+        .padding(.vertical, 3)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+    }
+}
+
+private struct NetworkTalkerRow: View {
+    @Environment(Store.self) private var store
+    let member: NetworkTrafficMember
+    let container: ContainerRow?
+    let networkName: String
+    let networkTotalBytes: Double
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
 
     var body: some View {
-        let id = SwitchboardResourceID.container(container.id)
-        let attachment = container.details?.networks.first { $0.name == networkName }
+        let id = SwitchboardResourceID.container(member.containerID)
+        let attachment = container?.details?.networks.first { $0.name == networkName }
         let ipv4 = attachment?.address.isEmpty == false ? attachment!.address : "—"
-        let mac = attachment?.macAddress ?? ""
-        let hostname = attachment?.hostname ?? ""
-        let secondaryParts = [mac, hostname].filter { !$0.isEmpty }
-        let spokenParts = [container.name, container.state, ipv4 == "—" ? nil : ipv4, mac.isEmpty ? nil : mac, hostname.isEmpty ? nil : hostname].compactMap { $0 }
+        let share = member.share(of: networkTotalBytes)
+        let bytesLabel: String = member.totalBytes > 0
+            ? "↓\(StatsHistory.formatBytesCompact(member.rxBytes)) ↑\(StatsHistory.formatBytesCompact(member.txBytes))"
+            : "0 B"
+        let infoTooltip: String = {
+            var lines: [String] = ["\(member.containerName) (\(member.running ? "running" : "stopped"))"]
+            if ipv4 != "—" { lines.append("IPv4: \(ipv4)") }
+            if let mac = attachment?.macAddress, !mac.isEmpty { lines.append("MAC: \(mac)") }
+            if let host = attachment?.hostname, !host.isEmpty { lines.append("Hostname: \(host)") }
+            if let sharedTip = member.sharedNetworksTooltip { lines.append(sharedTip) }
+            return lines.joined(separator: "\n")
+        }()
 
         Button {
             store.focus(id, forceTrace: true)
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
                     SBStatusGlyph(status: store.statusKind(for: id), size: 7.5, decorative: true)
-                    Text(container.name)
+                    Text(member.containerName)
                         .font(SBFont.rowName)
                         .foregroundStyle(Color.sbInk)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if let sharedLabel = member.sharedNetworksLabel {
+                        Text(sharedLabel)
+                            .font(SBFont.chartAxis)
+                            .foregroundStyle(Color.sbInk3)
+                            .lineLimit(1)
+                            .padding(.horizontal, 4)
+                            .frame(height: 15)
+                            .background(Color.sbControlFill, in: Capsule())
+                            .fixedSize()
+                            .help(member.sharedNetworksTooltip ?? sharedLabel)
+                    }
                     Spacer(minLength: 4)
-                    Text(ipv4)
+                    Text(bytesLabel)
                         .font(SBFont.monoSmall)
-                        .foregroundStyle(ipv4 == "—" ? Color.sbInk2 : Color.sbInk)
+                        .foregroundStyle(member.totalBytes > 0 ? Color.sbInk : Color.sbInk3)
                         .lineLimit(1)
                         .fixedSize()
                 }
-                if !secondaryParts.isEmpty {
-                    Text(secondaryParts.joined(separator: " · "))
-                        .font(SBFont.monoSmall)
-                        .foregroundStyle(Color.sbInk2)
+                HStack(spacing: 6) {
+                    SBUsageBar(fraction: share)
+                        .frame(maxWidth: .infinity)
+                    Text(ipv4)
+                        .font(SBFont.chartAxis)
+                        .foregroundStyle(Color.sbInk3)
                         .lineLimit(1)
-                        .truncationMode(.middle)
-                        .padding(.leading, 13.5)
+                        .fixedSize()
                 }
+                .padding(.leading, 12.5)
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 5)
             .background(hovering ? Color.sbHover : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .sbFocusRing(rowFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .contentShape(.rect)
@@ -1511,7 +1734,7 @@ private struct NetworkMemberRow: View {
         .buttonStyle(.plain)
         .focused($rowFocused)
         .focusEffectDisabled()
-        .accessibilityLabel(spokenParts.joined(separator: ", "))
+        .help(infoTooltip)
         .onHover { hovering = $0 }
         .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
     }

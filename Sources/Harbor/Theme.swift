@@ -52,6 +52,8 @@ extension Color {
     static let sbChartFillTop = Color(light: 0x0062E6, lightAlpha: 0.11, dark: 0x3B9EFF, darkAlpha: 0.16)
     static let sbChartFillBottom = Color(light: 0x0062E6, lightAlpha: 0.0, dark: 0x3B9EFF, darkAlpha: 0.0)
     static let sbChartFillContrastTop = Color(light: 0x005AD4, lightAlpha: 0.18, dark: 0x5CAFFF, darkAlpha: 0.24)
+    static let sbChartEventBand = Color(light: 0x0062E6, lightAlpha: 0.09, dark: 0x3B9EFF, darkAlpha: 0.13)
+    static let sbChartEventBandContrast = Color(light: 0x005AD4, lightAlpha: 0.16, dark: 0x5CAFFF, darkAlpha: 0.22)
 
     // MARK: Runtime Status Colors (glyph + state text only for warn/bad; never decorative)
     static let sbOk = Color(light: 0x0B7538, dark: 0x22D37F)

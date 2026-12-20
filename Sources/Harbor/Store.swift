@@ -137,6 +137,12 @@ struct ContainerMetricSample: Equatable {
     }
 }
 
+/// Latest derived network rx/tx rate (bytes/s) for a running container, computed from consecutive 10 s samples.
+struct LiveNetworkRate: Equatable {
+    var rx: Double?
+    var tx: Double?
+}
+
 /// One recorded entry in the inline Exec console per resource.
 struct ExecHistoryEntry: Identifiable, Equatable {
     let id = UUID()
@@ -198,9 +204,47 @@ enum Preference {
     static let buildFolder = "buildFolder"
     static let recentBuilds = "recentBuilds"
     static let statsRetention = "statsRetention"
+    static let alertsMasterEnabled = "alertsMasterEnabled"
+    static let alertsCPUEnabled = "alertsCPUEnabled"
+    static let alertsMemoryEnabled = "alertsMemoryEnabled"
+    static let alertsRestartLoopEnabled = "alertsRestartLoopEnabled"
+    static let alertsNonZeroExitEnabled = "alertsNonZeroExitEnabled"
+    static let alertsCPUThreshold = "alertsCPUThreshold"
+    static let alertsCPUDuration = "alertsCPUDuration"
+    static let alertsMemoryThreshold = "alertsMemoryThreshold"
+    static let alertsMemoryDuration = "alertsMemoryDuration"
     static func enabled(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
     static var currentStatsRetention: StatsRetention {
         UserDefaults.standard.string(forKey: statsRetention).flatMap(StatsRetention.init(rawValue:)) ?? .sevenDays
+    }
+    static func currentAlertSettings() -> ResourceAlertSettings {
+        let defaults = UserDefaults.standard
+        func intOr(_ key: String, fallback: Int) -> Int {
+            defaults.object(forKey: key) as? Int ?? fallback
+        }
+        return ResourceAlertSettings(
+            masterEnabled: enabled(alertsMasterEnabled),
+            cpuEnabled: enabled(alertsCPUEnabled),
+            memoryEnabled: enabled(alertsMemoryEnabled),
+            restartLoopEnabled: enabled(alertsRestartLoopEnabled),
+            nonZeroExitEnabled: enabled(alertsNonZeroExitEnabled),
+            cpuThresholdPercent: intOr(alertsCPUThreshold, fallback: 90),
+            cpuDurationSeconds: intOr(alertsCPUDuration, fallback: 300),
+            memoryThresholdPercent: intOr(alertsMemoryThreshold, fallback: 90),
+            memoryDurationSeconds: intOr(alertsMemoryDuration, fallback: 300)
+        )
+    }
+    static func saveAlertSettings(_ settings: ResourceAlertSettings) {
+        let defaults = UserDefaults.standard
+        defaults.set(settings.masterEnabled, forKey: alertsMasterEnabled)
+        defaults.set(settings.cpuEnabled, forKey: alertsCPUEnabled)
+        defaults.set(settings.memoryEnabled, forKey: alertsMemoryEnabled)
+        defaults.set(settings.restartLoopEnabled, forKey: alertsRestartLoopEnabled)
+        defaults.set(settings.nonZeroExitEnabled, forKey: alertsNonZeroExitEnabled)
+        defaults.set(settings.cpuThresholdPercent, forKey: alertsCPUThreshold)
+        defaults.set(settings.cpuDurationSeconds, forKey: alertsCPUDuration)
+        defaults.set(settings.memoryThresholdPercent, forKey: alertsMemoryThreshold)
+        defaults.set(settings.memoryDurationSeconds, forKey: alertsMemoryDuration)
     }
 }
 
@@ -276,11 +320,15 @@ struct SlowRefreshScope: OptionSet {
     private(set) var bundleSizes: [String: Int64] = [:]
     private(set) var hostDisk: HostDiskCapacity?
     private(set) var liveMetrics: [String: ContainerMetricSample] = [:]
+    private(set) var liveNetworkRates: [String: LiveNetworkRate] = [:]
+    private(set) var activeAlerts: [ResourceAlert] = []
+    var alertSettings: ResourceAlertSettings = Preference.currentAlertSettings()
     private(set) var statsHistoryRevision = 0
     var statsRetention: StatsRetention = Preference.currentStatsRetention
-    /// Snapshot-hook-only overrides for deterministic Stats tab captures (inert outside sample mode).
+    /// Snapshot-hook-only overrides for deterministic Stats/Network captures (inert outside sample mode).
     var snapshotStatsRange: StatsTimeRange? = nil
     var snapshotStatsHoverFraction: Double? = nil
+    var snapshotNetworkRange: StatsTimeRange? = nil
 
     private(set) var imageError: String?
     private(set) var imageWarning: String?
@@ -417,6 +465,12 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private let statsSource: any StatsSource
     /// Held only while background menu-bar stats recording is active so App Nap does not coalesce the 10 s timer past the 1H gap threshold.
     @ObservationIgnored private var backgroundStatsActivity: NSObjectProtocol?
+    @ObservationIgnored private var prevNetCounters: [String: (timestamp: Date, rx: UInt64?, tx: UInt64?)] = [:]
+    @ObservationIgnored private var eventDetector = ResourceEventDetector()
+    @ObservationIgnored private var alertEngine = ResourceAlertEngine()
+    @ObservationIgnored private var xpcExitWaiter: XPCExitWaiter?
+    @ObservationIgnored private var notificationRouter: AlertNotificationRouter?
+    @ObservationIgnored var onOpenMainWindow: (@MainActor () -> Void)?
 
     private static let statsLogger = Logger(subsystem: "dev.local.harbor", category: "stats")
 
@@ -459,6 +513,7 @@ struct SlowRefreshScope: OptionSet {
                 self.statsPollTask?.cancel()
                 self.jobs.forEach { $0.cancel() }
                 self.endBackgroundStatsActivity()
+                self.xpcExitWaiter?.invalidate()
                 self.xpcStatsSource?.invalidate()
                 self.statsDatabase?.flushSynchronouslyForTermination(retention: self.statsRetention)
             }
@@ -480,6 +535,23 @@ struct SlowRefreshScope: OptionSet {
         if SnapshotMode.isSampleMode {
             applySnapshotSample(SnapshotSampleData.makePayload())
         } else {
+            let router = AlertNotificationRouter { [weak self] containerID in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.openContainerStatsFromNotification(containerID: containerID)
+                }
+            }
+            router.installIfBundled()
+            notificationRouter = router
+
+            #if canImport(XPC)
+            xpcExitWaiter = XPCExitWaiter { [weak self] result in
+                Task { @MainActor [weak self] in
+                    await self?.handleXPCExit(result)
+                }
+            }
+            #endif
+
             pollTask = Task { [weak self] in await self?.poll() }
             statsPollTask = Task { [weak self] in await self?.statsPollLoop() }
         }
@@ -504,6 +576,8 @@ struct SlowRefreshScope: OptionSet {
         bundleSizes = sample.bundleSizes
         hostDisk = sample.hostDisk
         liveMetrics = sample.liveMetrics
+        liveNetworkRates = sample.liveNetworkRates
+        activeAlerts = sample.activeAlerts
         changes = sample.changes
         pinnedTabs = sample.pinnedTabs
         activeTarget = sample.activeTarget
@@ -652,6 +726,18 @@ struct SlowRefreshScope: OptionSet {
     /// IPv4 addresses leased on a network right now (running members plus running cluster nodes in its subnet).
     func ipv4Leases(on network: NetworkRecord) -> Int {
         network.ipv4LeaseCount(containers: containers, clusters: clusters)
+    }
+
+    /// Live combined in/out throughput (bytes/s) summed across running members of `networkName`.
+    func networkLiveRate(for networkName: String) -> (rx: Double, tx: Double) {
+        var rxTotal = 0.0
+        var txTotal = 0.0
+        for member in NetworkTrafficAggregator.members(of: networkName, in: containers) where member.running {
+            guard let rate = liveNetworkRates[member.id] else { continue }
+            if let r = rate.rx, r.isFinite, r > 0 { rxTotal += r }
+            if let t = rate.tx, t.isFinite, t > 0 { txTotal += t }
+        }
+        return (rxTotal, txTotal)
     }
 
     func containers(on networkName: String) -> [ContainerRow] {
@@ -1110,6 +1196,12 @@ struct SlowRefreshScope: OptionSet {
             if !bundleSizes.isEmpty { bundleSizes = [:] }
             if hostDisk != nil { hostDisk = nil }
             if !liveMetrics.isEmpty { liveMetrics = [:] }
+            if !liveNetworkRates.isEmpty { liveNetworkRates = [:] }
+            prevNetCounters.removeAll(keepingCapacity: false)
+            eventDetector.reset()
+            alertEngine.reset()
+            xpcExitWaiter?.reset()
+            if !activeAlerts.isEmpty { activeAlerts = [] }
             if containerError != nil { containerError = nil }
             if imageError != nil { imageError = nil }
             if imageWarning != nil { imageWarning = nil }
@@ -1128,6 +1220,7 @@ struct SlowRefreshScope: OptionSet {
             containers = rows
             rebuildTopology()
         }
+        syncLifecycleEventsAndExitWaiter(containers: rows)
         updateBackgroundStatsActivity()
         if containerError != listFailure { containerError = listFailure }
         if !preserveImages {
@@ -1284,6 +1377,7 @@ struct SlowRefreshScope: OptionSet {
     private func recordStatsRows(_ rows: [ContainerStats], at timestamp: Date) async {
         guard !rows.isEmpty else { return }
         var nextMetrics = liveMetrics
+        var nextNetRates = liveNetworkRates
         for stat in rows {
             let cpu = stat.cpuPercent
             let mem = stat.memoryUsageBytes ?? nextMetrics[stat.id]?.memoryBytes ?? 0
@@ -1297,16 +1391,229 @@ struct SlowRefreshScope: OptionSet {
                 memoryBytes: mem,
                 history: hist
             )
+
+            if let prev = prevNetCounters[stat.id] {
+                let dt = timestamp.timeIntervalSince(prev.timestamp)
+                let rxRate = StatsHistory.deriveRate(earlier: prev.rx, later: stat.networkRxBytes, interval: dt)
+                let txRate = StatsHistory.deriveRate(earlier: prev.tx, later: stat.networkTxBytes, interval: dt)
+                if rxRate != nil || txRate != nil {
+                    nextNetRates[stat.id] = LiveNetworkRate(rx: rxRate, tx: txRate)
+                }
+            }
+            prevNetCounters[stat.id] = (timestamp: timestamp, rx: stat.networkRxBytes, tx: stat.networkTxBytes)
         }
         if liveMetrics != nextMetrics { liveMetrics = nextMetrics }
+        if liveNetworkRates != nextNetRates { liveNetworkRates = nextNetRates }
+
+        let (cpuCoresByID, memoryLimitByID) = resourceLimitsByID()
+        let detectedEvents = eventDetector.ingestStats(
+            rows,
+            cpuCoresByID: cpuCoresByID,
+            memoryLimitByID: memoryLimitByID,
+            at: timestamp
+        )
+        let lifecycleEvents = detectedEvents.filter { $0.kind.isLifecyclePoint }
+        let lifecycleAlertEval = lifecycleEvents.isEmpty ? nil : alertEngine.evaluateEvents(
+            lifecycleEvents,
+            containers: containers,
+            settings: alertSettings,
+            at: timestamp
+        )
+        let statsAlertEval = alertEngine.evaluateStats(
+            rows,
+            containers: containers,
+            cpuCoresByID: cpuCoresByID,
+            memoryLimitByID: memoryLimitByID,
+            settings: alertSettings,
+            at: timestamp
+        )
+        if activeAlerts != statsAlertEval.activeAlerts {
+            activeAlerts = statsAlertEval.activeAlerts
+        }
+        let notifiable = (lifecycleAlertEval?.newlyNotifiable ?? []) + statsAlertEval.newlyNotifiable
+        if !notifiable.isEmpty {
+            deliverResourceAlerts(notifiable)
+        }
 
         if statsRetention.isEnabled, let statsDatabase {
             // A reply without memory (e.g. a container mid-shutdown) is left out so charts show a gap, not a dip to 0.
             let samples = rows.filter { $0.memoryUsageBytes != nil }.map { StatsSample(from: $0, at: timestamp) }
-            guard !samples.isEmpty else { return }
-            await statsDatabase.record(samples, retention: statsRetention, now: timestamp)
+            if !samples.isEmpty {
+                await statsDatabase.record(samples, retention: statsRetention, now: timestamp)
+            }
+            if !detectedEvents.isEmpty {
+                await statsDatabase.recordEvents(detectedEvents, retention: statsRetention, now: timestamp)
+            }
+            if !samples.isEmpty || !detectedEvents.isEmpty {
+                statsHistoryRevision += 1
+            }
+        }
+    }
+
+    private func resourceLimitsByID() -> (cpus: [String: Int], memoryLimit: [String: UInt64]) {
+        var cpus: [String: Int] = [:]
+        var memLimits: [String: UInt64] = [:]
+        for c in containers {
+            if let coreCount = c.details?.cpus ?? StatsHistory.parseCPUs(from: c.status) {
+                cpus[c.id] = coreCount
+            }
+            if let limit = c.details?.memoryLimitBytes {
+                memLimits[c.id] = limit
+            }
+        }
+        for (nodeName, spec) in clusterNodeSpecs {
+            if let coreCount = StatsHistory.parseCPUs(from: spec) {
+                cpus[nodeName] = coreCount
+            }
+        }
+        return (cpus, memLimits)
+    }
+
+    private func syncLifecycleEventsAndExitWaiter(containers rows: [ContainerRow]) {
+        let now = Date()
+        let runningIDs = Set(rows.filter(\.running).map(\.id))
+        let existingIDs = Set(rows.map(\.id))
+        let filteredNetRates = liveNetworkRates.filter { runningIDs.contains($0.key) }
+        if liveNetworkRates != filteredNetRates { liveNetworkRates = filteredNetRates }
+        prevNetCounters = prevNetCounters.filter { existingIDs.contains($0.key) }
+
+        let events = eventDetector.ingestContainerList(rows, at: now)
+        let eval = alertEngine.evaluateEvents(events, containers: rows, settings: alertSettings, at: now)
+        if activeAlerts != eval.activeAlerts {
+            activeAlerts = eval.activeAlerts
+        }
+        if !eval.newlyNotifiable.isEmpty {
+            deliverResourceAlerts(eval.newlyNotifiable)
+        }
+        if !events.isEmpty, statsRetention.isEnabled, let statsDatabase {
+            let retention = statsRetention
+            Task {
+                await statsDatabase.recordEvents(events, retention: retention, now: now)
+                statsHistoryRevision += 1
+            }
+        }
+
+        let runningTuples = rows.filter(\.running).map { (id: $0.id, startedDate: $0.details?.started) }
+        xpcExitWaiter?.sync(runningContainers: runningTuples, existingIDs: existingIDs)
+    }
+
+    private func handleXPCExit(_ result: ContainerExitResult) async {
+        guard engine.isRunning, containers.contains(where: { $0.id == result.containerID }) else { return }
+        let events = eventDetector.recordExit(
+            containerID: result.containerID,
+            exitCode: result.exitCode,
+            exitedAt: result.exitedAt
+        )
+        guard !events.isEmpty else { return }
+
+        let eval = alertEngine.evaluateEvents(events, containers: containers, settings: alertSettings, at: result.exitedAt)
+        if activeAlerts != eval.activeAlerts {
+            activeAlerts = eval.activeAlerts
+        }
+        if !eval.newlyNotifiable.isEmpty {
+            deliverResourceAlerts(eval.newlyNotifiable)
+        }
+        if statsRetention.isEnabled, let statsDatabase {
+            await statsDatabase.recordEvents(events, retention: statsRetention, now: result.exitedAt)
             statsHistoryRevision += 1
         }
+    }
+
+    func updateAlertSettings(_ updated: ResourceAlertSettings) {
+        alertSettings = updated
+        Preference.saveAlertSettings(updated)
+        let next = alertEngine.applySettings(updated)
+        if activeAlerts != next { activeAlerts = next }
+    }
+
+    private func deliverResourceAlerts(_ alerts: [ResourceAlert]) {
+        guard !SnapshotMode.isSampleMode,
+              Bundle.main.bundleIdentifier != nil,
+              alertSettings.masterEnabled,
+              Preference.enabled(Preference.notifications) else { return }
+        for alert in alerts {
+            let content = UNMutableNotificationContent()
+            content.title = alert.title
+            content.body = alert.detail
+            content.sound = .default
+            content.userInfo = [
+                AlertNotificationRouter.containerIDUserInfoKey: alert.containerID,
+                AlertNotificationRouter.targetTabUserInfoKey: "stats"
+            ]
+            let request = UNNotificationRequest(
+                identifier: "harbor.alert.\(alert.id).\(Int64(alert.triggeredAt.timeIntervalSince1970))",
+                content: content,
+                trigger: nil
+            )
+            Task {
+                let center = UNUserNotificationCenter.current()
+                guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+                try? await center.add(request)
+            }
+        }
+    }
+
+    private func openContainerStatsFromNotification(containerID: String) {
+        sheet = nil
+        confirmation = nil
+        focus(.container(containerID), subTab: .stats, forceTrace: true)
+        onOpenMainWindow?()
+        if let window = mainWindow {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        NSApplication.shared.activate()
+    }
+
+    // MARK: Persistent Stats Events & Per-Network Traffic Queries
+
+    func queryStatsEvents(
+        containerID: String,
+        from startDate: Date,
+        to endDate: Date,
+        range: StatsTimeRange
+    ) async -> [ResourceEvent] {
+        if SnapshotMode.isSampleMode {
+            return SnapshotSampleData.events(containerID: containerID, range: range, now: endDate)
+        }
+        guard let statsDatabase else { return [] }
+        return await statsDatabase.queryEvents(containerID: containerID, from: startDate, to: endDate)
+    }
+
+    func queryNetworkTraffic(
+        networkName: String,
+        range: StatsTimeRange,
+        now: Date = Date()
+    ) async -> NetworkTrafficSummary {
+        let members = NetworkTrafficAggregator.members(of: networkName, in: containers)
+        if SnapshotMode.isSampleMode {
+            return SnapshotSampleData.networkTraffic(networkName: networkName, members: members, range: range, now: now)
+        }
+        guard !members.isEmpty else {
+            return .empty(networkName: networkName, range: range, now: now)
+        }
+        let startDate = now.addingTimeInterval(-range.duration)
+        let memberSeries: [String: StatsSeries]
+        if let statsDatabase {
+            memberSeries = await statsDatabase.queryMultiple(containerIDs: members.map(\.id), range: range, now: now)
+        } else {
+            memberSeries = [:]
+        }
+        var liveMap: [String: (rx: Double?, tx: Double?)] = [:]
+        for member in members {
+            if let rate = liveNetworkRates[member.id] {
+                liveMap[member.id] = (rate.rx, rate.tx)
+            }
+        }
+        return NetworkTrafficAggregator.aggregate(
+            networkName: networkName,
+            members: members,
+            memberSeries: memberSeries,
+            liveRates: liveMap,
+            range: range,
+            startDate: startDate,
+            endDate: now
+        )
     }
 
     // MARK: Persistent Stats History API
@@ -1563,9 +1870,34 @@ struct SlowRefreshScope: OptionSet {
         return job
     }
 
+    /// Tells the alert engine about container stops and starts Harbor itself runs (`container stop|kill|delete|rm|start …`),
+    /// so a stop does not raise a non-zero exit alert and the user's own starts do not count as a restart loop.
+    /// `--all`/`-a` covers every known container.
+    private func markHarborIssuedLifecycle(_ args: [String]) {
+        guard let verb = args.first?.lowercased() else { return }
+        let isStop = ["stop", "kill", "delete", "rm"].contains(verb)
+        let isStart = verb == "start"
+        guard isStop || isStart else { return }
+        let knownIDs = containers.map(\.id)
+        let known = Set(knownIDs)
+        let rest = args.dropFirst()
+        let affected = rest.contains(where: { $0 == "--all" || $0 == "-a" })
+            ? knownIDs
+            : rest.filter { known.contains($0) }
+        guard !affected.isEmpty else { return }
+        if isStop {
+            alertEngine.markHarborIssuedStops(containerIDs: affected)
+        } else {
+            for id in affected { alertEngine.markHarborIssuedStart(containerID: id) }
+        }
+    }
+
     @discardableResult
     func perform(_ title: String, command: Command, subject: String? = nil, cliPreview: String? = nil, showOutput: Bool = false,
                  timeout: TimeInterval = 120, target: SwitchboardResourceID? = nil) -> Job? {
+        if command.executable == config.container {
+            markHarborIssuedLifecycle(command.arguments)
+        }
         let preview = cliPreview ?? (command.executable == config.container
             ? "container " + command.arguments.map(Command.quote).joined(separator: " ")
             : command.display)
@@ -1729,9 +2061,11 @@ struct SlowRefreshScope: OptionSet {
         perform("Start engine", command: config.nativeCommand(["system", "start", "--enable-kernel-install"]), subject: "engine", timeout: 600, target: .engine)
     }
     func stopEngine() {
+        alertEngine.markHarborIssuedStops(containerIDs: containers.map(\.id))
         perform("Stop engine", command: config.nativeCommand(["system", "stop"]), subject: "engine", timeout: 300, target: .engine)
     }
     func restartEngine() {
+        alertEngine.markHarborIssuedStops(containerIDs: containers.map(\.id))
         let snapshot = config
         run("Restart engine", subject: "engine", cliPreview: "container system stop && container system start --enable-kernel-install", target: .engine) { [self] job in
             try await stream(snapshot.nativeCommand(["system", "stop"]), into: job, timeout: 300)
@@ -1766,9 +2100,12 @@ struct SlowRefreshScope: OptionSet {
         perform("Start \(container.name)", command: config.nativeCommand(["start", container.id]), subject: container.id, target: .container(container.id))
     }
     func stop(_ container: ContainerRow) {
+        alertEngine.markHarborIssuedStop(containerID: container.id)
         perform("Stop \(container.name)", command: config.nativeCommand(["stop", container.id]), subject: container.id, target: .container(container.id))
     }
     func restart(_ container: ContainerRow) {
+        if container.running { alertEngine.markHarborIssuedStop(containerID: container.id) }
+        alertEngine.markHarborIssuedStart(containerID: container.id)
         let snapshot = config
         run("Restart \(container.name)", subject: container.id, cliPreview: "container stop \(Command.quote(container.id)) && container start \(Command.quote(container.id))", target: .container(container.id)) { [self] job in
             if container.running { try await stream(snapshot.nativeCommand(["stop", container.id]), into: job, timeout: 120) }
@@ -1776,6 +2113,8 @@ struct SlowRefreshScope: OptionSet {
         }
     }
     func delete(_ container: ContainerRow) {
+        alertEngine.markHarborIssuedStop(containerID: container.id)
+        xpcExitWaiter?.cancelWait(for: container.id)
         let snapshot = config
         run("Delete \(container.name)", subject: container.id, cliPreview: "container delete \(Command.quote(container.id))", target: .container(container.id)) { [self] job in
             if container.running { try await stream(snapshot.nativeCommand(["stop", container.id]), into: job, timeout: 120) }
@@ -2049,6 +2388,7 @@ struct SlowRefreshScope: OptionSet {
         case .rawCLI(let args):
             let preview = parsed.cliPreview
             let runNow: @MainActor () -> Void = {
+                self.markHarborIssuedLifecycle(args)
                 if parsed.runsInTerminal {
                     let isAdminDNS = args.count >= 3 && args[0].lowercased() == "system"
                         && args[1].lowercased() == "dns"

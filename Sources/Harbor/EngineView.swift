@@ -605,6 +605,8 @@ struct SettingsView: View {
 
             StatsHistorySection()
 
+            AlertsSettingsSection()
+
             DockerHelperSection()
 
             SBFormSection(
@@ -766,6 +768,124 @@ private struct StatsHistorySection: View {
             }
         } message: {
             Text("Deletes all saved CPU, memory, network, and process history for all containers and cluster nodes.")
+        }
+    }
+}
+
+/// Settings → Alerts: resource alert toggles and threshold/duration pickers.
+private struct AlertsSettingsSection: View {
+    @Environment(Store.self) private var store
+
+    private var settings: ResourceAlertSettings { store.alertSettings }
+
+    private func binding<T>(_ keyPath: WritableKeyPath<ResourceAlertSettings, T>) -> Binding<T> {
+        Binding(
+            get: { store.alertSettings[keyPath: keyPath] },
+            set: { newValue in
+                var copy = store.alertSettings
+                copy[keyPath: keyPath] = newValue
+                store.updateAlertSettings(copy)
+            }
+        )
+    }
+
+    var body: some View {
+        SBFormSection(
+            title: "Alerts",
+            footer: "Alerts only evaluate while Harbor is running (foreground or menu-bar background mode, like stats history). Sustained alerts clear 10 points below threshold, with a 30-minute notification cooldown."
+        ) {
+            HStack {
+                Text("Enable resource alerts").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                Spacer()
+                Toggle("Enable resource alerts", isOn: binding(\.masterEnabled))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+
+            Rectangle().fill(Color.sbHairline).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 8) {
+                let cpuThresholds = Set(ResourceAlertSettings.cpuThresholdChoices + [settings.cpuThresholdPercent]).sorted()
+                let cpuDurations = Set(ResourceAlertSettings.durationChoicesSeconds + [settings.cpuDurationSeconds]).sorted()
+                let memThresholds = Set(ResourceAlertSettings.memoryThresholdChoices + [settings.memoryThresholdPercent]).sorted()
+                let memDurations = Set(ResourceAlertSettings.durationChoicesSeconds + [settings.memoryDurationSeconds]).sorted()
+
+                HStack(spacing: 8) {
+                    Text("High CPU").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Spacer()
+                    Picker("CPU threshold", selection: binding(\.cpuThresholdPercent)) {
+                        ForEach(cpuThresholds, id: \.self) { pct in
+                            Text("≥ \(pct)%").tag(pct)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu).controlSize(.small).frame(width: 80)
+                    .disabled(!settings.masterEnabled || !settings.cpuEnabled)
+
+                    Picker("CPU duration", selection: binding(\.cpuDurationSeconds)) {
+                        ForEach(cpuDurations, id: \.self) { secs in
+                            Text("for \(ResourceAlertSettings.durationLabel(secs))").tag(secs)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu).controlSize(.small).frame(width: 100)
+                    .disabled(!settings.masterEnabled || !settings.cpuEnabled)
+
+                    Toggle("High CPU alert", isOn: binding(\.cpuEnabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .disabled(!settings.masterEnabled)
+                }
+
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+
+                HStack(spacing: 8) {
+                    Text("High memory").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Spacer()
+                    Picker("Memory threshold", selection: binding(\.memoryThresholdPercent)) {
+                        ForEach(memThresholds, id: \.self) { pct in
+                            Text("≥ \(pct)%").tag(pct)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu).controlSize(.small).frame(width: 80)
+                    .disabled(!settings.masterEnabled || !settings.memoryEnabled)
+
+                    Picker("Memory duration", selection: binding(\.memoryDurationSeconds)) {
+                        ForEach(memDurations, id: \.self) { secs in
+                            Text("for \(ResourceAlertSettings.durationLabel(secs))").tag(secs)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu).controlSize(.small).frame(width: 100)
+                    .disabled(!settings.masterEnabled || !settings.memoryEnabled)
+
+                    Toggle("High memory alert", isOn: binding(\.memoryEnabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .disabled(!settings.masterEnabled)
+                }
+
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Restart loops").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                        Text("3 or more starts within 10 minutes").font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                    }
+                    Spacer()
+                    Toggle("Restart loops alert", isOn: binding(\.restartLoopEnabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .disabled(!settings.masterEnabled)
+                }
+
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Non-zero exits").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                        Text("Unexpected exit code other than 0 (ignores Harbor-issued stops)").font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                    }
+                    Spacer()
+                    Toggle("Non-zero exits alert", isOn: binding(\.nonZeroExitEnabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .disabled(!settings.masterEnabled)
+                }
+            }
+            .opacity(settings.masterEnabled ? 1 : 0.55)
         }
     }
 }
