@@ -115,7 +115,7 @@ public struct SystemStatusInfo: Equatable, Sendable {
     }
 }
 
-/// One network from `container network list --format json` (or table fallback).
+/// One network from `container network list --format json`.
 public struct NetworkRecord: Identifiable, Hashable, Sendable {
     public var name: String
     /// IPv4 CIDR subnet (from `status.ipv4Subnet` or `configuration.subnet`).
@@ -131,9 +131,6 @@ public struct NetworkRecord: Identifiable, Hashable, Sendable {
     public var labels: [String: String]
     public var options: [String: String]
     public var id: String { name }
-
-    public var ipv4Subnet: String { subnet }
-    public var ipv4Gateway: String { gateway }
 
     /// Container addresses the engine can hand out in the IPv4 subnet. Apple Container's network service allocates
     /// from `lower + 2` with `upper - lower - 3` slots (`DefaultNetworkService`), so a /24 holds 252: the network
@@ -231,21 +228,9 @@ public struct NetworkRecord: Identifiable, Hashable, Sendable {
             )
         }
     }
-
-    public static func parseTable(_ text: String) -> [NetworkRecord] {
-        guard let table = TextTable.parse(text) else { return [] }
-        let nameIdx = table.columns.firstIndex(where: { $0.contains("NETWORK") || $0.contains("NAME") }) ?? 0
-        let subIdx = table.columns.firstIndex(where: { $0.contains("SUBNET") || $0.contains("CIDR") })
-        return table.rows.compactMap { row -> NetworkRecord? in
-            guard row.indices.contains(nameIdx), !row[nameIdx].isEmpty else { return nil }
-            let name = row[nameIdx]
-            let subnet = subIdx.flatMap { row.indices.contains($0) ? row[$0] : nil } ?? ""
-            return NetworkRecord(name: name, subnet: subnet, isBuiltin: name == "default")
-        }
-    }
 }
 
-/// One volume from `container volume list --format json` (or table fallback).
+/// One volume from `container volume list --format json`.
 public struct VolumeRecord: Identifiable, Hashable, Sendable {
     public var name: String
     public var driver: String
@@ -388,21 +373,9 @@ public struct VolumeRecord: Identifiable, Hashable, Sendable {
             return VolumeRecord(name: name, driver: driver, format: format, source: source, capacityBytes: capacity, options: options, labels: labels)
         }
     }
-
-    public static func parseTable(_ text: String) -> [VolumeRecord] {
-        guard let table = TextTable.parse(text) else { return [] }
-        let nameIdx = table.columns.firstIndex(where: { $0.contains("NAME") }) ?? 0
-        let drvIdx = table.columns.firstIndex(where: { $0.contains("DRIVER") })
-            ?? table.columns.firstIndex(where: { $0.contains("TYPE") })
-        return table.rows.compactMap { row -> VolumeRecord? in
-            guard row.indices.contains(nameIdx), !row[nameIdx].isEmpty else { return nil }
-            let driver = drvIdx.flatMap { row.indices.contains($0) ? row[$0] : nil } ?? "local"
-            return VolumeRecord(name: row[nameIdx], driver: driver)
-        }
-    }
 }
 
-/// One Linux machine from `container machine list --format json` (or table fallback).
+/// One Linux machine from `container machine list --format json`.
 public struct MachineRecord: Identifiable, Hashable, Sendable {
     public var name: String
     public var state: String
@@ -474,37 +447,9 @@ public struct MachineRecord: Identifiable, Hashable, Sendable {
             return MachineRecord(name: name, state: state, ip: ip, cpus: cpus, memory: memory, disk: disk, isDefault: isDefault, created: created)
         }
     }
-
-    public static func parseTable(_ text: String) -> [MachineRecord] {
-        guard let table = TextTable.parse(text) else { return [] }
-        func col(_ key: String) -> Int? { table.columns.firstIndex(where: { $0.contains(key) }) }
-        let nameIdx = col("NAME") ?? 0
-        let stateIdx = col("STATE")
-        let ipIdx = col("IP")
-        let cpuIdx = col("CPU")
-        let memIdx = col("MEM")
-        let diskIdx = col("DISK")
-        let defIdx = col("DEFAULT")
-        let createdIdx = col("CREATED")
-        return table.rows.compactMap { row -> MachineRecord? in
-            guard row.indices.contains(nameIdx), !row[nameIdx].isEmpty else { return nil }
-            func val(_ idx: Int?) -> String { idx.flatMap { row.indices.contains($0) ? row[$0] : nil } ?? "" }
-            let defVal = val(defIdx).lowercased()
-            return MachineRecord(
-                name: row[nameIdx],
-                state: val(stateIdx).isEmpty ? "stopped" : val(stateIdx),
-                ip: val(ipIdx),
-                cpus: val(cpuIdx),
-                memory: val(memIdx),
-                disk: val(diskIdx),
-                isDefault: defVal == "true" || defVal == "*" || defVal == "yes",
-                created: val(createdIdx)
-            )
-        }
-    }
 }
 
-/// BuildKit builder status from `container builder status --format json` (or table fallback).
+/// BuildKit builder status from `container builder status --format json`.
 public struct BuilderStatus: Equatable, Sendable {
     public var id: String
     public var state: String
@@ -560,20 +505,9 @@ public struct BuilderStatus: Equatable, Sendable {
             debug: ((config["initProcess"] as? [String: Any])?["arguments"] as? [String] ?? []).contains("--debug")
         )
     }
-
-    public static func parseTable(_ text: String) -> BuilderStatus? {
-        guard let table = TextTable.parse(text), let row = table.rows.first else { return nil }
-        func val(_ key: String) -> String {
-            guard let idx = table.columns.firstIndex(where: { $0.contains(key) }), row.indices.contains(idx) else { return "" }
-            return row[idx]
-        }
-        let id = val("ID").isEmpty ? "buildkit" : val("ID")
-        let state = val("STATE").isEmpty ? "stopped" : val("STATE")
-        return BuilderStatus(id: id, state: state, image: val("IMAGE"), cpus: Int(val("CPU")) ?? 0, memoryBytes: 0, ip: val("IP"))
-    }
 }
 
-/// One logged-in registry from `container registry list --format json` (or table fallback).
+/// One logged-in registry from `container registry list --format json`.
 public struct RegistryRecord: Identifiable, Hashable, Sendable {
     public var hostname: String
     public var username: String
@@ -599,17 +533,6 @@ public struct RegistryRecord: Identifiable, Hashable, Sendable {
                 modified: (row["modificationDate"] as? String) ?? (row["modified"] as? String) ?? "",
                 created: (row["creationDate"] as? String) ?? (row["created"] as? String) ?? ""
             )
-        }
-    }
-
-    public static func parseTable(_ text: String) -> [RegistryRecord] {
-        guard let table = TextTable.parse(text) else { return [] }
-        let hostIdx = table.columns.firstIndex(where: { $0.contains("HOST") || $0.contains("SERVER") }) ?? 0
-        let userIdx = table.columns.firstIndex(where: { $0.contains("USER") })
-        return table.rows.compactMap { row -> RegistryRecord? in
-            guard row.indices.contains(hostIdx), !row[hostIdx].isEmpty else { return nil }
-            let user = userIdx.flatMap { row.indices.contains($0) ? row[$0] : nil } ?? ""
-            return RegistryRecord(hostname: row[hostIdx], username: user)
         }
     }
 }
@@ -653,11 +576,6 @@ public struct DNSDomainRecord: Identifiable, Hashable, Sendable {
                 .map(DNSDomainRecord.init)
         }
         return []
-    }
-
-    public static func parseTable(_ text: String) -> [DNSDomainRecord] {
-        guard let table = TextTable.parse(text) else { return [] }
-        return table.rows.compactMap { $0.first }.filter { !$0.isEmpty }.map(DNSDomainRecord.init)
     }
 }
 
@@ -833,9 +751,7 @@ public struct SwitchboardImageCatalog: Equatable, Sendable {
         public var builderRunning: Bool
         public var id: String { image.id }
 
-        public var containerUsers: [String] { containers.map(\.name) }
         public var runningCount: Int { containers.filter(\.running).count }
-        public var stoppedCount: Int { containers.count - runningCount }
 
         /// True when the active usage represented by the chip (cluster, user containers, or builder) is running.
         /// Matches the exact precedence of `chipLabel` and `usageAccessibilityLabel` so LED color and spoken state agree.
@@ -877,15 +793,6 @@ public struct SwitchboardImageCatalog: Equatable, Sendable {
                 return "BuildKit builder, \(builderRunning ? "running" : "stopped")"
             }
             return hasRunningUser ? "in use, running" : "in use, stopped"
-        }
-
-        public var usageLabel: String {
-            if usedByCluster { return "k8s" }
-            if !containers.isEmpty {
-                return containers.count == 1 ? "×1" : "×\(containers.count)"
-            }
-            if usedByBuilder { return "builder" }
-            return "in use"
         }
 
         /// Lists containers and their runtime states (plus builder/cluster usage) for hover tooltips and search.
@@ -995,11 +902,6 @@ public enum SwitchboardTrace {
                 return ("", name, "")
             }
             return (rel, name, "")
-        }
-
-        public var readableLabel: String {
-            let parts = readableParts
-            return [parts.prefix, parts.target, parts.suffix].filter { !$0.isEmpty }.joined(separator: " ")
         }
     }
 
@@ -1209,12 +1111,10 @@ public enum SwitchboardTrace {
 /// Real active runtime faults, counted by the header's `N issues` button and shown on their rows.
 public struct SwitchboardFault: Identifiable, Equatable, Sendable {
     public enum FixAction: Equatable, Sendable {
-        case startEngine
         case openEngineModal
         case focusLogs(SwitchboardResourceID)
         case focusInspect(SwitchboardResourceID)
         case writeKubeconfig(cluster: String)
-        case restartContainer(id: String)
         case refresh
     }
 
@@ -1987,15 +1887,6 @@ public struct SwitchboardDaemonState: Equatable, Sendable {
         self.builderStatus = builderStatus; self.systemStatus = systemStatus
     }
 
-    /// True if any daemon-owned resource still reports a running state.
-    public var hasAnyRunningState: Bool {
-        containers.contains(where: \.running)
-            || clusters.contains(where: { $0.state == .running || $0.nodes.contains(where: \.running) })
-            || machines.contains(where: \.running)
-            || builderStatus?.running == true
-            || systemStatus?.status.lowercased() == "running"
-    }
-
     /// Returns a clean offline state when the Apple Container engine is stopped or the CLI is missing.
     public static func offlineReset() -> SwitchboardDaemonState {
         SwitchboardDaemonState()
@@ -2010,8 +1901,6 @@ public enum SwitchboardPollTier: Equatable, Sendable {
     case activeFast
     /// Window active (every 45 s or on-demand): fast resources plus secondary system/host/machine/node reads.
     case activeFull
-    /// Decoupled 10 s stats sampling (active and menu-bar background): one batched stats read via `StatsSource`.
-    case stats
 
     public var commandPaths: [[String]] {
         switch self {
@@ -2036,8 +1925,6 @@ public enum SwitchboardPollTier: Equatable, Sendable {
                 ["machine", "list", "--format", "json"],
                 ["cluster", "list", "--nodes"]
             ]
-        case .stats:
-            return [["stats", "--format", "json", "--no-stream"]]
         }
     }
 

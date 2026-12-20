@@ -328,8 +328,6 @@ public struct ContainerDetails: Hashable, Sendable {
     public var cpus: Int? = nil
     public var memoryLimitBytes: UInt64? = nil
     public init() {}
-    /// Named volumes this container uses.
-    public var volumeNames: [String] { mounts.filter { $0.kind == "volume" }.map(\.source) }
 }
 
 /// One `container stats --format json` row. `cpuUtilization` is a fraction of one core (`1.0` = 100%).
@@ -347,11 +345,6 @@ public struct ContainerStats: Decodable, Hashable, Sendable {
     public var numProcesses: UInt64?
     /// CPU percentage reported by the CLI, where 100% is one fully busy core.
     public var cpuPercent: Double? { cpuUtilization.map { $0 * 100 } }
-    /// Bytes per second between two samples, for a cumulative counter.
-    public static func rate(_ earlier: UInt64?, _ later: UInt64?, interval: TimeInterval) -> Double? {
-        guard let a = earlier, let b = later, interval > 0 else { return nil }
-        return b > a ? Double(b - a) / interval : 0
-    }
 }
 
 /// One cluster from `container cluster list --format json`: the stored configuration (what it was created with)
@@ -394,18 +387,11 @@ public struct ClusterRecord: Identifiable, Equatable, Sendable {
     }
     public var id: String { name }
     public var controlPlane: Node? { nodes.first(where: \.isControlPlane) }
-    public var workers: [Node] { nodes.filter { !$0.isControlPlane } }
     public var runningNodes: Int { nodes.filter(\.running).count }
     /// As the CLI's table writes it: `degraded (1 of 2 up)`.
     public var stateText: String {
         state == .degraded ? "degraded (\(runningNodes) of \(nodes.count) up)" : state.rawValue
     }
-    public var networkText: String {
-        guard let cni else { return "kindnet" }
-        return cni.uppercased() == "NONE" ? "none" : URL(fileURLWithPath: cni).lastPathComponent
-    }
-    /// Whether `name` is one of this cluster's node containers.
-    public func owns(node name: String) -> Bool { nodes.contains { $0.name == name } }
     /// Compact label for a node inside its cluster's card: workers drop the repeated `<cluster>-` prefix (`worker-1`),
     /// while the control plane keeps the cluster name.
     public static func shortNodeName(_ nodeName: String, in clusterName: String) -> String {
