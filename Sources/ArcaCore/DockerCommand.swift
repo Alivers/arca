@@ -1,10 +1,19 @@
 import Foundation
 
-/// The optional Terminal `docker` command (`arca-docker`, linked as `docker`): `docker build`, `docker push` and
+/// The optional Terminal `docker` command (the `arca` command, linked as `docker`): `docker build`, `docker push` and
 /// `docker tag` become `container` commands, so images built from habit land in Apple Container. Every other
 /// subcommand goes to the next real `docker` on `PATH`, if there is one. Arca itself still only runs `container`.
 public enum DockerCommand {
-    public static let helperName = "arca-docker"
+    /// The executable inside Arca.app that both Terminal links (`arca`, `docker`) point at. Not `arca`: on a
+    /// case-insensitive disk that would be the app's own `Arca` executable.
+    public static let helperName = "arca-cli"
+    /// What the helper was called before it became `arca`: `arca-docker`, and `harbor-docker` before the rename.
+    public static let legacyHelperNames = ["arca-docker", LegacyMigration.legacyDockerHelperName]
+
+    /// Whether `path` is Arca's command (`arca-cli`, or an older build's helper).
+    public static func isArcaExecutable(_ path: String) -> Bool {
+        ([helperName] + legacyHelperNames).contains(URL(fileURLWithPath: path).lastPathComponent)
+    }
 
     public enum Route: Equatable, Sendable {
         /// `container build …`, then `container image push …` per tag when `--push` was given.
@@ -81,7 +90,7 @@ public enum DockerCommand {
         for dir in path.split(separator: ":").map(String.init) where !dir.isEmpty {
             let candidate = dir + "/docker"
             guard isExecutable(candidate) else { continue }
-            // Skip the old helper too: it would hand the command back to this one, and round they would go.
+            // Skip older helpers too: they would hand the command back to this one, and round they would go.
             if isOurs(resolve(candidate)) { continue }
             return candidate
         }
@@ -98,33 +107,34 @@ public enum DockerCommand {
 
     // MARK: Installing the link
 
-    /// Where the `docker` link goes: the first folder in `candidates` that the user can write to, where `docker`
-    /// is free or already Arca's. `~/.local/bin` is the fallback, and may need adding to `PATH`. Nil when every
-    /// spot already has another `docker`, which Arca never replaces.
-    public static func installTarget(home: String, candidates: [String] = ["/opt/homebrew/bin", "/usr/local/bin"],
+    /// Where the `name` link (`docker` or `arca`) goes: the first folder in `candidates` that the user can write
+    /// to, where `name` is free or already Arca's. `~/.local/bin` is the fallback, and may need adding to `PATH`.
+    /// Nil when every spot already has another command of that name, which Arca never replaces.
+    public static func installTarget(name: String = "docker", home: String, candidates: [String] = ["/opt/homebrew/bin", "/usr/local/bin"],
                                      isWritableFolder: (String) -> Bool, linkTarget: (String) -> String?,
                                      exists: (String) -> Bool) -> String? {
         let fallback = home + "/.local/bin"
         for dir in candidates + [fallback] {
             guard dir == fallback || isWritableFolder(dir) else { continue }
-            let link = dir + "/docker"
+            let link = dir + "/" + name
             if !exists(link) || isOurs(linkTarget(link)) { return link }
         }
         return nil
     }
 
-    /// The installed link, if any: a `docker` in these folders that points at `arca-docker` (or the legacy `harbor-docker`).
-    public static func installedLink(home: String, candidates: [String] = ["/opt/homebrew/bin", "/usr/local/bin"],
+    /// The installed `name` link, if any: one in these folders that points at Arca's command (or an older helper).
+    public static func installedLink(name: String = "docker", home: String, candidates: [String] = ["/opt/homebrew/bin", "/usr/local/bin"],
                                      linkTarget: (String) -> String?) -> String? {
-        (candidates + [home + "/.local/bin"]).map { $0 + "/docker" }.first { isOurs(linkTarget($0)) }
+        (candidates + [home + "/.local/bin"]).map { $0 + "/" + name }.first { isOurs(linkTarget($0)) }
     }
 
-    /// A link to this helper, or to the one the app shipped under its old name (`harbor-docker`).
+    /// A link to this command, or to an older build's helper.
     public static func isOurs(_ target: String?) -> Bool {
-        target.map { [helperName, LegacyMigration.legacyDockerHelperName].contains(URL(fileURLWithPath: $0).lastPathComponent) } ?? false
+        target.map(isArcaExecutable) ?? false
     }
 
+    /// A link to an older build's helper (`arca-docker`, `harbor-docker`), which `TerminalLink.relinkLegacy` repoints.
     public static func isLegacy(_ target: String?) -> Bool {
-        target.map { URL(fileURLWithPath: $0).lastPathComponent == LegacyMigration.legacyDockerHelperName } ?? false
+        target.map { legacyHelperNames.contains(URL(fileURLWithPath: $0).lastPathComponent) } ?? false
     }
 }

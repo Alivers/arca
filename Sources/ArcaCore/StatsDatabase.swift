@@ -1188,4 +1188,36 @@ public final class StatsDatabase: @unchecked Sendable {
         value > UInt64(Int64.max) ? Int64.max : Int64(value)
     }
 }
+
+extension StatsDatabase {
+    /// When each container was last seen running in the stats history (its newest sample, bucket end or event),
+    /// keyed by container id. Opens the file read-only and never creates or migrates it, so the `arca` command
+    /// can read the app's history while the app writes. Empty when there is no readable history.
+    public static func lastActivity(url: URL = defaultURL()) -> [String: Date] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db = handle else {
+            sqlite3_close(handle); return [:]
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 2000)
+        let sql = """
+            SELECT c.container_id, MAX(a.t) FROM stats_containers c JOIN (
+                SELECT container_key AS k, MAX(t) AS t FROM stats_raw GROUP BY container_key
+                UNION ALL SELECT container_key, MAX(t) + 60 FROM stats_1m GROUP BY container_key
+                UNION ALL SELECT container_key, MAX(t) + 300 FROM stats_5m GROUP BY container_key
+                UNION ALL SELECT container_key, MAX(t + COALESCE(dur, 0)) FROM stats_events GROUP BY container_key
+            ) a ON a.k = c.id GROUP BY c.container_id;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { sqlite3_finalize(stmt); return [:] }
+        defer { sqlite3_finalize(stmt) }
+        var result: [String: Date] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let text = sqlite3_column_text(stmt, 0) else { continue }
+            result[String(cString: text)] = Date(timeIntervalSince1970: TimeInterval(sqlite3_column_int64(stmt, 1)))
+        }
+        return result
+    }
+}
 #endif
