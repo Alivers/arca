@@ -56,7 +56,7 @@ extension Color {
 
     static let sbWarn = Color(light: 0x8C5B00, dark: 0xFFD23F)
 
-    static let sbBad = Color(light: 0xC51D35, dark: 0xFF5C6C)
+    static let sbBad = Color(light: SBStatusHex.badLight, dark: SBStatusHex.badDark)
 
     // MARK: Elevation & Scrim
     static let sbShadow = Color(light: 0x000000, lightAlpha: 0.14, dark: 0x000000, darkAlpha: 0.56)
@@ -66,6 +66,12 @@ extension Color {
     init(light: UInt32, lightAlpha: CGFloat = 1, dark: UInt32, darkAlpha: CGFloat = 1) {
         self.init(nsColor: NSColor.sbDynamic(light: light, lightAlpha: lightAlpha, dark: dark, darkAlpha: darkAlpha))
     }
+}
+
+/// Raw sRGB values for status colours that AppKit-only code also needs (see `SBFaultTriangleImage`).
+enum SBStatusHex {
+    static let badLight: UInt32 = 0xC51D35
+    static let badDark: UInt32 = 0xFF5C6C
 }
 
 extension NSColor {
@@ -209,6 +215,30 @@ private struct DiamondShape: Shape {
         p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.08, y: rect.midY))
         p.closeSubpath()
         return p
+    }
+}
+
+/// The small red fault triangle as a non-template image. Inside a toolbar `Menu` label AppKit templates SF Symbol
+/// images and tints them with the accent, ignoring `foregroundStyle`; a non-template image with a palette colour keeps
+/// `sbBad`. The colour is fixed per appearance, so the image is rebuilt when the colour scheme changes.
+struct SBFaultTriangleImage: View {
+    var pointSize: CGFloat = 9
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Image(nsImage: Self.make(pointSize: pointSize, dark: colorScheme == .dark))
+            .accessibilityHidden(true)
+    }
+
+    static func make(pointSize: CGFloat, dark: Bool) -> NSImage {
+        let hex = dark ? SBStatusHex.badDark : SBStatusHex.badLight
+        let color = NSColor.sbDynamic(light: hex, dark: hex)
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+        guard let image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(config) else { return NSImage() }
+        image.isTemplate = false
+        return image
     }
 }
 
