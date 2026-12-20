@@ -1612,7 +1612,56 @@ final class HarborCoreTests {
         XCTAssertEqual(weekSeries.cpuPeak, 192)
         XCTAssertFalse(weekSeries.hasGaps)
 
-        // 5) Gap detection: 10 s cadence stays contiguous; >= 1 min outage breaks into segments; single point flagged
+        // 5) Gap detection: 10 s cadence stays contiguous; >= 1 min outage breaks into segments; leading edge before first sample is NOT a gap.
+        let youngContainer = [
+            StatsSample(containerID: "new", timestamp: now.addingTimeInterval(-30), cpuPercent: 15, memoryUsageBytes: 100),
+            StatsSample(containerID: "new", timestamp: now.addingTimeInterval(-20), cpuPercent: 18, memoryUsageBytes: 100),
+            StatsSample(containerID: "new", timestamp: now.addingTimeInterval(-10), cpuPercent: 21, memoryUsageBytes: 100)
+        ]
+        let youngOn7D = StatsHistory.buildSeries(fromRaw: youngContainer, range: .sevenDays, startDate: now.addingTimeInterval(-604_800), endDate: now)
+        XCTAssertFalse(youngOn7D.hasGaps)
+        XCTAssertEqual(youngOn7D.cpuAvg, 18)
+
+        // Optional CPU: nil CPU samples are skipped rather than recorded as 0%.
+        let nilCPUMinute: Int64 = m0 + 60
+        let mixedCPU = [
+            StatsSample(containerID: "web", timestamp: Date(timeIntervalSince1970: Double(nilCPUMinute)), cpuPercent: nil, memoryUsageBytes: 100_000_000),
+            StatsSample(containerID: "web", timestamp: Date(timeIntervalSince1970: Double(nilCPUMinute) + 10), cpuPercent: 40, memoryUsageBytes: 120_000_000)
+        ]
+        let mixedBucket = try XCTUnwrap(StatsHistory.rollupMinute(containerID: "web", bucketStart: nilCPUMinute, samplesIncludingContext: mixedCPU))
+        XCTAssertEqual(mixedBucket.cpuAvg, 40)
+        XCTAssertEqual(mixedBucket.cpuMax, 40)
+        let onlyNilBucket = try XCTUnwrap(StatsHistory.rollupMinute(containerID: "web", bucketStart: nilCPUMinute, samplesIncludingContext: [mixedCPU[0]]))
+        XCTAssertNil(onlyNilBucket.cpuAvg)
+        XCTAssertNil(onlyNilBucket.cpuMax)
+
+        // Round x-axis ticks and binary-round memory y-axis ticks
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let tickEnd = Date(timeIntervalSince1970: 1_760_000_280) // odd minute (:18)
+        let oneHourTicks = StatsHistory.xAxisTicks(from: tickEnd.addingTimeInterval(-3_600), to: tickEnd, range: .oneHour, compact: false, calendar: utcCal)
+        XCTAssertEqual(oneHourTicks.count, 4)
+        XCTAssertTrue(oneHourTicks.allSatisfy { utcCal.component(.minute, from: $0) % 15 == 0 })
+
+        let sixHourTicks = StatsHistory.xAxisTicks(from: tickEnd.addingTimeInterval(-21_600), to: tickEnd, range: .sixHours, compact: false, calendar: utcCal)
+        XCTAssertTrue(sixHourTicks.count >= 2 && sixHourTicks.count <= 4)
+        XCTAssertTrue(sixHourTicks.allSatisfy { utcCal.component(.minute, from: $0) == 0 && utcCal.component(.hour, from: $0) % 2 == 0 })
+
+        let dayTicks = StatsHistory.xAxisTicks(from: tickEnd.addingTimeInterval(-86_400), to: tickEnd, range: .twentyFourHours, compact: false, calendar: utcCal)
+        XCTAssertEqual(dayTicks.count, 4)
+        XCTAssertTrue(dayTicks.allSatisfy { utcCal.component(.minute, from: $0) == 0 && utcCal.component(.hour, from: $0) % 6 == 0 })
+
+        let weekTicks = StatsHistory.xAxisTicks(from: tickEnd.addingTimeInterval(-604_800), to: tickEnd, range: .sevenDays, compact: false, calendar: utcCal)
+        XCTAssertEqual(weekTicks.count, 7)
+        XCTAssertTrue(weekTicks.allSatisfy { utcCal.component(.hour, from: $0) == 0 && utcCal.component(.minute, from: $0) == 0 })
+
+        let mem512 = StatsHistory.memoryAxisScale(peakBytes: 180 * 1_048_576, limitBytes: 512 * 1_048_576)
+        XCTAssertEqual(mem512.ticks.map(StatsHistory.formatBytesCompact), ["0", "256M", "512M"])
+        let mem1G = StatsHistory.memoryAxisScale(peakBytes: 310 * 1_048_576, limitBytes: 1_024 * 1_048_576)
+        XCTAssertEqual(mem1G.ticks.map(StatsHistory.formatBytesCompact), ["0", "512M", "1.0G"])
+        let mem256 = StatsHistory.memoryAxisScale(peakBytes: 110 * 1_048_576, limitBytes: 256 * 1_048_576)
+        XCTAssertEqual(mem256.ticks.map(StatsHistory.formatBytesCompact), ["0", "128M", "256M"])
+
         let gappedSamples: [StatsSample] = [
             StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(60), cpuPercent: 10, memoryUsageBytes: 100),
             StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(80), cpuPercent: 12, memoryUsageBytes: 100),
@@ -1658,7 +1707,7 @@ final class HarborCoreTests {
     func testStatsSourceAbstraction() async throws {
         struct StubStatsSource: StatsSource {
             let rows: [ContainerStats]
-            func readStats(ids: [String]) async throws -> [ContainerStats] {
+            func readStats(ids: [String], consumer: StatsConsumer) async throws -> [ContainerStats] {
                 let wanted = Set(ids)
                 return rows.filter { wanted.contains($0.id) }
             }
@@ -1724,40 +1773,51 @@ final class HarborCoreTests {
         // Gap > maxInterval -> nil instead of smearing CPU across downtime.
         XCTAssertNil(XPCStatsDeltaTracker.cpuUtilization(earlierUsec: 1_000_000, laterUsec: 5_000_000, interval: 300, maxInterval: 120))
 
-        // 3) FallbackStatsSource: falls back to CLI on unreachable service or undecodable reply, logs fallback ONCE.
+        // 3) FallbackStatsSource: latches ONLY on transport/schema failure (not per-ID serverError or single timeout), logs ONCE, retries XPC after 5 min.
         final class Counter: @unchecked Sendable {
             private let lock = NSLock()
             private var _logs: [String] = []
             private var _primaryCalls = 0
             private var _fallbackCalls = 0
+            private var _now = Date(timeIntervalSince1970: 1_760_000_000)
+            private var _failPrimary = true
             func log(_ s: String) { lock.lock(); _logs.append(s); lock.unlock() }
             func incPrimary() { lock.lock(); _primaryCalls += 1; lock.unlock() }
             func incFallback() { lock.lock(); _fallbackCalls += 1; lock.unlock() }
+            func advance(_ seconds: TimeInterval) { lock.lock(); _now = _now.addingTimeInterval(seconds); lock.unlock() }
+            func setFailPrimary(_ value: Bool) { lock.lock(); _failPrimary = value; lock.unlock() }
+            var now: Date { lock.lock(); defer { lock.unlock() }; return _now }
+            var failPrimary: Bool { lock.lock(); defer { lock.unlock() }; return _failPrimary }
             var logs: [String] { lock.lock(); defer { lock.unlock() }; return _logs }
             var primaryCalls: Int { lock.lock(); defer { lock.unlock() }; return _primaryCalls }
             var fallbackCalls: Int { lock.lock(); defer { lock.unlock() }; return _fallbackCalls }
         }
-        struct FailingPrimary: StatsSource {
+        struct FlakyPrimary: StatsSource {
             let counter: Counter
             let error: Error
-            func readStats(ids: [String]) async throws -> [ContainerStats] {
+            let successRow: ContainerStats
+            func readStats(ids: [String], consumer: StatsConsumer) async throws -> [ContainerStats] {
                 counter.incPrimary()
-                throw error
+                if counter.failPrimary { throw error }
+                return [successRow]
             }
         }
         struct WorkingFallback: StatsSource {
             let counter: Counter
             let row: ContainerStats
-            func readStats(ids: [String]) async throws -> [ContainerStats] {
+            func readStats(ids: [String], consumer: StatsConsumer) async throws -> [ContainerStats] {
                 counter.incFallback()
                 return [row]
             }
         }
 
+        // Transport failure latches fallback, logs once, and un-latches after the 5-minute retry interval.
         let c1 = Counter()
         let fallbackSource = FallbackStatsSource(
-            primary: FailingPrimary(counter: c1, error: XPCStatsError.serviceUnavailable("connection invalid")),
+            primary: FlakyPrimary(counter: c1, error: XPCStatsError.serviceUnavailable("connection invalid"), successRow: s1),
             fallback: { WorkingFallback(counter: c1, row: s1) },
+            retryInterval: 300,
+            now: { c1.now },
             onFallback: { c1.log($0) }
         )
         let r1 = try await fallbackSource.readStats(ids: ["web-api"])
@@ -1767,17 +1827,59 @@ final class HarborCoreTests {
         XCTAssertEqual(c1.fallbackCalls, 1)
         XCTAssertEqual(c1.logs.count, 1)
 
-        // Second call goes straight to fallback without retrying failed XPC or logging again.
+        // Within 5 minutes, calls go straight to CLI without retrying failed XPC or logging again.
+        c1.advance(120)
         _ = try await fallbackSource.readStats(ids: ["web-api"])
         XCTAssertEqual(c1.primaryCalls, 1)
         XCTAssertEqual(c1.fallbackCalls, 2)
         XCTAssertEqual(c1.logs.count, 1)
 
-        // Undecodable reply shape also triggers minimal CLI fallback and logs once.
+        // After 5 minutes (300 s), FallbackStatsSource un-latches and recovers XPC when apiserver is back.
+        c1.setFailPrimary(false)
+        c1.advance(200)
+        let recovered = try await fallbackSource.readStats(ids: ["web-api"])
+        XCTAssertEqual(recovered.first?.id, "web-api")
+        XCTAssertFalse(fallbackSource.isUsingFallback)
+        XCTAssertEqual(c1.primaryCalls, 2)
+        XCTAssertEqual(c1.fallbackCalls, 2)
+
+        // Single timeout uses CLI for that tick without latching permanent fallback.
+        let cTimeout = Counter()
+        let timeoutSource = FallbackStatsSource(
+            primary: FlakyPrimary(counter: cTimeout, error: XPCStatsError.timeout("web-api"), successRow: s1),
+            fallback: { WorkingFallback(counter: cTimeout, row: s1) },
+            now: { cTimeout.now },
+            onFallback: { cTimeout.log($0) }
+        )
+        _ = try await timeoutSource.readStats(ids: ["web-api"])
+        XCTAssertFalse(timeoutSource.isUsingFallback)
+        XCTAssertEqual(cTimeout.primaryCalls, 1)
+        XCTAssertEqual(cTimeout.fallbackCalls, 1)
+        cTimeout.setFailPrimary(false)
+        _ = try await timeoutSource.readStats(ids: ["web-api"])
+        XCTAssertEqual(cTimeout.primaryCalls, 2)
+        XCTAssertEqual(cTimeout.fallbackCalls, 1)
+
+        // Per-ID serverError does NOT latch fallback or call CLI fallback.
+        let cServerErr = Counter()
+        let serverErrSource = FallbackStatsSource(
+            primary: FlakyPrimary(counter: cServerErr, error: XPCStatsError.serverError("not found"), successRow: s1),
+            fallback: { WorkingFallback(counter: cServerErr, row: s1) },
+            now: { cServerErr.now },
+            onFallback: { cServerErr.log($0) }
+        )
+        var sawServerError = false
+        do { _ = try await serverErrSource.readStats(ids: ["gone"]) } catch { sawServerError = true }
+        XCTAssertTrue(sawServerError)
+        XCTAssertFalse(serverErrSource.isUsingFallback)
+        XCTAssertEqual(cServerErr.fallbackCalls, 0)
+
+        // Undecodable reply shape triggers CLI fallback and logs once.
         let c2 = Counter()
         let decodeFallback = FallbackStatsSource(
-            primary: FailingPrimary(counter: c2, error: XPCStatsError.unknownShape("missing statistics data")),
+            primary: FlakyPrimary(counter: c2, error: XPCStatsError.unknownShape("missing statistics data"), successRow: s1),
             fallback: { WorkingFallback(counter: c2, row: s1) },
+            now: { c2.now },
             onFallback: { c2.log($0) }
         )
         _ = try await decodeFallback.readStats(ids: ["web-api"])
@@ -1875,24 +1977,38 @@ final class HarborCoreTests {
         let latestWeb = await reopened.latestTimestamp(containerID: "web-api")
         XCTAssertNotNil(latestWeb)
 
-        // 3) Partial-stride tail merge: buffered samples in the latest minute of a 5-min (24H) stride preserve earlier persisted minutes in that stride.
+        // 3) Partial-stride tail merge: buffered samples in minute 3 do NOT overwrite earlier persisted minutes in that stride,
+        //    even when context lookback reaches back into minute 2 (which had multiple samples).
         let strideBase: Int64 = (Int64(now.timeIntervalSince1970) / 300) * 300
         await reopened.record([
             StatsSample(containerID: "tail-test", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 10), cpuPercent: 10, memoryUsageBytes: 100_000_000),
-            StatsSample(containerID: "tail-test", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 70), cpuPercent: 20, memoryUsageBytes: 100_000_000)
+            StatsSample(containerID: "tail-test", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 70), cpuPercent: 10, memoryUsageBytes: 100_000_000),
+            StatsSample(containerID: "tail-test", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 110), cpuPercent: 30, memoryUsageBytes: 100_000_000)
         ], retention: .sevenDays, now: now)
         await reopened.flush(retention: .sevenDays, now: now)
-        // Now buffer one more sample in minute 3 of the same 5-minute stride (NOT yet flushed)
+        // Now buffer one more sample in minute 3 at +130 (context lookback pulls +110 from minute 2, but minute 2's complete avg=20 must stay intact!).
         await reopened.record([
             StatsSample(containerID: "tail-test", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 130), cpuPercent: 60, memoryUsageBytes: 100_000_000)
         ], retention: .sevenDays, now: now)
-        let tail24H = await reopened.query(containerID: "tail-test", range: .twentyFourHours, now: Date(timeIntervalSince1970: Double(strideBase) + 180))
-        XCTAssertEqual(tail24H.points.count, 1)
-        // Average across all three minutes (10, 20, 60) = 30, peak = 60 (earlier persisted minutes were NOT overwritten!)
-        XCTAssertEqual(tail24H.points[0].cpuPercent, 30)
-        XCTAssertEqual(tail24H.points[0].cpuPeakPercent, 60)
+        let tail6H = await reopened.query(containerID: "tail-test", range: .sixHours, now: Date(timeIntervalSince1970: Double(strideBase) + 180))
+        XCTAssertEqual(tail6H.points.count, 3)
+        // Minute 1 = 10%, Minute 2 = 20% (NOT overwritten with partial 30%), Minute 3 = 60%
+        XCTAssertEqual(tail6H.points[0].cpuPercent, 10)
+        XCTAssertEqual(tail6H.points[1].cpuPercent, 20)
+        XCTAssertEqual(tail6H.points[2].cpuPercent, 60)
+
         let recentRaw = await reopened.recentRawSamples(containerID: "tail-test", within: 300, now: Date(timeIntervalSince1970: Double(strideBase) + 180))
-        XCTAssertEqual(recentRaw.count, 3)
+        XCTAssertEqual(recentRaw.count, 4)
+
+        // Optional nil CPU in SQLite stays nil (no fake 0% written).
+        await reopened.record([
+            StatsSample(containerID: "nil-cpu", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 10), cpuPercent: nil, memoryUsageBytes: 100_000_000)
+        ], retention: .sevenDays, now: now)
+        await reopened.flush(retention: .sevenDays, now: now)
+        let nilSeries = await reopened.query(containerID: "nil-cpu", range: .oneHour, now: Date(timeIntervalSince1970: Double(strideBase) + 60))
+        XCTAssertEqual(nilSeries.points.count, 1)
+        XCTAssertNil(nilSeries.points[0].cpuPercent)
+        XCTAssertNil(nilSeries.cpuPeak)
 
         // 4) Old samples (2 days ago) roll up into the 5-minute tier on prune, survive 7D retention, and age out under 1D retention.
         let twoDaysAgo = now.addingTimeInterval(-2 * 86_400)
@@ -1916,8 +2032,8 @@ final class HarborCoreTests {
         XCTAssertLessThan(afterPrune7D.cpuPeak ?? 0, 80)
         XCTAssertFalse(afterPrune7D.isEmpty)
 
-        // 5) Clear stats history empties all tiers and container lookup table cleanly.
-        await reopened.clearAll()
+        // 5) Turning retention Off deletes all stored history across every tier and lookup table cleanly.
+        await reopened.applyRetention(.off, now: now)
         let clearedCounts = await reopened.tierRowCounts()
         XCTAssertEqual(clearedCounts.raw, 0)
         XCTAssertEqual(clearedCounts.m1, 0)

@@ -15,6 +15,15 @@ public enum XPCStatsError: Error, LocalizedError, Equatable, Sendable {
         case .unknownShape(let detail): "Unrecognized XPC stats reply shape: \(detail)"
         }
     }
+
+    /// Whether this error indicates a transport- or schema-level failure that should latch CLI fallback
+    /// until the retry cooldown expires (never true for per-container `.serverError` or a single transient `.timeout`).
+    public var shouldLatchFallback: Bool {
+        switch self {
+        case .serviceUnavailable, .unknownShape: true
+        case .timeout, .serverError: false
+        }
+    }
 }
 
 /// Apple Container `com.apple.container.apiserver` XPC wire format and pure reply decoder.
@@ -139,6 +148,11 @@ public struct XPCStatsDeltaTracker: Equatable, Sendable {
         return result
     }
 
+    /// Seeds a baseline for `id` (e.g. giving `.live` a read-only copy of `.history`'s latest baseline).
+    public mutating func seedBaseline(for id: String, baseline: Baseline) {
+        baselines[id] = baseline
+    }
+
     /// Removes stale baselines for stopped or deleted containers.
     public mutating func prune(olderThan cutoff: Date) {
         baselines = baselines.filter { $0.value.timestamp >= cutoff }
@@ -151,20 +165,26 @@ public struct XPCStatsDeltaTracker: Equatable, Sendable {
 }
 
 /// Wraps the primary XPC `StatsSource` with a minimal fallback to `CLIStatsSource` when the XPC service
-/// is unreachable or a reply cannot be decoded. Logs the fallback once.
+/// is unreachable or a reply cannot be decoded. Logs the fallback once and retries XPC after `retryInterval` (~5 min).
 public final class FallbackStatsSource: StatsSource, @unchecked Sendable {
+    public static let defaultRetryInterval: TimeInterval = 300
+
     private let primary: any StatsSource
     private let fallback: @Sendable () -> any StatsSource
     private let onFallback: @Sendable (String) -> Void
     private let onPrimaryReset: (@Sendable () -> Void)?
+    private let retryInterval: TimeInterval
+    private let now: @Sendable () -> Date
 
     private let lock = NSLock()
-    private var latchedFallback = false
+    private var latchedFallbackAt: Date? = nil
     private var didLogFallback = false
 
     public init(
         primary: any StatsSource,
         fallback: @escaping @Sendable () -> any StatsSource,
+        retryInterval: TimeInterval = FallbackStatsSource.defaultRetryInterval,
+        now: @escaping @Sendable () -> Date = { Date() },
         onPrimaryReset: (@Sendable () -> Void)? = nil,
         onFallback: @escaping @Sendable (String) -> Void = { message in
             FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -172,44 +192,67 @@ public final class FallbackStatsSource: StatsSource, @unchecked Sendable {
     ) {
         self.primary = primary
         self.fallback = fallback
+        self.retryInterval = max(1, retryInterval)
+        self.now = now
         self.onPrimaryReset = onPrimaryReset
         self.onFallback = onFallback
     }
 
     public var isUsingFallback: Bool {
+        let currentTime = now()
         lock.lock()
         defer { lock.unlock() }
-        return latchedFallback
+        guard let latchedAt = latchedFallbackAt else { return false }
+        return currentTime.timeIntervalSince(latchedAt) < retryInterval
     }
 
-    public func readStats(ids: [String]) async throws -> [ContainerStats] {
+    public func readStats(ids: [String], consumer: StatsConsumer = .history) async throws -> [ContainerStats] {
         guard !ids.isEmpty else { return [] }
 
-        if isUsingFallback {
-            return try await fallback().readStats(ids: ids)
+        let currentTime = now()
+        let shouldUseFallbackNow: Bool = {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let latchedAt = latchedFallbackAt else { return false }
+            if currentTime.timeIntervalSince(latchedAt) >= retryInterval {
+                // Retry cooldown expired: un-latch and probe XPC again.
+                latchedFallbackAt = nil
+                return false
+            }
+            return true
+        }()
+
+        if shouldUseFallbackNow {
+            return try await fallback().readStats(ids: ids, consumer: consumer)
         }
 
         do {
-            return try await primary.readStats(ids: ids)
+            return try await primary.readStats(ids: ids, consumer: consumer)
         } catch {
             if Task.isCancelled { throw error }
-            latchAndLogFallback("Harbor stats: falling back to CLI source (\(error.localizedDescription)).")
-            return try await fallback().readStats(ids: ids)
+            let xpcError = error as? XPCStatsError
+            if case .serverError = xpcError {
+                // Per-ID server error (e.g. container stopped/not found) is not an XPC transport failure.
+                throw error
+            }
+            let shouldLatch = xpcError?.shouldLatchFallback ?? true
+            recordFallback(latch: shouldLatch, at: now(), message: "Harbor stats: falling back to CLI source (\(error.localizedDescription)).")
+            return try await fallback().readStats(ids: ids, consumer: consumer)
         }
     }
 
     /// Clears a latched fallback and resets the primary transport (e.g. after the Apple Container engine restarts).
     public func reset() {
         lock.lock()
-        latchedFallback = false
+        latchedFallbackAt = nil
         lock.unlock()
         onPrimaryReset?()
     }
 
-    private func latchAndLogFallback(_ message: String) {
+    private func recordFallback(latch: Bool, at timestamp: Date, message: String) {
         let shouldLog: Bool
         lock.lock()
-        latchedFallback = true
+        if latch { latchedFallbackAt = timestamp }
         shouldLog = !didLogFallback
         didLogFallback = true
         lock.unlock()

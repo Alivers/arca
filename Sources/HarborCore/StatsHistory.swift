@@ -131,7 +131,7 @@ public enum StatsTimeRange: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Whether x-axis labels should include the weekday (`EEE HH:mm`) instead of `HH:mm`.
+    /// Whether x-axis labels should include the weekday (`EEE HH:mm` or `EEE`) instead of `HH:mm`.
     public var showsWeekdayOnAxis: Bool {
         self == .twentyFourHours || self == .sevenDays
     }
@@ -147,11 +147,18 @@ public enum StatsTimeRange: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// One raw container or cluster-node sample captured from `container stats --format json --no-stream`.
+/// Identifies independent stats consumers so delta trackers (e.g. 10 s history vs ~1.5 s Live) never disturb each other's baselines.
+public enum StatsConsumer: String, Hashable, Sendable {
+    case history
+    case live
+}
+
+/// One raw container or cluster-node sample captured from `StatsSource`.
+/// `cpuPercent` is `nil` when no prior delta baseline exists (first sample after launch/start, reset, or gap) so charts never record fake 0% dips.
 public struct StatsSample: Equatable, Sendable {
     public var containerID: String
     public var timestamp: Date
-    public var cpuPercent: Double
+    public var cpuPercent: Double?
     public var memoryUsageBytes: UInt64
     public var memoryLimitBytes: UInt64?
     public var networkRxBytes: UInt64?
@@ -163,7 +170,7 @@ public struct StatsSample: Equatable, Sendable {
     public init(
         containerID: String,
         timestamp: Date,
-        cpuPercent: Double,
+        cpuPercent: Double? = nil,
         memoryUsageBytes: UInt64,
         memoryLimitBytes: UInt64? = nil,
         networkRxBytes: UInt64? = nil,
@@ -174,7 +181,7 @@ public struct StatsSample: Equatable, Sendable {
     ) {
         self.containerID = containerID
         self.timestamp = timestamp
-        self.cpuPercent = cpuPercent.isFinite ? max(0, cpuPercent) : 0
+        self.cpuPercent = cpuPercent.flatMap { $0.isFinite ? max(0, $0) : nil }
         self.memoryUsageBytes = memoryUsageBytes
         self.memoryLimitBytes = memoryLimitBytes.flatMap { $0 > 0 ? $0 : nil }
         self.networkRxBytes = networkRxBytes
@@ -188,7 +195,7 @@ public struct StatsSample: Equatable, Sendable {
         self.init(
             containerID: stats.id,
             timestamp: timestamp,
-            cpuPercent: stats.cpuPercent ?? 0,
+            cpuPercent: stats.cpuPercent,
             memoryUsageBytes: stats.memoryUsageBytes ?? 0,
             memoryLimitBytes: stats.memoryLimitBytes,
             networkRxBytes: stats.networkRxBytes,
@@ -200,14 +207,14 @@ public struct StatsSample: Equatable, Sendable {
     }
 }
 
-/// One 1-minute rolled-up bucket (avg + max) stored for the configured retention window.
+/// One rolled-up bucket (1-minute or 5-minute, avg + max) stored for the configured retention window.
 public struct StatsMinuteBucket: Equatable, Sendable {
     public var containerID: String
-    /// Unix epoch seconds aligned to the start of the bucket (`floor(t / 60) * 60`).
+    /// Unix epoch seconds aligned to the start of the bucket (`floor(t / stride) * stride`).
     public var bucketStart: Int64
     public var sampleCount: Int
-    public var cpuAvg: Double
-    public var cpuMax: Double
+    public var cpuAvg: Double?
+    public var cpuMax: Double?
     public var memoryAvgBytes: UInt64
     public var memoryMaxBytes: UInt64
     public var memoryLimitBytes: UInt64?
@@ -224,8 +231,8 @@ public struct StatsMinuteBucket: Equatable, Sendable {
         containerID: String,
         bucketStart: Int64,
         sampleCount: Int,
-        cpuAvg: Double,
-        cpuMax: Double,
+        cpuAvg: Double? = nil,
+        cpuMax: Double? = nil,
         memoryAvgBytes: UInt64,
         memoryMaxBytes: UInt64,
         memoryLimitBytes: UInt64? = nil,
@@ -241,8 +248,8 @@ public struct StatsMinuteBucket: Equatable, Sendable {
         self.containerID = containerID
         self.bucketStart = bucketStart
         self.sampleCount = max(1, sampleCount)
-        self.cpuAvg = cpuAvg.isFinite ? max(0, cpuAvg) : 0
-        self.cpuMax = cpuMax.isFinite ? max(0, cpuMax) : 0
+        self.cpuAvg = cpuAvg.flatMap { $0.isFinite ? max(0, $0) : nil }
+        self.cpuMax = (cpuMax ?? cpuAvg).flatMap { $0.isFinite ? max(0, $0) : nil }
         self.memoryAvgBytes = memoryAvgBytes
         self.memoryMaxBytes = memoryMaxBytes
         self.memoryLimitBytes = memoryLimitBytes.flatMap { $0 > 0 ? $0 : nil }
@@ -261,8 +268,8 @@ public struct StatsMinuteBucket: Equatable, Sendable {
 public struct StatsChartPoint: Identifiable, Equatable, Sendable {
     public var timestamp: Date
     public var segmentID: Int
-    public var cpuPercent: Double
-    public var cpuPeakPercent: Double
+    public var cpuPercent: Double?
+    public var cpuPeakPercent: Double?
     public var memoryUsageBytes: UInt64
     public var memoryPeakBytes: UInt64
     public var memoryLimitBytes: UInt64?
@@ -278,7 +285,7 @@ public struct StatsChartPoint: Identifiable, Equatable, Sendable {
     public init(
         timestamp: Date,
         segmentID: Int = 0,
-        cpuPercent: Double,
+        cpuPercent: Double? = nil,
         cpuPeakPercent: Double? = nil,
         memoryUsageBytes: UInt64,
         memoryPeakBytes: UInt64? = nil,
@@ -292,8 +299,8 @@ public struct StatsChartPoint: Identifiable, Equatable, Sendable {
     ) {
         self.timestamp = timestamp
         self.segmentID = segmentID
-        self.cpuPercent = cpuPercent.isFinite ? max(0, cpuPercent) : 0
-        self.cpuPeakPercent = (cpuPeakPercent ?? cpuPercent).isFinite ? max(0, cpuPeakPercent ?? cpuPercent) : 0
+        self.cpuPercent = cpuPercent.flatMap { $0.isFinite ? max(0, $0) : nil }
+        self.cpuPeakPercent = (cpuPeakPercent ?? cpuPercent).flatMap { $0.isFinite ? max(0, $0) : nil }
         self.memoryUsageBytes = memoryUsageBytes
         self.memoryPeakBytes = memoryPeakBytes ?? memoryUsageBytes
         self.memoryLimitBytes = memoryLimitBytes.flatMap { $0 > 0 ? $0 : nil }
@@ -306,17 +313,22 @@ public struct StatsChartPoint: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Complete chart series returned for a container and time range, including peaks and gap metadata.
+/// Complete chart series returned for a container and time range, including range averages, peaks, and gap metadata.
 public struct StatsSeries: Equatable, Sendable {
     public var points: [StatsChartPoint]
     public var range: StatsTimeRange
     public var startDate: Date
     public var endDate: Date
+    public var cpuAvg: Double?
     public var cpuPeak: Double?
+    public var memoryAvgBytes: UInt64?
     public var memoryPeakBytes: UInt64?
     public var memoryLimitBytes: UInt64?
+    public var networkRxAvg: Double?
     public var networkRxPeak: Double?
+    public var networkTxAvg: Double?
     public var networkTxPeak: Double?
+    public var pidsAvg: Double?
     public var pidsPeak: UInt64?
     public var hasGaps: Bool
     public var singlePointSegments: Set<Int>
@@ -326,11 +338,16 @@ public struct StatsSeries: Equatable, Sendable {
         range: StatsTimeRange,
         startDate: Date,
         endDate: Date,
+        cpuAvg: Double? = nil,
         cpuPeak: Double? = nil,
+        memoryAvgBytes: UInt64? = nil,
         memoryPeakBytes: UInt64? = nil,
         memoryLimitBytes: UInt64? = nil,
+        networkRxAvg: Double? = nil,
         networkRxPeak: Double? = nil,
+        networkTxAvg: Double? = nil,
         networkTxPeak: Double? = nil,
+        pidsAvg: Double? = nil,
         pidsPeak: UInt64? = nil,
         hasGaps: Bool = false,
         singlePointSegments: Set<Int> = []
@@ -339,11 +356,16 @@ public struct StatsSeries: Equatable, Sendable {
         self.range = range
         self.startDate = startDate
         self.endDate = endDate
+        self.cpuAvg = cpuAvg
         self.cpuPeak = cpuPeak
+        self.memoryAvgBytes = memoryAvgBytes
         self.memoryPeakBytes = memoryPeakBytes
         self.memoryLimitBytes = memoryLimitBytes
+        self.networkRxAvg = networkRxAvg
         self.networkRxPeak = networkRxPeak
+        self.networkTxAvg = networkTxAvg
         self.networkTxPeak = networkTxPeak
+        self.pidsAvg = pidsAvg
         self.pidsPeak = pidsPeak
         self.hasGaps = hasGaps
         self.singlePointSegments = singlePointSegments
@@ -391,12 +413,20 @@ public struct StatsStorageSummary: Equatable, Sendable {
 }
 
 /// Source of point-in-time container statistics.
-/// Keeping collection behind this protocol lets the CLI read be swapped for another backend without touching storage or UI.
+/// Keeping collection behind this protocol lets the transport be swapped without touching storage or UI.
 public protocol StatsSource: Sendable {
-    func readStats(ids: [String]) async throws -> [ContainerStats]
+    func readStats(ids: [String], consumer: StatsConsumer) async throws -> [ContainerStats]
 }
 
-/// Default `StatsSource` backed by a single batched `container stats --format json --no-stream <ids...>` CLI call.
+public extension StatsSource {
+    func readStats(ids: [String]) async throws -> [ContainerStats] {
+        try await readStats(ids: ids, consumer: .history)
+    }
+}
+
+/// Default CLI `StatsSource` backed by a batched `container stats --format json --no-stream <ids...>` call.
+/// If a batched call fails because one ID stopped or disappeared, retries once against a fresh running list
+/// and falls back to partial per-ID reads only as a last resort so running containers never lose a tick.
 public struct CLIStatsSource: StatsSource, Sendable {
     public let config: RuntimeConfig
     public let timeout: TimeInterval
@@ -406,8 +436,47 @@ public struct CLIStatsSource: StatsSource, Sendable {
         self.timeout = timeout
     }
 
-    public func readStats(ids: [String]) async throws -> [ContainerStats] {
+    public func readStats(ids: [String], consumer: StatsConsumer = .history) async throws -> [ContainerStats] {
         guard !ids.isEmpty else { return [] }
+        do {
+            return try await fetchBatch(ids)
+        } catch {
+            if Task.isCancelled || ids.count <= 1 { throw error }
+
+            // Retry once with IDs still reported running by a fresh `container list --format json`.
+            if let listJSON = try? await Runner.checked(config.nativeCommand(["list", "--format", "json"]), timeout: min(timeout, 8)),
+               let rows = try? NativeParser.containers(listJSON) {
+                let liveSet = Set(rows.filter(\.running).map(\.id))
+                let filtered = ids.filter { liveSet.contains($0) }
+                if !filtered.isEmpty && filtered.count < ids.count {
+                    if let recovered = try? await fetchBatch(filtered) {
+                        return recovered
+                    }
+                }
+            }
+
+            // Last resort (e.g. a stopped cluster node not listed by `container list`): read per-ID concurrently and skip failing IDs.
+            let order = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+            var partial: [(Int, ContainerStats)] = []
+            await withTaskGroup(of: (Int, ContainerStats?).self) { group in
+                for id in ids {
+                    group.addTask {
+                        let row = (try? await fetchBatch([id]))?.first
+                        return (order[id] ?? 0, row)
+                    }
+                }
+                for await (idx, row) in group {
+                    if let row { partial.append((idx, row)) }
+                }
+            }
+            if !partial.isEmpty {
+                return partial.sorted { $0.0 < $1.0 }.map(\.1)
+            }
+            throw error
+        }
+    }
+
+    private func fetchBatch(_ ids: [String]) async throws -> [ContainerStats] {
         let output = try await Runner.checked(
             config.nativeCommand(["stats", "--format", "json", "--no-stream"] + ids),
             timeout: timeout
@@ -416,9 +485,9 @@ public struct CLIStatsSource: StatsSource, Sendable {
     }
 }
 
-/// Pure algorithms and policy for stats history: cadence, rate derivation, 1-minute bucketing, downsampling, gap segmentation, and formatting.
+/// Pure algorithms and policy for stats history: cadence, rate derivation, 1-minute bucketing, downsampling, gap segmentation, axis ticks, and formatting.
 public enum StatsHistory {
-    /// Decoupled background and active sampling interval (10 s raw tier for ~1 h, then 1-minute rollups).
+    /// Decoupled background and active sampling interval (10 s raw tier for ~1 h, then 1-minute / 5-minute rollups).
     public static let sampleIntervalSeconds: TimeInterval = 10
 
     /// Maximum interval between consecutive raw samples across which a cumulative byte counter delta is converted to a rate.
@@ -531,40 +600,7 @@ public enum StatsHistory {
             return t >= lo && t < hi
         }
         guard !inBucket.isEmpty else { return nil }
-
-        let count = inBucket.count
-        let cpuAvg = inBucket.reduce(0.0) { $0 + $1.cpuPercent } / Double(count)
-        let cpuMax = inBucket.map(\.cpuPeakPercent).max() ?? 0
-        let memSum = inBucket.reduce(0.0) { $0 + Double($1.memoryUsageBytes) }
-        let memAvg = UInt64((memSum / Double(count)).rounded())
-        let memMax = inBucket.map(\.memoryPeakBytes).max() ?? 0
-        let memLimit = inBucket.compactMap(\.memoryLimitBytes).max()
-
-        let rxRates = inBucket.compactMap(\.networkRxRate)
-        let txRates = inBucket.compactMap(\.networkTxRate)
-        let blkReadRates = inBucket.compactMap(\.blockReadRate)
-        let blkWriteRates = inBucket.compactMap(\.blockWriteRate)
-        let pids = inBucket.compactMap(\.numProcesses)
-        let pidsMax = inBucket.compactMap(\.numProcessesPeak).max()
-
-        return StatsMinuteBucket(
-            containerID: containerID,
-            bucketStart: bucketStart,
-            sampleCount: count,
-            cpuAvg: cpuAvg,
-            cpuMax: cpuMax,
-            memoryAvgBytes: memAvg,
-            memoryMaxBytes: memMax,
-            memoryLimitBytes: memLimit,
-            netRxRateAvg: rxRates.isEmpty ? nil : rxRates.reduce(0, +) / Double(rxRates.count),
-            netRxRateMax: rxRates.max(),
-            netTxRateAvg: txRates.isEmpty ? nil : txRates.reduce(0, +) / Double(txRates.count),
-            netTxRateMax: txRates.max(),
-            blockReadRateAvg: blkReadRates.isEmpty ? nil : blkReadRates.reduce(0, +) / Double(blkReadRates.count),
-            blockWriteRateAvg: blkWriteRates.isEmpty ? nil : blkWriteRates.reduce(0, +) / Double(blkWriteRates.count),
-            pidsAvg: pids.isEmpty ? nil : pids.reduce(0, +) / Double(pids.count),
-            pidsMax: pidsMax
-        )
+        return makeMinuteBucket(containerID: containerID, bucketStart: bucketStart, points: inBucket)
     }
 
     /// Rolls up an arbitrary array of raw samples for one container into sorted 1-minute buckets.
@@ -582,36 +618,46 @@ public enum StatsHistory {
         }
         return grouped.keys.sorted().compactMap { start -> StatsMinuteBucket? in
             guard let pts = grouped[start], !pts.isEmpty else { return nil }
-            let count = pts.count
-            let cpuAvg = pts.reduce(0.0) { $0 + $1.cpuPercent } / Double(count)
-            let cpuMax = pts.map(\.cpuPeakPercent).max() ?? 0
-            let memAvg = UInt64((pts.reduce(0.0) { $0 + Double($1.memoryUsageBytes) } / Double(count)).rounded())
-            let memMax = pts.map(\.memoryPeakBytes).max() ?? 0
-            let memLimit = pts.compactMap(\.memoryLimitBytes).max()
-            let rxRates = pts.compactMap(\.networkRxRate)
-            let txRates = pts.compactMap(\.networkTxRate)
-            let blkRead = pts.compactMap(\.blockReadRate)
-            let blkWrite = pts.compactMap(\.blockWriteRate)
-            let pids = pts.compactMap(\.numProcesses)
-            return StatsMinuteBucket(
-                containerID: containerID,
-                bucketStart: start,
-                sampleCount: count,
-                cpuAvg: cpuAvg,
-                cpuMax: cpuMax,
-                memoryAvgBytes: memAvg,
-                memoryMaxBytes: memMax,
-                memoryLimitBytes: memLimit,
-                netRxRateAvg: rxRates.isEmpty ? nil : rxRates.reduce(0, +) / Double(rxRates.count),
-                netRxRateMax: rxRates.max(),
-                netTxRateAvg: txRates.isEmpty ? nil : txRates.reduce(0, +) / Double(txRates.count),
-                netTxRateMax: txRates.max(),
-                blockReadRateAvg: blkRead.isEmpty ? nil : blkRead.reduce(0, +) / Double(blkRead.count),
-                blockWriteRateAvg: blkWrite.isEmpty ? nil : blkWrite.reduce(0, +) / Double(blkWrite.count),
-                pidsAvg: pids.isEmpty ? nil : pids.reduce(0, +) / Double(pids.count),
-                pidsMax: pts.compactMap(\.numProcessesPeak).max()
-            )
+            return makeMinuteBucket(containerID: containerID, bucketStart: start, points: pts)
         }
+    }
+
+    private static func makeMinuteBucket(
+        containerID: String,
+        bucketStart: Int64,
+        points: [StatsChartPoint]
+    ) -> StatsMinuteBucket {
+        let count = points.count
+        let cpus = points.compactMap(\.cpuPercent)
+        let cpuPeaks = points.compactMap(\.cpuPeakPercent)
+        let memSum = points.reduce(0.0) { $0 + Double($1.memoryUsageBytes) }
+        let memAvg = UInt64((memSum / Double(count)).rounded())
+        let memMax = points.map(\.memoryPeakBytes).max() ?? 0
+        let memLimit = points.compactMap(\.memoryLimitBytes).max()
+        let rxRates = points.compactMap(\.networkRxRate)
+        let txRates = points.compactMap(\.networkTxRate)
+        let blkRead = points.compactMap(\.blockReadRate)
+        let blkWrite = points.compactMap(\.blockWriteRate)
+        let pids = points.compactMap(\.numProcesses)
+
+        return StatsMinuteBucket(
+            containerID: containerID,
+            bucketStart: bucketStart,
+            sampleCount: count,
+            cpuAvg: cpus.isEmpty ? nil : cpus.reduce(0, +) / Double(cpus.count),
+            cpuMax: cpuPeaks.max(),
+            memoryAvgBytes: memAvg,
+            memoryMaxBytes: memMax,
+            memoryLimitBytes: memLimit,
+            netRxRateAvg: rxRates.isEmpty ? nil : rxRates.reduce(0, +) / Double(rxRates.count),
+            netRxRateMax: rxRates.max(),
+            netTxRateAvg: txRates.isEmpty ? nil : txRates.reduce(0, +) / Double(txRates.count),
+            netTxRateMax: txRates.max(),
+            blockReadRateAvg: blkRead.isEmpty ? nil : blkRead.reduce(0, +) / Double(blkRead.count),
+            blockWriteRateAvg: blkWrite.isEmpty ? nil : blkWrite.reduce(0, +) / Double(blkWrite.count),
+            pidsAvg: pids.isEmpty ? nil : pids.reduce(0, +) / Double(pids.count),
+            pidsMax: points.compactMap(\.numProcessesPeak).max()
+        )
     }
 
     /// Downsamples chart points into time-aligned buckets so the output has at most `maxPoints` entries.
@@ -623,7 +669,7 @@ public enum StatsHistory {
         let sorted = points.sorted { $0.timestamp < $1.timestamp }
         guard sorted.count > maxPoints, maxPoints > 0 else { return sorted }
 
-        let span = max(1, (sorted.last!.timestamp.timeIntervalSince(sorted.first!.timestamp)))
+        let span = max(1, sorted.last!.timestamp.timeIntervalSince(sorted.first!.timestamp))
         // Use maxPoints - 1 so epoch-aligned bins cannot exceed maxPoints by 1 when the span straddles boundaries.
         let minStrideForCap = ceil(span / Double(max(1, maxPoints - 1)))
         let effectiveStride = max(1, max(strideSeconds, minStrideForCap))
@@ -641,8 +687,8 @@ public enum StatsHistory {
         return buckets.map { _, items in
             let n = Double(items.count)
             let avgTime = items.reduce(0.0) { $0 + $1.timestamp.timeIntervalSince1970 } / n
-            let cpuAvg = items.reduce(0.0) { $0 + $1.cpuPercent } / n
-            let cpuPeak = items.map(\.cpuPeakPercent).max() ?? cpuAvg
+            let cpus = items.compactMap(\.cpuPercent)
+            let cpuPeaks = items.compactMap(\.cpuPeakPercent)
             let memAvg = UInt64((items.reduce(0.0) { $0 + Double($1.memoryUsageBytes) } / n).rounded())
             let memPeak = items.map(\.memoryPeakBytes).max() ?? memAvg
             let memLimit = items.compactMap(\.memoryLimitBytes).max()
@@ -654,8 +700,8 @@ public enum StatsHistory {
             let pidsPeak = items.compactMap(\.numProcessesPeak).max()
             return StatsChartPoint(
                 timestamp: Date(timeIntervalSince1970: avgTime),
-                cpuPercent: cpuAvg,
-                cpuPeakPercent: cpuPeak,
+                cpuPercent: cpus.isEmpty ? nil : cpus.reduce(0, +) / Double(cpus.count),
+                cpuPeakPercent: cpuPeaks.max(),
                 memoryUsageBytes: memAvg,
                 memoryPeakBytes: memPeak,
                 memoryLimitBytes: memLimit,
@@ -669,7 +715,7 @@ public enum StatsHistory {
         }
     }
 
-    /// Downsamples 1-minute rollup buckets into `strideSeconds`-aligned buckets using sample-count weighting.
+    /// Downsamples rolled-up buckets into `strideSeconds`-aligned buckets using sample-count weighting.
     public static func downsampleBuckets(
         _ buckets: [StatsMinuteBucket],
         strideSeconds: Int64,
@@ -702,12 +748,6 @@ public enum StatsHistory {
             let totalWeight = Double(items.reduce(0) { $0 + max(1, $1.sampleCount) })
             let totalSamples = items.reduce(0) { $0 + max(1, $1.sampleCount) }
 
-            let cpuAvg = items.reduce(0.0) { $0 + $1.cpuAvg * Double(max(1, $1.sampleCount)) } / totalWeight
-            let cpuMax = items.map(\.cpuMax).max() ?? cpuAvg
-            let memAvg = UInt64((items.reduce(0.0) { $0 + Double($1.memoryAvgBytes) * Double(max(1, $1.sampleCount)) } / totalWeight).rounded())
-            let memMax = items.map(\.memoryMaxBytes).max() ?? memAvg
-            let memLimit = items.compactMap(\.memoryLimitBytes).max()
-
             func weightedOptional(_ extract: (StatsMinuteBucket) -> Double?) -> Double? {
                 var sum = 0.0
                 var weight = 0.0
@@ -721,12 +761,16 @@ public enum StatsHistory {
                 return weight > 0 ? sum / weight : nil
             }
 
+            let memAvg = UInt64((items.reduce(0.0) { $0 + Double($1.memoryAvgBytes) * Double(max(1, $1.sampleCount)) } / totalWeight).rounded())
+            let memMax = items.map(\.memoryMaxBytes).max() ?? memAvg
+            let memLimit = items.compactMap(\.memoryLimitBytes).max()
+
             return StatsMinuteBucket(
                 containerID: containerID,
                 bucketStart: start,
                 sampleCount: totalSamples,
-                cpuAvg: cpuAvg,
-                cpuMax: cpuMax,
+                cpuAvg: weightedOptional(\.cpuAvg),
+                cpuMax: items.compactMap(\.cpuMax).max(),
                 memoryAvgBytes: memAvg,
                 memoryMaxBytes: memMax,
                 memoryLimitBytes: memLimit,
@@ -791,7 +835,7 @@ public enum StatsHistory {
         return finalizeSeries(downsampled, range: range, startDate: startDate, endDate: endDate)
     }
 
-    /// Builds a chart-ready `StatsSeries` from 1-minute (or already SQL-downsampled) buckets.
+    /// Builds a chart-ready `StatsSeries` from rolled-up (or already SQL-downsampled) buckets.
     public static func buildSeries(
         fromBuckets buckets: [StatsMinuteBucket],
         range: StatsTimeRange,
@@ -828,7 +872,7 @@ public enum StatsHistory {
         return finalizeSeries(points, range: range, startDate: startDate, endDate: endDate)
     }
 
-    private static func finalizeSeries(
+    public static func finalizeSeries(
         _ points: [StatsChartPoint],
         range: StatsTimeRange,
         startDate: Date,
@@ -836,26 +880,122 @@ public enum StatsHistory {
     ) -> StatsSeries {
         let segmented = segment(points, gapThreshold: range.gapThresholdSeconds)
         let pts = segmented.points
-        let hasEdgeGap: Bool = {
-            guard let first = pts.first, let last = pts.last else { return false }
-            let leadingGap = first.timestamp.timeIntervalSince(startDate) > range.gapThresholdSeconds
-            let trailingGap = endDate.timeIntervalSince(last.timestamp) > range.gapThresholdSeconds
-            return leadingGap || trailingGap
+        // Do not count the leading edge before a container's first sample as a gap (a young container or fresh install has no downtime before it existed).
+        let hasTrailingGap: Bool = {
+            guard let last = pts.last else { return false }
+            return endDate.timeIntervalSince(last.timestamp) > range.gapThresholdSeconds
         }()
+
+        let cpus = pts.compactMap(\.cpuPercent)
+        let cpuPeaks = pts.compactMap(\.cpuPeakPercent)
+        let memAvg: UInt64? = pts.isEmpty ? nil : UInt64((pts.reduce(0.0) { $0 + Double($1.memoryUsageBytes) } / Double(pts.count)).rounded())
+        let rxValues = pts.compactMap(\.networkRxRate)
+        let txValues = pts.compactMap(\.networkTxRate)
+        let pidValues = pts.compactMap(\.numProcesses)
+
         return StatsSeries(
             points: pts,
             range: range,
             startDate: startDate,
             endDate: endDate,
-            cpuPeak: pts.map(\.cpuPeakPercent).max(),
+            cpuAvg: cpus.isEmpty ? nil : cpus.reduce(0, +) / Double(cpus.count),
+            cpuPeak: cpuPeaks.max(),
+            memoryAvgBytes: memAvg,
             memoryPeakBytes: pts.map(\.memoryPeakBytes).max(),
             memoryLimitBytes: pts.compactMap(\.memoryLimitBytes).max(),
-            networkRxPeak: pts.compactMap(\.networkRxRate).max(),
-            networkTxPeak: pts.compactMap(\.networkTxRate).max(),
+            networkRxAvg: rxValues.isEmpty ? nil : rxValues.reduce(0, +) / Double(rxValues.count),
+            networkRxPeak: rxValues.max(),
+            networkTxAvg: txValues.isEmpty ? nil : txValues.reduce(0, +) / Double(txValues.count),
+            networkTxPeak: txValues.max(),
+            pidsAvg: pidValues.isEmpty ? nil : pidValues.reduce(0, +) / Double(pidValues.count),
             pidsPeak: pts.compactMap(\.numProcessesPeak).max(),
-            hasGaps: segmented.hasGaps || hasEdgeGap,
+            hasGaps: segmented.hasGaps || hasTrailingGap,
             singlePointSegments: segmented.singlePointSegments
         )
+    }
+
+    /// Computes clean wall-clock-aligned x-axis ticks for each range:
+    /// - `Live`: every 30 s (`:00` / `:30`; 60 s in compact)
+    /// - `1H`: every 15 min (`:00`, `:15`, `:30`, `:45`; 20 min in compact)
+    /// - `6H`: every 2 hours on even hours (`00:00`, `02:00`, …)
+    /// - `24H`: every 6 hours (`00:00`, `06:00`, `12:00`, `18:00`)
+    /// - `7D`: every day at local midnight (`00:00`; every 2 days in compact if needed, or daily short weekday)
+    public static func xAxisTicks(
+        from start: Date,
+        to end: Date,
+        range: StatsTimeRange,
+        compact: Bool = false,
+        calendar: Calendar = .current
+    ) -> [Date] {
+        guard end > start else { return [] }
+        let startSec = start.timeIntervalSince1970
+        let endSec = end.timeIntervalSince1970
+
+        switch range {
+        case .live:
+            return alignedEpochTicks(startSec: startSec, endSec: endSec, stepSeconds: compact ? 60 : 30)
+        case .oneHour:
+            return alignedEpochTicks(startSec: startSec, endSec: endSec, stepSeconds: 900)
+        case .sixHours:
+            return alignedLocalHourTicks(from: start, to: end, hourStep: 2, calendar: calendar)
+        case .twentyFourHours:
+            return alignedLocalHourTicks(from: start, to: end, hourStep: 6, calendar: calendar)
+        case .sevenDays:
+            var day = calendar.startOfDay(for: start)
+            if day < start, let next = calendar.date(byAdding: .day, value: 1, to: day) {
+                day = next
+            }
+            var ticks: [Date] = []
+            while day <= end {
+                ticks.append(day)
+                guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+                day = next
+            }
+            return ticks
+        }
+    }
+
+    private static func alignedEpochTicks(startSec: TimeInterval, endSec: TimeInterval, stepSeconds: TimeInterval) -> [Date] {
+        var t = ceil(startSec / stepSeconds) * stepSeconds
+        var ticks: [Date] = []
+        while t <= endSec {
+            ticks.append(Date(timeIntervalSince1970: t))
+            t += stepSeconds
+        }
+        return ticks
+    }
+
+    private static func alignedLocalHourTicks(from start: Date, to end: Date, hourStep: Int, calendar: Calendar) -> [Date] {
+        let dayStart = calendar.startOfDay(for: start)
+        let startHour = calendar.component(.hour, from: start)
+        let remainder = startHour % hourStep
+        let candidateHour = remainder == 0 ? startHour : startHour + (hourStep - remainder)
+        var current = calendar.date(byAdding: .hour, value: candidateHour, to: dayStart) ?? start
+        if current < start, let next = calendar.date(byAdding: .hour, value: hourStep, to: current) {
+            current = next
+        }
+        var ticks: [Date] = []
+        while current <= end {
+            ticks.append(current)
+            guard let next = calendar.date(byAdding: .hour, value: hourStep, to: current) else { break }
+            current = next
+        }
+        return ticks
+    }
+
+    /// Computes clean binary-round Memory y-axis ticks (e.g. `0 / 256M / 512M` or `0 / 512M / 1.0G`)
+    /// with slight headroom above `topTick` when needed so the dashed memory limit hairline renders cleanly at its exact byte value.
+    public static func memoryAxisScale(peakBytes: Double, limitBytes: Double?) -> (domainMax: Double, ticks: [Double]) {
+        let target = max(peakBytes * 1.1, limitBytes ?? 0, 16 * 1_048_576)
+        let mb = 1_048_576.0
+        let gb = 1_073_741_824.0
+        let niceTops: [Double] = [
+            16 * mb, 32 * mb, 64 * mb, 128 * mb, 256 * mb, 512 * mb,
+            1 * gb, 2 * gb, 4 * gb, 8 * gb, 16 * gb, 32 * gb, 64 * gb, 128 * gb
+        ]
+        let topTick: Double = niceTops.first(where: { $0 >= target }) ?? (ceil(target / (64 * gb)) * 64 * gb)
+        let domainMax = max(topTick * 1.04, (limitBytes ?? 0) * 1.04)
+        return (domainMax, [0, topTick / 2.0, topTick])
     }
 
     /// Binary search for the point nearest `date` within `maxDistance` (returns `nil` inside gaps).
@@ -899,7 +1039,7 @@ public enum StatsHistory {
         return value
     }
 
-    /// Compact memory/byte formatter for chart axes and readouts (`0`, `128M`, `512M`, `1.2G`).
+    /// Compact memory/byte formatter for chart axes and readouts (`0`, `128M`, `512M`, `1.0G`).
     public static func formatBytesCompact(_ bytes: Double) -> String {
         if !bytes.isFinite || bytes <= 0 { return "0" }
         if bytes >= 1_073_741_824 {
@@ -928,11 +1068,10 @@ public enum StatsHistory {
         return "\(Int(bytesPerSecond.rounded())) B/s"
     }
 
-    /// Compact CPU percentage formatter (`0%`, `4.2%`, `27%`, `184%`).
+    /// Compact CPU percentage formatter (`0%`, `4.2%`, `27.4%`, `184%`).
     public static func formatCPU(_ percent: Double) -> String {
         guard percent.isFinite && percent >= 0 else { return "0%" }
         if percent >= 100 { return "\(Int(percent.rounded()))%" }
-        if percent >= 10 { return String(format: "%.1f%%", percent) }
         if percent > 0 { return String(format: "%.1f%%", percent) }
         return "0%"
     }

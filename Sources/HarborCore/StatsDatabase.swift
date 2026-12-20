@@ -4,10 +4,10 @@ import SQLite3
 
 /// Off-main-actor SQLite WAL persistence for per-container statistics history.
 ///
-/// Compact integer-only schema (schema version 2):
+/// Compact integer-only schema (schema version 3):
 /// - `stats_containers(id INTEGER PRIMARY KEY AUTOINCREMENT, container_id TEXT NOT NULL UNIQUE)`
 /// - `stats_raw(container_key, t, ...)` WITHOUT ROWID — raw 10 s samples for the last ~1 hour; all INTEGER columns
-///   (CPU in basis points of a core, bytes & cumulative counters as integers).
+///   (nullable CPU in basis points of a core, bytes & cumulative counters as integers).
 /// - `stats_1m(container_key, t, ...)` WITHOUT ROWID — 1-minute rollups for the last 24 hours; all INTEGER columns.
 /// - `stats_5m(container_key, t, ...)` WITHOUT ROWID — 5-minute rollups older than 24 hours up to retention; all INTEGER columns.
 ///
@@ -15,7 +15,7 @@ import SQLite3
 /// WAL mode with a passive checkpoint after flushes, default `page_size`, batched transactions (~every 60 s and on quit),
 /// and reused prepared statements.
 public final class StatsDatabase: @unchecked Sendable {
-    public static let schemaVersion: Int32 = 2
+    public static let schemaVersion: Int32 = 3
 
     public let url: URL
     public let flushInterval: TimeInterval
@@ -99,24 +99,32 @@ public final class StatsDatabase: @unchecked Sendable {
         }
     }
 
-    /// Called once on `NSApplication.willTerminateNotification` to persist pending samples and close cleanly before exit.
-    public func flushSynchronouslyForTermination(retention: StatsRetention, now: Date = Date()) {
-        queue.sync { [self] in
+    /// Called once on `NSApplication.willTerminateNotification` to persist pending samples without running
+    /// pruning or vacuum, bounded by `timeout` so app termination never stalls on the main thread.
+    public func flushSynchronouslyForTermination(
+        retention: StatsRetention,
+        now: Date = Date(),
+        timeout: TimeInterval = 0.5
+    ) {
+        let done = DispatchSemaphore(value: 0)
+        queue.async { [self] in
             if retention.isEnabled {
-                flushLocked(now: now, retention: retention)
+                flushLocked(now: now, retention: retention, allowPrune: false)
             }
             closeLocked(checkpointMode: SQLITE_CHECKPOINT_PASSIVE)
+            done.signal()
         }
+        _ = done.wait(timeout: .now() + max(0.05, timeout))
     }
 
-    /// Applies an updated retention setting, pruning expired rows and running `incremental_vacuum` immediately when enabled.
+    /// Applies an updated retention setting: `.off` clears all stored history; enabled retentions flush and prune immediately.
     public func applyRetention(_ retention: StatsRetention, now: Date = Date()) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             queue.async { [self] in
                 if !retention.isEnabled {
-                    buffer.removeAll(keepingCapacity: false)
+                    clearAllLocked()
                 } else {
-                    flushLocked(now: now, retention: retention)
+                    flushLocked(now: now, retention: retention, allowPrune: false)
                     rollupAndPruneLocked(now: now, retention: retention)
                 }
                 continuation.resume()
@@ -128,20 +136,21 @@ public final class StatsDatabase: @unchecked Sendable {
     public func clearAll() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             queue.async { [self] in
-                buffer.removeAll(keepingCapacity: false)
-                containerKeyCache.removeAll(keepingCapacity: false)
-                guard openIfNeededLocked() else {
-                    continuation.resume()
-                    return
-                }
-                _ = execLocked("DELETE FROM stats_raw; DELETE FROM stats_1m; DELETE FROM stats_5m; DELETE FROM stats_containers;")
-                _ = execLocked("PRAGMA incremental_vacuum;")
-                checkpointLocked(mode: SQLITE_CHECKPOINT_TRUNCATE)
-                _ = execLocked("VACUUM;")
-                checkpointLocked(mode: SQLITE_CHECKPOINT_TRUNCATE)
+                clearAllLocked()
                 continuation.resume()
             }
         }
+    }
+
+    private func clearAllLocked() {
+        buffer.removeAll(keepingCapacity: false)
+        containerKeyCache.removeAll(keepingCapacity: false)
+        guard openIfNeededLocked() else { return }
+        _ = execLocked("DELETE FROM stats_raw; DELETE FROM stats_1m; DELETE FROM stats_5m; DELETE FROM stats_containers;")
+        _ = execLocked("PRAGMA incremental_vacuum;")
+        checkpointLocked(mode: SQLITE_CHECKPOINT_TRUNCATE)
+        _ = execLocked("VACUUM;")
+        checkpointLocked(mode: SQLITE_CHECKPOINT_TRUNCATE)
     }
 
     /// Queries chart-ready history for `containerID` over `range`, merging any unflushed buffered samples.
@@ -295,7 +304,7 @@ public final class StatsDatabase: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS stats_raw (
             container_key INTEGER NOT NULL,
             t INTEGER NOT NULL,
-            cpu_bp INTEGER NOT NULL,
+            cpu_bp INTEGER,
             mem_bytes INTEGER NOT NULL,
             mem_limit INTEGER,
             net_rx INTEGER,
@@ -311,8 +320,8 @@ public final class StatsDatabase: @unchecked Sendable {
             container_key INTEGER NOT NULL,
             t INTEGER NOT NULL,
             samples INTEGER NOT NULL,
-            cpu_avg_bp INTEGER NOT NULL,
-            cpu_max_bp INTEGER NOT NULL,
+            cpu_avg_bp INTEGER,
+            cpu_max_bp INTEGER,
             mem_avg INTEGER NOT NULL,
             mem_max INTEGER NOT NULL,
             mem_limit INTEGER,
@@ -330,8 +339,8 @@ public final class StatsDatabase: @unchecked Sendable {
             container_key INTEGER NOT NULL,
             t INTEGER NOT NULL,
             samples INTEGER NOT NULL,
-            cpu_avg_bp INTEGER NOT NULL,
-            cpu_max_bp INTEGER NOT NULL,
+            cpu_avg_bp INTEGER,
+            cpu_max_bp INTEGER,
             mem_avg INTEGER NOT NULL,
             mem_max INTEGER NOT NULL,
             mem_limit INTEGER,
@@ -390,7 +399,10 @@ public final class StatsDatabase: @unchecked Sendable {
                     container_key,
                     (t / 300) * 300 AS b_start,
                     SUM(samples),
-                    CAST(ROUND(SUM(CAST(cpu_avg_bp AS REAL) * samples) / SUM(samples)) AS INTEGER),
+                    CASE WHEN SUM(CASE WHEN cpu_avg_bp IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN CAST(ROUND(SUM(CASE WHEN cpu_avg_bp IS NOT NULL THEN CAST(cpu_avg_bp AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN cpu_avg_bp IS NOT NULL THEN samples ELSE 0 END)) AS INTEGER)
+                         ELSE NULL END,
                     MAX(cpu_max_bp),
                     CAST(ROUND(SUM(CAST(mem_avg AS REAL) * samples) / SUM(samples)) AS INTEGER),
                     MAX(mem_max),
@@ -433,7 +445,10 @@ public final class StatsDatabase: @unchecked Sendable {
                 SELECT
                     (t / ?1) * ?1 AS b_start,
                     SUM(samples) AS cnt,
-                    SUM(CAST(cpu_avg_bp AS REAL) * samples) / SUM(samples) AS cpu_bp_avg,
+                    CASE WHEN SUM(CASE WHEN cpu_avg_bp IS NOT NULL THEN samples ELSE 0 END) > 0
+                         THEN SUM(CASE WHEN cpu_avg_bp IS NOT NULL THEN CAST(cpu_avg_bp AS REAL) * samples ELSE 0 END)
+                              / SUM(CASE WHEN cpu_avg_bp IS NOT NULL THEN samples ELSE 0 END)
+                         ELSE NULL END AS cpu_bp_avg,
                     MAX(cpu_max_bp) AS cpu_bp_max,
                     CAST(ROUND(SUM(CAST(mem_avg AS REAL) * samples) / SUM(samples)) AS INTEGER) AS mem_avg,
                     MAX(mem_max) AS mem_max,
@@ -567,30 +582,36 @@ public final class StatsDatabase: @unchecked Sendable {
         let bucketStart: Int64
     }
 
-    private func flushLocked(now: Date, retention: StatsRetention) {
+    private func flushLocked(now: Date, retention: StatsRetention, allowPrune: Bool = true) {
         guard openIfNeededLocked() else { return }
 
         var didWrite = false
         if !buffer.isEmpty {
             let batch = buffer
-            buffer.removeAll(keepingCapacity: true)
-            lastFlush = now
-
             if execLocked("BEGIN IMMEDIATE TRANSACTION;") {
                 var touched: Set<BucketKey> = []
                 if insertRawBatchLocked(batch, touched: &touched) {
                     upsertMinuteBucketsLocked(touched)
                     if execLocked("COMMIT;") {
+                        buffer.removeAll(keepingCapacity: true)
+                        lastFlush = now
                         didWrite = true
+                    } else {
+                        _ = execLocked("ROLLBACK;")
                     }
                 } else {
                     _ = execLocked("ROLLBACK;")
                 }
             }
+            // Bound memory if repeated disk errors prevent committing.
+            let maxRetained = maxBufferedSamples * 2
+            if buffer.count > maxRetained {
+                buffer.removeFirst(buffer.count - maxRetained)
+            }
         }
 
         let didPrune: Bool
-        if retention.isEnabled && now.timeIntervalSince(lastPrune) >= StatsRetention.pruneIntervalSeconds {
+        if allowPrune && retention.isEnabled && now.timeIntervalSince(lastPrune) >= StatsRetention.pruneIntervalSeconds {
             rollupAndPruneLocked(now: now, retention: retention)
             didPrune = true
         } else {
@@ -609,13 +630,12 @@ public final class StatsDatabase: @unchecked Sendable {
         for sample in batch {
             guard let key = ensureContainerKeyLocked(sample.containerID) else { return false }
             let sec = Int64(sample.timestamp.timeIntervalSince1970.rounded())
-            let cpuBP = Int64((sample.cpuPercent * 100.0).rounded())
 
             sqlite3_reset(stmt)
             sqlite3_clear_bindings(stmt)
             sqlite3_bind_int64(stmt, 1, key)
             sqlite3_bind_int64(stmt, 2, sec)
-            sqlite3_bind_int64(stmt, 3, max(0, cpuBP))
+            bindOptionalCPUBasisPoints(stmt, index: 3, percent: sample.cpuPercent)
             sqlite3_bind_int64(stmt, 4, clampToInt64(sample.memoryUsageBytes))
             bindOptionalUInt64(stmt, index: 5, value: sample.memoryLimitBytes)
             bindOptionalUInt64(stmt, index: 6, value: sample.networkRxBytes)
@@ -653,8 +673,8 @@ public final class StatsDatabase: @unchecked Sendable {
             sqlite3_bind_int64(stmt, 1, key.containerKey)
             sqlite3_bind_int64(stmt, 2, bucket.bucketStart)
             sqlite3_bind_int64(stmt, 3, Int64(bucket.sampleCount))
-            sqlite3_bind_int64(stmt, 4, max(0, Int64((bucket.cpuAvg * 100.0).rounded())))
-            sqlite3_bind_int64(stmt, 5, max(0, Int64((bucket.cpuMax * 100.0).rounded())))
+            bindOptionalCPUBasisPoints(stmt, index: 4, percent: bucket.cpuAvg)
+            bindOptionalCPUBasisPoints(stmt, index: 5, percent: bucket.cpuMax)
             sqlite3_bind_int64(stmt, 6, clampToInt64(bucket.memoryAvgBytes))
             sqlite3_bind_int64(stmt, 7, clampToInt64(bucket.memoryMaxBytes))
             bindOptionalUInt64(stmt, index: 8, value: bucket.memoryLimitBytes)
@@ -770,10 +790,13 @@ public final class StatsDatabase: @unchecked Sendable {
         )
 
         if !bufferedForTarget.isEmpty, let earliestBuffered = bufferedForTarget.map(\.timestamp).min() {
+            let earliestBufferedMinute = StatsHistory.minuteBucketStart(for: earliestBuffered)
             let contextStart = Int64(floor(earliestBuffered.timeIntervalSince1970)) - Int64(StatsHistory.defaultMaxRateGap)
             let contextRaw = fetchRawLocked(containerID: containerID, containerKey: containerKey, from: contextStart, to: endEpoch + 1)
             let mergedRaw = mergeRawSamples(persisted: contextRaw, buffered: bufferedForTarget)
+            // Context lookback samples are ONLY for boundary rate derivation; never overwrite persisted minutes earlier than `earliestBufferedMinute`.
             let bufferedBuckets = StatsHistory.rollupAllMinutes(containerID: containerID, samples: mergedRaw)
+                .filter { $0.bucketStart >= earliestBufferedMinute }
             if let minAligned = bufferedBuckets.map({ ($0.bucketStart / stride) * stride }).min() {
                 buckets.removeAll { $0.bucketStart >= minAligned }
                 let tailPersisted = fetchExact1mLocked(
@@ -784,7 +807,7 @@ public final class StatsDatabase: @unchecked Sendable {
                 )
                 var mergedTail: [Int64: StatsMinuteBucket] = [:]
                 for b in tailPersisted where b.bucketStart >= minAligned { mergedTail[b.bucketStart] = b }
-                for b in bufferedBuckets where b.bucketStart >= minAligned { mergedTail[b.bucketStart] = b }
+                for b in bufferedBuckets where b.bucketStart >= earliestBufferedMinute { mergedTail[b.bucketStart] = b }
                 buckets.append(contentsOf: mergedTail.values)
             }
         }
@@ -811,12 +834,12 @@ public final class StatsDatabase: @unchecked Sendable {
         var rows: [StatsSample] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             let t = sqlite3_column_int64(stmt, 0)
-            let cpuBP = sqlite3_column_int64(stmt, 1)
+            let cpuPercent = readOptionalInt64AsDouble(stmt, index: 1).map { $0 / 100.0 }
             let mem = UInt64(max(0, sqlite3_column_int64(stmt, 2)))
             rows.append(StatsSample(
                 containerID: containerID,
                 timestamp: Date(timeIntervalSince1970: TimeInterval(t)),
-                cpuPercent: Double(cpuBP) / 100.0,
+                cpuPercent: cpuPercent,
                 memoryUsageBytes: mem,
                 memoryLimitBytes: readOptionalUInt64(stmt, index: 3),
                 networkRxBytes: readOptionalUInt64(stmt, index: 4),
@@ -852,8 +875,8 @@ public final class StatsDatabase: @unchecked Sendable {
                 containerID: containerID,
                 bucketStart: sqlite3_column_int64(stmt, 0),
                 sampleCount: max(1, Int(sqlite3_column_int64(stmt, 1))),
-                cpuAvg: sqlite3_column_double(stmt, 2) / 100.0,
-                cpuMax: Double(sqlite3_column_int64(stmt, 3)) / 100.0,
+                cpuAvg: readOptionalDouble(stmt, index: 2).map { $0 / 100.0 },
+                cpuMax: readOptionalInt64AsDouble(stmt, index: 3).map { $0 / 100.0 },
                 memoryAvgBytes: UInt64(max(0, sqlite3_column_int64(stmt, 4))),
                 memoryMaxBytes: UInt64(max(0, sqlite3_column_int64(stmt, 5))),
                 memoryLimitBytes: readOptionalUInt64(stmt, index: 6),
@@ -886,8 +909,8 @@ public final class StatsDatabase: @unchecked Sendable {
                 containerID: containerID,
                 bucketStart: sqlite3_column_int64(stmt, 0),
                 sampleCount: max(1, Int(sqlite3_column_int64(stmt, 1))),
-                cpuAvg: Double(sqlite3_column_int64(stmt, 2)) / 100.0,
-                cpuMax: Double(sqlite3_column_int64(stmt, 3)) / 100.0,
+                cpuAvg: readOptionalInt64AsDouble(stmt, index: 2).map { $0 / 100.0 },
+                cpuMax: readOptionalInt64AsDouble(stmt, index: 3).map { $0 / 100.0 },
                 memoryAvgBytes: UInt64(max(0, sqlite3_column_int64(stmt, 4))),
                 memoryMaxBytes: UInt64(max(0, sqlite3_column_int64(stmt, 5))),
                 memoryLimitBytes: readOptionalUInt64(stmt, index: 6),
@@ -941,6 +964,16 @@ public final class StatsDatabase: @unchecked Sendable {
     private func bindText(_ stmt: OpaquePointer, index: Int32, value: String) {
         _ = value.withCString { cstr in
             sqlite3_bind_text(stmt, index, cstr, -1, Self.sqliteTransient)
+        }
+    }
+
+    private func bindOptionalCPUBasisPoints(_ stmt: OpaquePointer, index: Int32, percent: Double?) {
+        if let percent, percent.isFinite, percent >= 0 {
+            let bp = (percent * 100.0).rounded()
+            let clamped = bp >= Double(Int64.max) ? Int64.max : Int64(bp)
+            sqlite3_bind_int64(stmt, index, max(0, clamped))
+        } else {
+            sqlite3_bind_null(stmt, index)
         }
     }
 

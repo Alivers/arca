@@ -14,7 +14,8 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "dev.local.harbor.xpc-stats", qos: .utility)
     private var connection: xpc_connection_t?
-    private var deltaTracker = XPCStatsDeltaTracker()
+    /// Separate delta trackers per consumer so ~1.5 s Live reads never shorten the 10 s history loop's CPU window.
+    private var deltaTrackers: [StatsConsumer: XPCStatsDeltaTracker] = [:]
 
     public init(
         serviceName: String = XPCStatsProtocol.machServiceName,
@@ -31,35 +32,73 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
     }
 
     /// Reads stats for all requested container / node IDs concurrently over the single long-lived XPC connection.
-    public func readStats(ids: [String]) async throws -> [ContainerStats] {
+    /// Per-ID server errors (e.g. a container that stopped since the last list) are skipped so healthy containers
+    /// keep their partial results; transport/schema failures propagate to trigger CLI fallback.
+    public func readStats(ids: [String], consumer: StatsConsumer = .history) async throws -> [ContainerStats] {
         guard !ids.isEmpty else { return [] }
         if ids.count == 1 {
-            return [try await fetchOne(id: ids[0])]
+            do {
+                return [try await fetchOne(id: ids[0], consumer: consumer)]
+            } catch let error as XPCStatsError {
+                if case .serverError = error { return [] }
+                throw error
+            }
         }
 
         let order = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
-        var results: [(Int, ContainerStats)] = []
-        results.reserveCapacity(ids.count)
+        var succeeded: [(Int, ContainerStats)] = []
+        var transportFailure: XPCStatsError?
+        var timeoutFailure: XPCStatsError?
 
-        try await withThrowingTaskGroup(of: (Int, ContainerStats).self) { group in
+        await withTaskGroup(of: (Int, Result<ContainerStats, Error>).self) { group in
             for id in ids {
                 group.addTask { [self] in
-                    let row = try await self.fetchOne(id: id)
-                    return (order[id] ?? 0, row)
+                    do {
+                        let row = try await self.fetchOne(id: id, consumer: consumer)
+                        return (order[id] ?? 0, .success(row))
+                    } catch {
+                        return (order[id] ?? 0, .failure(error))
+                    }
                 }
             }
-            for try await item in group {
-                results.append(item)
+            for await (idx, outcome) in group {
+                switch outcome {
+                case .success(let row):
+                    succeeded.append((idx, row))
+                case .failure(let error):
+                    if let xpcError = error as? XPCStatsError {
+                        switch xpcError {
+                        case .serviceUnavailable, .unknownShape:
+                            if transportFailure == nil { transportFailure = xpcError }
+                        case .timeout:
+                            if timeoutFailure == nil { timeoutFailure = xpcError }
+                        case .serverError:
+                            // Stale/stopped container ID: skip without failing healthy siblings or latching fallback.
+                            break
+                        }
+                    }
+                }
             }
         }
-        return results.sorted { $0.0 < $1.0 }.map(\.1)
+
+        try Task.checkCancellation()
+        if let transportFailure {
+            throw transportFailure
+        }
+        if !succeeded.isEmpty {
+            return succeeded.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        if let timeoutFailure {
+            throw timeoutFailure
+        }
+        return []
     }
 
     /// Drops the current XPC connection and clears CPU delta baselines (e.g. after engine restart).
     public func reset() {
         queue.async { [self] in
             dropConnectionLocked(matching: nil)
-            deltaTracker.reset()
+            deltaTrackers.removeAll(keepingCapacity: false)
         }
     }
 
@@ -85,7 +124,7 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
         }
     }
 
-    private func fetchOne(id: String) async throws -> ContainerStats {
+    private func fetchOne(id: String, consumer: StatsConsumer) async throws -> ContainerStats {
         try Task.checkCancellation()
         let cancelBox = RequestCancelBox()
         return try await withTaskCancellationHandler {
@@ -95,7 +134,7 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
                         continuation.resume(throwing: CancellationError())
                         return
                     }
-                    sendLocked(id: id, allowReconnect: true, cancelBox: cancelBox) { result in
+                    sendLocked(id: id, consumer: consumer, allowReconnect: true, cancelBox: cancelBox) { result in
                         continuation.resume(with: result)
                     }
                 }
@@ -136,6 +175,7 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
 
     private func sendLocked(
         id: String,
+        consumer: StatsConsumer,
         allowReconnect: Bool,
         cancelBox: RequestCancelBox,
         completion: @escaping (Result<ContainerStats, Error>) -> Void
@@ -192,7 +232,7 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
                     || xpc_equal(reply, XPC_ERROR_CONNECTION_INVALID)
                 self.dropConnectionLocked(matching: conn)
                 if allowReconnect && isReconnectable && !cancelBox.cancelled {
-                    self.sendLocked(id: id, allowReconnect: false, cancelBox: cancelBox, completion: completion)
+                    self.sendLocked(id: id, consumer: consumer, allowReconnect: false, cancelBox: cancelBox, completion: completion)
                     return
                 }
                 let desc = Self.errorDescription(from: reply)
@@ -222,12 +262,26 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
             let payload = Data(bytes: rawPointer, count: length)
             do {
                 let decoded = try XPCStatsProtocol.decodeStatistics(payload, expectedID: id)
-                let withCPU = self.deltaTracker.apply(to: decoded, at: Date())
+                let withCPU = self.applyDeltaLocked(decoded, consumer: consumer, at: Date())
                 completion(.success(withCPU))
             } catch {
                 completion(.failure(error))
             }
         }
+    }
+
+    private func applyDeltaLocked(_ raw: ContainerStats, consumer: StatsConsumer, at now: Date) -> ContainerStats {
+        var tracker = deltaTrackers[consumer] ?? XPCStatsDeltaTracker()
+        // When Live starts for a container that `.history` already sampled, borrow a read-only baseline copy
+        // so Live's first tick gets an immediate CPU reading without disturbing `.history`'s 10 s baseline.
+        if consumer == .live,
+           tracker.baselines[raw.id] == nil,
+           let historyBaseline = deltaTrackers[.history]?.baselines[raw.id] {
+            tracker.seedBaseline(for: raw.id, baseline: historyBaseline)
+        }
+        let updated = tracker.apply(to: raw, at: now)
+        deltaTrackers[consumer] = tracker
+        return updated
     }
 
     private static func errorDescription(from errorObject: xpc_object_t) -> String {
