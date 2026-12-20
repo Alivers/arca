@@ -1738,6 +1738,9 @@ final class ArcaCoreTests {
         XCTAssertEqual(project.volume("cache")?.name, "my-app_cache")
         XCTAssertEqual(project.network("default")?.name, "my-app_default")
         XCTAssertTrue(project.warnings.contains { $0.contains("restart") })
+        let pg = try ComposeLoader.load(text: "services:\n  db: {image: postgres:17, volumes: [\"d:/var/lib/postgresql/data\"]}\nvolumes: {d: {}}\n",
+                                        file: "c.yaml", directory: "/w", projectName: "p", environment: [:], dotEnv: nil)
+        XCTAssertTrue(pg.warnings.contains { $0.contains("PGDATA") })
 
         // What 1.8.0 can't do is refused, not dropped.
         func refuses(_ service: String) {

@@ -433,7 +433,7 @@ final class LogFollowers: @unchecked Sendable {
         let cEnv = ProcessInfo.processInfo.environment.map { strdup($0.key + "=" + $0.value) } + [nil]
         defer { (cArgs + cEnv).forEach { free($0) } }
         var pid = pid_t()
-        let spawned = posix_spawn(&pid, executable, &actions, nil, cArgs, cEnv)
+        let spawned = withSpawnAttributes { posix_spawn(&pid, executable, &actions, $0, cArgs, cEnv) }
         close(fds[1])
         guard spawned == 0 else { close(fds[0]); return nil }
         return (pid, fds[0])

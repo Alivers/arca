@@ -43,7 +43,7 @@ func run(_ executable: String, _ argv: [String]) -> Int32 {
     let cEnv = environment.map { strdup($0.key + "=" + $0.value) } + [nil]
     defer { (cArgs + cEnv).forEach { free($0) } }
     var pid = pid_t()
-    let spawned = posix_spawn(&pid, executable, nil, nil, cArgs, cEnv)
+    let spawned = withSpawnAttributes { posix_spawn(&pid, executable, nil, $0, cArgs, cEnv) }
     guard spawned == 0 else { fail("could not run \(executable): \(String(cString: strerror(spawned)))", code: 127) }
     var status: Int32 = 0
     while waitpid(pid, &status, 0) == -1 {
@@ -52,6 +52,28 @@ func run(_ executable: String, _ argv: [String]) -> Int32 {
     // WIFEXITED / WEXITSTATUS / WTERMSIG, which Swift doesn't import as macros.
     let killedBy = status & 0x7f
     return killedBy == 0 ? (status >> 8) & 0xff : 128 + killedBy
+}
+
+/// Calls `body` with spawn attributes that give the child an empty signal mask and default SIGINT/SIGTERM
+/// handling. Without them a child spawned from a Swift concurrency thread inherits that thread's mask, where every
+/// signal is blocked, so Ctrl-C and SIGTERM never reach it.
+func withSpawnAttributes<T>(_ body: (UnsafePointer<posix_spawnattr_t>) -> T) -> T {
+    #if canImport(Darwin)
+    var attributes: posix_spawnattr_t?
+    #else
+    var attributes = posix_spawnattr_t()
+    #endif
+    posix_spawnattr_init(&attributes)
+    defer { posix_spawnattr_destroy(&attributes) }
+    var empty = sigset_t(), defaults = sigset_t()
+    sigemptyset(&empty)
+    sigemptyset(&defaults)
+    sigaddset(&defaults, SIGINT)
+    sigaddset(&defaults, SIGTERM)
+    posix_spawnattr_setsigmask(&attributes, &empty)
+    posix_spawnattr_setsigdefault(&attributes, &defaults)
+    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
+    return body(&attributes)
 }
 
 // MARK: docker

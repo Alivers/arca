@@ -689,6 +689,14 @@ public enum ComposeLoader {
             if let policy = service.pullPolicy, !["always", "missing", "if_not_present", "never", "build"].contains(policy) {
                 throw ArcaError.message("\(at).pull_policy \(policy) is not always, missing, never or build.")
             }
+            // Apple Container volumes are ext4 images, so their root holds lost+found, and postgres refuses to
+            // initialise a data folder that isn't empty.
+            if service.image?.lowercased().contains("postgres") == true,
+               service.mounts.contains(where: { if case .volume(_, "/var/lib/postgresql/data", _) = $0 { return true }; return false }),
+               !service.environment.contains(where: { $0.hasPrefix("PGDATA=") }) {
+                warn("\(at): postgres won't initialise /var/lib/postgresql/data on an Apple Container volume (its root holds lost+found); "
+                     + "add PGDATA: /var/lib/postgresql/data/pgdata to environment.")
+            }
             services.append(service)
         }
         // Dependencies must name services.
