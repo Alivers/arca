@@ -123,13 +123,14 @@ struct ContainerStatsView: View {
     let memoryLimitBytes: UInt64?
     let isClusterNode: Bool
 
-    init(container: ContainerRow) {
+    init(container: ContainerRow, initialRange: StatsTimeRange = .live) {
         self.targetID = container.id
         self.targetName = container.name
         self.running = container.running
         self.cpuCores = container.details?.cpus ?? StatsHistory.parseCPUs(from: container.status)
         self.memoryLimitBytes = container.details?.memoryLimitBytes
         self.isClusterNode = false
+        self._selectedRange = ViewState(initialValue: initialRange)
     }
 
     init(
@@ -138,7 +139,8 @@ struct ContainerStatsView: View {
         running: Bool,
         cpuCores: Int? = nil,
         memoryLimitBytes: UInt64? = nil,
-        isClusterNode: Bool = false
+        isClusterNode: Bool = false,
+        initialRange: StatsTimeRange = .live
     ) {
         self.targetID = id
         self.targetName = name
@@ -146,6 +148,7 @@ struct ContainerStatsView: View {
         self.cpuCores = cpuCores
         self.memoryLimitBytes = memoryLimitBytes
         self.isClusterNode = isClusterNode
+        self._selectedRange = ViewState(initialValue: initialRange)
     }
 
     private struct TargetKey: Hashable {
@@ -166,8 +169,7 @@ struct ContainerStatsView: View {
         let retention: StatsRetention
     }
 
-    @ViewState<StatsTimeRange> private var selectedRange: StatsTimeRange = .live
-    @ViewState<Bool> private var userChoseRange = false
+    @ViewState<StatsTimeRange> private var selectedRange: StatsTimeRange
     @ViewState<String> private var loadedTargetID = ""
     @ViewState<StatsSeries> private var historySeries: StatsSeries = .empty(range: .oneHour)
     @ViewState<StatsSeries> private var liveSeries: StatsSeries = .empty(range: .live)
@@ -225,7 +227,6 @@ struct ContainerStatsView: View {
         }
         .onChange(of: store.snapshotStatsRange) { _, overrideRange in
             guard SnapshotMode.isSampleMode, let overrideRange else { return }
-            userChoseRange = true
             hoverModel.clear()
             selectedRange = overrideRange
         }
@@ -315,8 +316,8 @@ struct ContainerStatsView: View {
         }()
 
         return HStack(spacing: 8) {
-            StatsRangePicker(selectedRange: $selectedRange) { _ in
-                userChoseRange = true
+            StatsRangePicker(selectedRange: $selectedRange) { range in
+                store.preferredStatsRange = range
                 hoverModel.clear()
             }
 
@@ -486,7 +487,7 @@ struct ContainerStatsView: View {
             if let latest = latestRecordedDate {
                 let rec = StatsTimeRange.recommendedHistoryRange(for: latest)
                 Button("Show \(rec.rawValue)") {
-                    userChoseRange = true
+                    store.preferredStatsRange = rec
                     selectedRange = rec
                 }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
@@ -517,7 +518,7 @@ struct ContainerStatsView: View {
                     .truncationMode(.tail)
                 if rec != selectedRange {
                     Button("Jump to \(rec.rawValue)") {
-                        userChoseRange = true
+                        store.preferredStatsRange = rec
                         selectedRange = rec
                     }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
@@ -919,6 +920,16 @@ struct ContainerStatsView: View {
         hoverModel.clear()
         liveFailure = nil
 
+        if SnapshotMode.isSampleMode, let overrideRange = store.snapshotStatsRange {
+            selectedRange = overrideRange
+        } else if running || store.preferredStatsRange?.usesHistory == true {
+            selectedRange = StatsTimeRange.resolve(
+                preferred: store.preferredStatsRange,
+                running: running,
+                latestRecordedDate: nil
+            )
+        }
+
         if targetChanged {
             liveSeries = .empty(range: .live)
             historySeries = .empty(range: selectedRange.usesHistory ? selectedRange : .oneHour)
@@ -931,18 +942,13 @@ struct ContainerStatsView: View {
         latestRecordedDate = latest
 
         if SnapshotMode.isSampleMode, let overrideRange = store.snapshotStatsRange {
-            userChoseRange = true
             selectedRange = overrideRange
-        } else if !userChoseRange {
-            if running {
-                selectedRange = .live
-            } else if let latest {
-                selectedRange = StatsTimeRange.recommendedHistoryRange(for: latest)
-            } else {
-                selectedRange = .oneHour
-            }
-        } else if !running && selectedRange == .live, let latest {
-            selectedRange = StatsTimeRange.recommendedHistoryRange(for: latest)
+        } else {
+            selectedRange = StatsTimeRange.resolve(
+                preferred: store.preferredStatsRange,
+                running: running,
+                latestRecordedDate: latest
+            )
         }
     }
 

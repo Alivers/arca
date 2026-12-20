@@ -1183,7 +1183,7 @@ struct CommandDropdownOverlay: View {
             }
             if hit.canShell {
                 Button("Shell") {
-                    store.focus(hit.id, subTab: .logsExec, forceTrace: true)
+                    store.focus(hit.id, subTab: .logsExec, rememberSubTab: false, forceTrace: true)
                     if case .container(let id) = hit.id, let c = store.containers.first(where: { $0.id == id }) {
                         store.openShell(c)
                     } else if case .clusterNode(_, let node) = hit.id {

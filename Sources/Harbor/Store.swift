@@ -368,6 +368,10 @@ struct SlowRefreshScope: OptionSet {
     var deckMode: DeckMode = .resource
     var deckHeight: DeckHeight = .std
     var deckSubTab: DeckSubTab = .logsExec
+    /// Last sub-tab explicitly chosen by the user; kept across targets that do not support it.
+    var preferredDeckSubTab: DeckSubTab? = nil
+    /// Last Stats range explicitly chosen by the user; kept across targets and temporary fallbacks.
+    var preferredStatsRange: StatsTimeRange? = nil
     /// The resource whose Logs + Exec sub-tab shows command output in place of its logs.
     /// Kept here, not in the view, so a Logs button can bring the logs back for the same target.
     var deckExecOutputTarget: SwitchboardResourceID?
@@ -409,7 +413,7 @@ struct SlowRefreshScope: OptionSet {
     /// Bumped by ⌘F / ⌘G / ⇧⌘G for the Deck pane on screen (Inspect search, log filter); see `find(_:)`.
     var findRequest = FindRequest()
     /// The Inspect JSON search text. Kept here, not in the pane, so it survives switching resources and sub-tabs
-    /// (clicking an image row opens Overview), and the same key can be compared image after image.
+    /// and the same key can be compared resource after resource.
     var inspectQuery = ""
     var hostPopoverOpen = false {
         didSet {
@@ -586,6 +590,8 @@ struct SlowRefreshScope: OptionSet {
         tracedTarget = nil
         deckMode = .resource
         deckSubTab = .logsExec
+        preferredDeckSubTab = nil
+        preferredStatsRange = nil
         deckHeight = .std
         topology = TopologyGraph.build(
             containers: containers,
@@ -834,7 +840,22 @@ struct SlowRefreshScope: OptionSet {
 
     // MARK: Focus, Tracing, Columns & Toasts
 
-    func focus(_ target: SwitchboardResourceID, subTab: DeckSubTab? = nil, forceTrace: Bool = false, noTrace: Bool = false) {
+    func selectDeckSubTab(_ tab: DeckSubTab) {
+        let resolved = SwitchboardDeckTab.resolve(requested: tab, preferred: preferredDeckSubTab, for: activeTarget)
+        deckSubTab = resolved
+        if activeTarget.supportedDeckTabs.contains(tab) {
+            preferredDeckSubTab = tab
+        }
+        if resolved == .logsExec { deckExecOutputTarget = nil }
+    }
+
+    func focus(
+        _ target: SwitchboardResourceID,
+        subTab: DeckSubTab? = nil,
+        rememberSubTab: Bool = true,
+        forceTrace: Bool = false,
+        noTrace: Bool = false
+    ) {
         activeTarget = target
         if !pinnedTabs.contains(target) {
             pinnedTabs.insert(target, at: 0)
@@ -842,12 +863,13 @@ struct SlowRefreshScope: OptionSet {
         }
         deckMode = .resource
         if deckHeight == .min { deckHeight = .std }
-        let supported = target.supportedDeckTabs
-        if let subTab, supported.contains(subTab) {
-            deckSubTab = subTab
-            if subTab == .logsExec { deckExecOutputTarget = nil }
-        } else {
-            deckSubTab = supported.first ?? .overview
+        let resolved = SwitchboardDeckTab.resolve(requested: subTab, preferred: preferredDeckSubTab, for: target)
+        deckSubTab = resolved
+        if let subTab, rememberSubTab, target.supportedDeckTabs.contains(subTab) {
+            preferredDeckSubTab = subTab
+        }
+        if let subTab, subTab == .logsExec, resolved == .logsExec {
+            deckExecOutputTarget = nil
         }
         if noTrace {
             traceActive = false
@@ -889,14 +911,15 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
-    /// Clicking or activating a network header opens its Overview and starts the network trace;
+    /// Clicking or activating a network header focuses the network (using the preferred sub-tab when supported,
+    /// otherwise falling back to Overview without overwriting the preference) and starts the network trace;
     /// activating the already-focused, already-traced network toggles trace off (preserving prior behavior).
     func selectNetwork(_ name: String) {
         let target = SwitchboardResourceID.network(name)
         if traceActive && tracedTarget == target && deckMode == .resource && activeTarget == target {
             clearTrace()
         } else {
-            focus(target, subTab: .overview, forceTrace: true)
+            focus(target, forceTrace: true)
         }
     }
 
@@ -916,9 +939,7 @@ struct SlowRefreshScope: OptionSet {
         if activeTarget == target {
             let next = pinnedTabs.first ?? .engine
             activeTarget = next
-            if !next.supportedDeckTabs.contains(deckSubTab) {
-                deckSubTab = next.supportedDeckTabs.first ?? .overview
-            }
+            deckSubTab = SwitchboardDeckTab.resolve(preferred: preferredDeckSubTab, for: next)
             if tracedTarget == target { clearTrace() }
         }
     }
@@ -1011,8 +1032,7 @@ struct SlowRefreshScope: OptionSet {
     /// a focused output text view (job output), else ⌘F focuses ⌘K. Ignored while another window (Settings) is key.
     func find(_ command: FindCommand) {
         if let main = mainWindow, let key = NSApp.keyWindow, key !== main, key.sheetParent !== main { return }
-        let tabs = activeTarget.supportedDeckTabs
-        let subTab = tabs.contains(deckSubTab) ? deckSubTab : (tabs.first ?? .overview)
+        let subTab = SwitchboardDeckTab.resolve(requested: deckSubTab, preferred: preferredDeckSubTab, for: activeTarget)
         if sheet == nil, deckMode == .resource, subTab == .inspect || subTab == .logsExec {
             if deckHeight == .min { deckHeight = .std }
             findRequest = FindRequest(serial: findRequest.serial + 1, command: command)
@@ -1251,7 +1271,7 @@ struct SlowRefreshScope: OptionSet {
         if !tabs.contains(.engine) { tabs.append(.engine) }
         pinnedTabs = Array(tabs.prefix(5))
         activeTarget = pinnedTabs.first ?? .engine
-        deckSubTab = activeTarget.hasLiveLogs ? .logsExec : .overview
+        deckSubTab = SwitchboardDeckTab.resolve(preferred: preferredDeckSubTab, for: activeTarget)
     }
 
     private func recordContainerTransitions(old: [ContainerRow], new: [ContainerRow]) {
@@ -2335,7 +2355,7 @@ struct SlowRefreshScope: OptionSet {
         case .openLogs(let target):
             focus(target, subTab: .logsExec, forceTrace: true)
         case .openShell(let target):
-            focus(target, subTab: .logsExec, forceTrace: true)
+            focus(target, subTab: .logsExec, rememberSubTab: false, forceTrace: true)
             switch target {
             case .container(let id):
                 if let c = containers.first(where: { $0.id == id }) {
@@ -2414,7 +2434,7 @@ struct SlowRefreshScope: OptionSet {
                 runNow()
             }
         case .blockedClusterNodeLifecycle(let cluster, let node, let verb):
-            focus(.clusterNode(cluster: cluster, node: node), subTab: .logsExec, forceTrace: true)
+            focus(.clusterNode(cluster: cluster, node: node), subTab: .logsExec, rememberSubTab: false, forceTrace: true)
             showToast("Apple Container does not allow '\(verb)' on cluster node \(node) — opened logs instead")
         }
     }
