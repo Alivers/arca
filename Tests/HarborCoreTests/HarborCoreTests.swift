@@ -611,6 +611,22 @@ final class HarborCoreTests {
         XCTAssertTrue(TopologyGraph.build(containers: [plainAgentNamed]).agentContextJSON(for: "grafana-agent").contains("\"actor\" : \"human\""))
         XCTAssertTrue(TopologyGraph.build(containers: [plainAgentNamed], markedAgentIDs: ["grafana-agent"]).agentContextJSON(for: "grafana-agent").contains("\"actor\" : \"agent\""))
 
+        // Lease detection by label: a positive `harbor.ttl` alone marks an agent; zero, negative or malformed TTLs
+        // don't; `harbor.actor=human` wins over agent labels unless the user marked the container.
+        func actor(_ labels: [String: String], marked: Set<String> = []) -> String? {
+            var details = ContainerDetails(); details.labels = labels
+            let row = ContainerRow(id: "x", name: "x", image: "alpine", state: "running", status: "", ports: "", details: details)
+            let json = TopologyGraph.build(containers: [row], markedAgentIDs: marked).agentContextJSON(for: "x")
+            let root = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+            return (root?["container"] as? [String: Any])?["actor"] as? String
+        }
+        for ttl in ["15m", "900", " 2H ", "1d", "45s"] { XCTAssertEqual(actor(["harbor.ttl": ttl]), "agent") }
+        for ttl in ["0", "-5m", "bad", "5x", ""] { XCTAssertEqual(actor(["harbor.ttl": ttl]), "human") }
+        XCTAssertEqual(actor(["harbor.agent": "codex"]), "agent")
+        XCTAssertEqual(actor(["harbor.actor": " Agent "]), "agent")
+        XCTAssertEqual(actor(["harbor.actor": "human", "harbor.agent": "codex", "harbor.ttl": "15m"]), "human")
+        XCTAssertEqual(actor(["harbor.actor": "human"], marked: ["x"]), "agent")
+
         // Default bridge network attachments do not pollute sharedNeighbors.
         var defaultA = ContainerDetails(); defaultA.networks = [ContainerDetails.Network(name: "default", address: "192.168.64.2")]
         var defaultB = ContainerDetails(); defaultB.networks = [ContainerDetails.Network(name: "default", address: "192.168.64.3")]
@@ -618,7 +634,9 @@ final class HarborCoreTests {
             ContainerRow(id: "a", name: "a", image: "alpine", state: "running", status: "", ports: "", portMappings: [], details: defaultA),
             ContainerRow(id: "b", name: "b", image: "alpine", state: "running", status: "", ports: "", portMappings: [], details: defaultB)
         ])
-        XCTAssertTrue(defaultGraph.agentContextJSON(for: "a").contains("\"sharedNeighbors\" : [\n\n    ]"))
+        let defaultRoot = (try? JSONSerialization.jsonObject(with: Data(defaultGraph.agentContextJSON(for: "a").utf8))) as? [String: Any]
+        let defaultNeighbors = (defaultRoot?["container"] as? [String: Any])?["sharedNeighbors"] as? [String]
+        XCTAssertEqual(defaultNeighbors, [])
     }
     func testSwitchboardParsers() throws {
         let dfJSON = #"{"containers":{"active":1,"reclaimable":537321472,"sizeInBytes":537321472,"total":2},"images":{"active":1,"reclaimable":1530474496,"sizeInBytes":1949888512,"total":4},"volumes":{"active":1,"reclaimable":0,"sizeInBytes":1048576,"total":1}}"#
@@ -1504,7 +1522,7 @@ final class HarborCoreTests {
         XCTAssertEqual(bucket.memoryAvgBytes, 140_000_000)
         XCTAssertEqual(bucket.memoryMaxBytes, 160_000_000)
         XCTAssertEqual(bucket.memoryLimitBytes, 512_000_000)
-        // First rate: (16000-10000)/6 = 1000, second rate: (28000-16000)/6 = 2000 -> avg 1500, max 2000
+        // First rate: (16000-10000)/6 = 1000, second rate: (28000-16000)/6 = 2000 -> avg 1500
         XCTAssertEqual(bucket.netRxRateAvg, 1_500)
         XCTAssertEqual(bucket.netTxRateAvg, 500)
         XCTAssertEqual(bucket.blockReadRateAvg, 750)
