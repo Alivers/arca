@@ -2,18 +2,18 @@
 import PackageDescription
 
 let package = Package(
-    name: "Harbor",
+    name: "Arca",
     platforms: [.macOS("27.0")],
     products: [
-        .executable(name: "Harbor", targets: ["Harbor"]),
-        // The optional Terminal `docker` (build, push, tag → container); bundled into Harbor.app by build-app.sh.
-        .executable(name: "harbor-docker", targets: ["HarborDocker"])
+        .executable(name: "Arca", targets: ["Arca"]),
+        // The optional Terminal `docker` (build, push, tag → container); bundled into Arca.app by build-app.sh.
+        .executable(name: "arca-docker", targets: ["ArcaDocker"])
     ],
     targets: [
-        .target(name: "HarborCore"),
-        .executableTarget(name: "Harbor", dependencies: ["HarborCore"]),
-        .executableTarget(name: "HarborDocker", dependencies: ["HarborCore"]),
-        .executableTarget(name: "HarborChecks", dependencies: ["HarborCore"], path: "Tests/HarborCoreTests")
+        .target(name: "ArcaCore"),
+        .executableTarget(name: "Arca", dependencies: ["ArcaCore"]),
+        .executableTarget(name: "ArcaDocker", dependencies: ["ArcaCore"]),
+        .executableTarget(name: "ArcaChecks", dependencies: ["ArcaCore"], path: "Tests/ArcaCoreTests")
     ],
     swiftLanguageModes: [.v5]
 )

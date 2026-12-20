@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Generates Harbor's Spatial Optics app icon and writes Resources/AppIcon.icns.
+"""Generates Arca's Spatial Optics app icon and writes Resources/AppIcon.icns.
 
 Uses macOS native Swift + CoreGraphics/CoreImage/ImageIO with zero third-party
 Python dependencies. Run with `--png` to also export a side-by-side preview sheet
-to `/tmp/harbor-icon-preview.png` (or `--png <path>`).
+to `/tmp/arca-icon-preview.png` (or `--png <path>`).
 """
 import os
 import subprocess
@@ -146,7 +146,7 @@ func renderMaster() -> CGImage {
     drawRadialGlow(ctx, center: pt(512, 785), radius: 340, color: (45, 212, 191), peakAlpha: 0.16)
     drawRadialGlow(ctx, center: pt(340, 75), radius: 640, color: (224, 234, 255), peakAlpha: 0.13)
 
-    // Subtle perspective harbor floor vignette at bottom quarter
+    // Subtle perspective floor vignette at bottom quarter
     ctx.saveGState()
     drawLinearGradient(
         ctx,
@@ -157,12 +157,12 @@ func renderMaster() -> CGImage {
     )
     ctx.restoreGState()
 
-    // 4. Harbor water reflection + calm horizon beam under the floating container
+    // 4. Water reflection + calm horizon beam under the floating container
     drawRadialGlow(ctx, center: pt(512, 732), radius: 195, color: (2, 4, 12), peakAlpha: 0.72)
     drawRadialGlow(ctx, center: pt(512, 765), radius: 220, color: (56, 189, 248), peakAlpha: 0.25)
     drawRadialGlow(ctx, center: pt(455, 760), radius: 160, color: (124, 108, 246), peakAlpha: 0.20)
 
-    // Primary razor-clean luminous harbor horizon reflection
+    // Primary razor-clean luminous horizon reflection
     ctx.saveGState()
     let mainBeamRect = CGRect(x: 205, y: canvasPt - 763.5, width: 614, height: 4.0)
     ctx.clip(to: mainBeamRect)
@@ -501,11 +501,11 @@ def main():
         if idx + 1 < len(sys.argv) and not sys.argv[idx + 1].startswith("-"):
             preview_arg = sys.argv[idx + 1]
         else:
-            preview_arg = "/tmp/harbor-icon-preview.png"
+            preview_arg = "/tmp/arca-icon-preview.png"
 
     env = os.environ.copy()
     env.setdefault("TMPDIR", "/tmp")
-    env.setdefault("CLANG_MODULE_CACHE_PATH", "/tmp/harbor-modcache")
+    env.setdefault("CLANG_MODULE_CACHE_PATH", "/tmp/arca-modcache")
 
     with tempfile.NamedTemporaryFile("w", suffix=".swift", delete=False, dir="/tmp") as f:
         f.write(SWIFT_RENDERER)
