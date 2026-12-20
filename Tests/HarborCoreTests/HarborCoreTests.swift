@@ -3267,6 +3267,80 @@ final class HarborCoreTests {
         #endif
     }
 
+    func testDeckTabsCloseWhenResourcesAreGone() {
+        // 1) Inventory: unknown lists and singleton targets never count as gone; images match docker.io spellings.
+        let empty = SwitchboardInventory()
+        for target: SwitchboardResourceID in [.engine, .builder, .dns, .registry(""), .container("a"), .volume("v"), .machine("m")] {
+            XCTAssertNil(empty.contains(target))
+        }
+        let inv = SwitchboardInventory(
+            containers: ["web"], images: ["docker.io/library/postgres:17"], hasUnusedImages: false,
+            networks: ["default"], volumes: ["pgdata"], clusters: ["dev": ["dev-control-plane", "dev-worker-1"]],
+            machines: ["ubuntu"], registries: ["ghcr.io"]
+        )
+        XCTAssertEqual(inv.contains(.container("web")), true)
+        XCTAssertEqual(inv.contains(.container("gone")), false)
+        XCTAssertEqual(inv.contains(.image("postgres:17")), true)
+        XCTAssertEqual(inv.contains(.image("postgres:16")), false)
+        XCTAssertEqual(inv.contains(.unusedImages), false)
+        XCTAssertEqual(inv.contains(.network("backend")), false)
+        XCTAssertEqual(inv.contains(.volume("pgdata")), true)
+        XCTAssertEqual(inv.contains(.cluster("dev")), true)
+        XCTAssertEqual(inv.contains(.clusterNode(cluster: "dev", node: "dev-worker-1")), true)
+        XCTAssertEqual(inv.contains(.clusterNode(cluster: "dev", node: "dev-worker-2")), false)
+        XCTAssertEqual(inv.contains(.clusterNode(cluster: "prod", node: "prod-control-plane")), false)
+        XCTAssertEqual(inv.contains(.machine("fedora")), false)
+        XCTAssertEqual(inv.contains(.registry("ghcr.io")), true)
+        XCTAssertEqual(inv.contains(.registry("docker.io")), false)
+        XCTAssertNil(inv.contains(.registry("")))
+        XCTAssertNil(inv.contains(.engine))
+
+        // 2) Merging keeps lists the newer pass did not read.
+        let merged = inv.merging(SwitchboardInventory(containers: []))
+        XCTAssertEqual(merged.contains(.container("web")), false)
+        XCTAssertEqual(merged.contains(.volume("pgdata")), true)
+
+        // 3) Tracker: a resource seen since pinning closes on the first read without it; failed reads and
+        //    resources that are only stopped (still listed) never close anything.
+        var tracker = SwitchboardDeckTabTracker()
+        let tabs: [SwitchboardResourceID] = [.container("web"), .container("db"), .volume("pgdata"), .engine]
+        XCTAssertEqual(tracker.gone(among: tabs, in: SwitchboardInventory(containers: ["web", "db"], volumes: ["pgdata"])), [])
+        XCTAssertEqual(tracker.gone(among: tabs, in: SwitchboardInventory()), [])
+        XCTAssertEqual(tracker.gone(among: tabs, in: SwitchboardInventory(volumes: ["pgdata"])), [])
+        XCTAssertEqual(tracker.gone(among: tabs, in: SwitchboardInventory(containers: ["web"], volumes: [])), [.container("db"), .volume("pgdata")])
+
+        // 4) A resource never listed since pinning (an old Changes entry, a create not listed yet) needs two reads in a row.
+        tracker.reset(.container("new"))
+        let withNew: [SwitchboardResourceID] = [.container("new"), .container("web")]
+        XCTAssertEqual(tracker.gone(among: withNew, in: SwitchboardInventory(containers: ["web"])), [])
+        XCTAssertEqual(tracker.gone(among: withNew, in: SwitchboardInventory()), [])
+        XCTAssertEqual(tracker.gone(among: withNew, in: SwitchboardInventory(containers: ["web"])), [.container("new")])
+        tracker.reset(.container("late"))
+        let withLate: [SwitchboardResourceID] = [.container("late")]
+        XCTAssertEqual(tracker.gone(among: withLate, in: SwitchboardInventory(containers: [])), [])
+        XCTAssertEqual(tracker.gone(among: withLate, in: SwitchboardInventory(containers: ["late"])), [])
+        XCTAssertEqual(tracker.gone(among: withLate, in: SwitchboardInventory(containers: [])), [.container("late")])
+
+        // 5) Re-pinning forgets an earlier sighting, so a re-created name gets the unseen grace again.
+        tracker.reset(.container("web"))
+        XCTAssertEqual(tracker.gone(among: [.container("web")], in: SwitchboardInventory(containers: ["web"])), [])
+        tracker.reset(.container("web"))
+        XCTAssertEqual(tracker.gone(among: [.container("web")], in: SwitchboardInventory(containers: [])), [])
+
+        // 6) Closing: the active tab hands over to its right neighbour, else the left one, else the engine tab.
+        let row: [SwitchboardResourceID] = [.container("a"), .container("b"), .container("c"), .engine]
+        var next = SwitchboardDeckTabs.close([.container("b")], pinned: row, active: .container("b"))
+        XCTAssertEqual(next.pinned, [.container("a"), .container("c"), .engine]); XCTAssertEqual(next.active, .container("c"))
+        next = SwitchboardDeckTabs.close([.container("b"), .container("c"), .engine], pinned: row, active: .container("b"))
+        XCTAssertEqual(next.pinned, [.container("a")]); XCTAssertEqual(next.active, .container("a"))
+        next = SwitchboardDeckTabs.close([.container("a")], pinned: row, active: .container("c"))
+        XCTAssertEqual(next.pinned, [.container("b"), .container("c"), .engine]); XCTAssertEqual(next.active, .container("c"))
+        next = SwitchboardDeckTabs.close(Set(row), pinned: row, active: .container("a"))
+        XCTAssertEqual(next.pinned, [.engine]); XCTAssertEqual(next.active, .engine)
+        next = SwitchboardDeckTabs.close([.container("x")], pinned: row, active: .network("default"))
+        XCTAssertEqual(next.pinned, row); XCTAssertEqual(next.active, .network("default"))
+    }
+
     func testSwitchboardDeckTabAndStatsRangeResolution() {
         // 1) No preference falls back to the resource's first supported tab (or .overview for empty lists).
         XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: nil, for: .container("web")), .logsExec)
@@ -3641,6 +3715,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testSwitchboardDeckTabAndStatsRangeResolution()
         suite.testValueMemoAndVisualContextResolution()
         suite.testPreparedStatsSeriesFilteringScalesAndEvents()
-        print("PASS: 59 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Harbor-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events")
+        suite.testDeckTabsCloseWhenResourcesAreGone()
+        print("PASS: 60 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Harbor-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events")
     }
 }
