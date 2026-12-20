@@ -1317,7 +1317,7 @@ final class ArcaCoreTests {
             try Data(name.utf8).write(to: folders.legacy.appendingPathComponent(name))
         }
         XCTAssertEqual(try LegacyMigration.migrateSupportFolder(from: folders.legacy, to: folders.current),
-                       ["stats.sqlite", "stats.sqlite-shm", "stats.sqlite-wal"])
+                       ["stats.sqlite-shm", "stats.sqlite-wal", "stats.sqlite"])
         XCTAssertFalse(fm.fileExists(atPath: folders.legacy.path))
         XCTAssertEqual(try String(contentsOf: folders.current.appendingPathComponent("stats.sqlite-wal"), encoding: .utf8), "stats.sqlite-wal")
         // An Arca database that already exists is never replaced.
@@ -1326,6 +1326,20 @@ final class ArcaCoreTests {
         XCTAssertEqual(try LegacyMigration.migrateSupportFolder(from: folders.legacy, to: folders.current), [])
         XCTAssertEqual(try String(contentsOf: folders.current.appendingPathComponent("stats.sqlite"), encoding: .utf8), "stats.sqlite")
         XCTAssertTrue(fm.fileExists(atPath: folders.legacy.appendingPathComponent("stats.sqlite").path))
+        // A move that stopped halfway (the -wal already moved, the database not yet) finishes on the next launch,
+        // and a leftover -wal with no database beside it is replaced by the old database's own.
+        try fm.removeItem(at: folders.current)
+        try fm.createDirectory(at: folders.current, withIntermediateDirectories: true)
+        try Data("stale".utf8).write(to: folders.current.appendingPathComponent("stats.sqlite-wal"))
+        try Data("wal".utf8).write(to: folders.legacy.appendingPathComponent("stats.sqlite-wal"))
+        try Data("notes".utf8).write(to: folders.current.appendingPathComponent("notes.txt"))
+        try Data("old notes".utf8).write(to: folders.legacy.appendingPathComponent("notes.txt"))
+        XCTAssertEqual(try LegacyMigration.migrateSupportFolder(from: folders.legacy, to: folders.current),
+                       ["stats.sqlite-wal", "stats.sqlite"])
+        XCTAssertEqual(try String(contentsOf: folders.current.appendingPathComponent("stats.sqlite"), encoding: .utf8), "old")
+        XCTAssertEqual(try String(contentsOf: folders.current.appendingPathComponent("stats.sqlite-wal"), encoding: .utf8), "wal")
+        XCTAssertEqual(try String(contentsOf: folders.current.appendingPathComponent("notes.txt"), encoding: .utf8), "notes")
+        XCTAssertTrue(fm.fileExists(atPath: folders.legacy.appendingPathComponent("notes.txt").path))
 
         // A Terminal docker link to the old helper still counts as the app's own, so it can be replaced.
         XCTAssertEqual(DockerCommand.helperName, "arca-cli")
@@ -1339,6 +1353,12 @@ final class ArcaCoreTests {
         XCTAssertEqual(DockerCommand.installTarget(home: "/Users/me", isWritableFolder: { _ in true },
                                                    linkTarget: { $0 == "/opt/homebrew/bin/docker" ? "/Applications/Harbor.app/Contents/MacOS/harbor-docker" : nil },
                                                    exists: { $0 == "/opt/homebrew/bin/docker" }), "/opt/homebrew/bin/docker")
+        // A second, older link to harbor-docker on PATH is not "the real docker": it would pass the command back.
+        let mixed = ["/opt/homebrew/bin/docker": "/Applications/Arca.app/Contents/MacOS/arca-docker",
+                     "/Users/me/.local/bin/docker": "/Applications/Harbor.app/Contents/MacOS/harbor-docker",
+                     "/usr/local/bin/docker": "/Applications/Docker.app/Contents/Resources/bin/docker"]
+        XCTAssertEqual(DockerCommand.realDocker(path: "/opt/homebrew/bin:/Users/me/.local/bin:/usr/local/bin",
+                                                isExecutable: { mixed[$0] != nil }, resolve: { mixed[$0] ?? $0 }), "/usr/local/bin/docker")
     }
 
     func testDockerCommandRoutes() throws {

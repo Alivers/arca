@@ -84,13 +84,14 @@ public enum DockerCommand {
         return ["image", "tag"] + arguments
     }
 
-    /// The `docker` to hand other subcommands to: the first on `PATH` that is not this helper.
+    /// The `docker` to hand other subcommands to: the first on `PATH` that is not this helper (or the legacy one).
     public static func realDocker(path: String, isExecutable: (String) -> Bool = FileManager.default.isExecutableFile(atPath:),
                                   resolve: (String) -> String = { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }) -> String? {
         for dir in path.split(separator: ":").map(String.init) where !dir.isEmpty {
             let candidate = dir + "/docker"
             guard isExecutable(candidate) else { continue }
-            if isArcaExecutable(resolve(candidate)) { continue }
+            // Skip older helpers too: they would hand the command back to this one, and round they would go.
+            if isOurs(resolve(candidate)) { continue }
             return candidate
         }
         return nil
