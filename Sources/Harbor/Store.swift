@@ -1973,7 +1973,7 @@ struct SlowRefreshScope: OptionSet {
             networkName: networkName,
             range: range,
             revision: statsHistoryRevision,
-            memberIDs: memberIDs,
+            memberIDs: memberIDs.sorted(),
             sampleMode: SnapshotMode.isSampleMode
         )
         return networkTrafficCache[key]
@@ -1989,7 +1989,8 @@ struct SlowRefreshScope: OptionSet {
             networkName: networkName,
             range: range,
             revision: statsHistoryRevision,
-            memberIDs: members.map(\.id),
+            // Sorted: callers list members in different orders (`containers(on:)` sorts by state and name).
+            memberIDs: members.map(\.id).sorted(),
             sampleMode: SnapshotMode.isSampleMode
         )
         if let cached = networkTrafficCache[cacheKey] {
@@ -2032,6 +2033,8 @@ struct SlowRefreshScope: OptionSet {
     }
 
     private func storeNetworkTrafficCache(_ summary: NetworkTrafficSummary, for key: NetworkTrafficCacheKey) {
+        // A query that started before a newer stats batch must not wipe the newer revision's entries.
+        if key.revision < networkTrafficCacheRevision { return }
         if networkTrafficCacheRevision != key.revision {
             networkTrafficCacheRevision = key.revision
             networkTrafficCache.removeAll(keepingCapacity: true)
