@@ -1051,6 +1051,15 @@ private struct DeckLogsAndExecSplit: View {
 // MARK: - Sub-Tab 2: Overview (Masked Env Toggle + Mounts + Connected Neighbors)
 
 private struct DeckOverviewPane: View {
+    private struct OverviewRow: Identifiable {
+        let key: String
+        let value: String
+        var valueColor: Color = .sbInk
+        var meterFraction: Double? = nil
+        var helpText: String? = nil
+        var id: String { key }
+    }
+
     @Environment(Store.self) private var store
     let target: SwitchboardResourceID
     @ViewState<Bool> private var showEnvValues = false
@@ -1078,8 +1087,8 @@ private struct DeckOverviewPane: View {
                         Spacer(minLength: 0)
                     }
                     .frame(height: 22)
-                    ForEach(leftRows(for: target), id: \.0) { row in
-                        overviewKVRow(key: row.0, value: row.1, valueColor: row.2)
+                    ForEach(leftRows(for: target)) { row in
+                        overviewRowView(row)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1113,6 +1122,19 @@ private struct DeckOverviewPane: View {
                             }
                             .padding(.vertical, 3)
                             .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+                        }
+                    } else if case .network(let netName) = target {
+                        let members = store.containers(on: netName)
+                        if members.isEmpty {
+                            Text("No containers attached to \(netName).")
+                                .font(SBFont.secondary)
+                                .foregroundStyle(Color.sbInk2)
+                        } else {
+                            VStack(spacing: 0) {
+                                ForEach(members) { ctr in
+                                    NetworkMemberRow(container: ctr, networkName: netName)
+                                }
+                            }
                         }
                     } else if case .registry = target, !store.registries.isEmpty {
                         ForEach(store.registries) { reg in
@@ -1189,22 +1211,48 @@ private struct DeckOverviewPane: View {
         .onChange(of: target) { _, _ in showEnvValues = false }
     }
 
-    private func overviewKVRow(key: String, value: String, valueColor: Color = .sbInk) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text(key)
-                .font(SBFont.secondary)
-                .foregroundStyle(Color.sbInk2)
-                .frame(width: 100, alignment: .leading)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Text(value)
-                .font(SBFont.mono)
-                .foregroundStyle(valueColor)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    @ViewBuilder
+    private func overviewRowView(_ row: OverviewRow) -> some View {
+        let base = HStack(alignment: .top, spacing: 8) {
+            HStack(spacing: 4) {
+                Text(row.key)
+                    .font(SBFont.secondary)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if row.helpText != nil {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(Color.sbInk2)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(width: 100, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(row.value)
+                    .font(SBFont.mono)
+                    .foregroundStyle(row.valueColor)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityHint(row.helpText ?? "")
+                if let fraction = row.meterFraction {
+                    SBUsageBar(fraction: fraction)
+                }
+            }
         }
         .padding(.vertical, 4)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+
+        if let helpText = row.helpText {
+            base.help(helpText)
+        } else {
+            base
+        }
+    }
+
+    private func overviewKVRow(key: String, value: String, valueColor: Color = .sbInk) -> some View {
+        overviewRowView(OverviewRow(key: key, value: value, valueColor: valueColor))
     }
 
     private func hasEnv(for target: SwitchboardResourceID) -> Bool {
@@ -1217,72 +1265,109 @@ private struct DeckOverviewPane: View {
         switch target {
         case .container: "Limits & environment"
         case .volume: "Mounts & driver"
+        case .network: "Members"
         case .unusedImages: "Unreferenced images"
         default: "Configuration"
         }
     }
 
-    private func leftRows(for target: SwitchboardResourceID) -> [(String, String, Color)] {
+    private func leftRows(for target: SwitchboardResourceID) -> [OverviewRow] {
         let name = store.displayName(for: target)
         switch target {
         case .container(let id):
             guard store.engine.isRunning, let c = store.containers.first(where: { $0.id == id }) else {
-                return [("name", name, .sbInk), ("kind", "CTR", .sbInk), ("state", store.engine.isRunning ? "stopped" : "unknown", .sbInk2)]
+                return [
+                    .init(key: "name", value: name),
+                    .init(key: "kind", value: "CTR"),
+                    .init(key: "state", value: store.engine.isRunning ? "stopped" : "unknown", valueColor: .sbInk2)
+                ]
             }
             let net = c.details?.networks.first
             return [
-                ("name", c.name, .sbInk),
-                ("kind", "CTR", .sbInk),
-                ("state", c.state, c.running ? .sbOk : (SwitchboardFault.isFaultedState(c.state) ? .sbBad : .sbInk2)),
-                ("address", net?.address.isEmpty == false ? net!.address : "—", .sbInk),
-                ("network", net?.name ?? "default", .sbInk),
-                ("platform", c.details?.platform.isEmpty == false ? c.details!.platform : "linux/arm64", .sbInk2)
+                .init(key: "name", value: c.name),
+                .init(key: "kind", value: "CTR"),
+                .init(key: "state", value: c.state, valueColor: c.running ? .sbOk : (SwitchboardFault.isFaultedState(c.state) ? .sbBad : .sbInk2)),
+                .init(key: "address", value: net?.address.isEmpty == false ? net!.address : "—"),
+                .init(key: "network", value: net?.name ?? "default"),
+                .init(key: "platform", value: c.details?.platform.isEmpty == false ? c.details!.platform : "linux/arm64", valueColor: .sbInk2)
             ]
         case .volume(let vName):
             let summary = store.volumeSummaries.first { $0.volume.name == vName }
             let driverParts = [summary?.volume.driver, summary?.volume.format].compactMap { $0 }.filter { !$0.isEmpty }
             let kindLabel = driverParts.isEmpty ? "VOL" : "VOL (\(driverParts.joined(separator: " / ")))"
             return [
-                ("name", vName, .sbInk),
-                ("kind", kindLabel, .sbInk),
-                ("status", summary?.isMounted == true ? "mounted" : "unused", summary?.isMounted == true ? .sbOk : .sbInk2),
-                ("summary", summary?.mountSummary ?? "—", .sbInk),
-                ("size", summary?.volume.sizeLabel ?? "—", .sbInk)
+                .init(key: "name", value: vName),
+                .init(key: "kind", value: kindLabel),
+                .init(key: "status", value: summary?.isMounted == true ? "mounted" : "unused", valueColor: summary?.isMounted == true ? .sbOk : .sbInk2),
+                .init(key: "summary", value: summary?.mountSummary ?? "—"),
+                .init(
+                    key: "used",
+                    value: summary?.volume.usageSummary ?? "—",
+                    valueColor: summary?.volume.usedBytes != nil ? .sbInk : .sbInk2,
+                    meterFraction: summary?.volume.usageFraction,
+                    helpText: VolumeRecord.allocatedBlocksNote
+                )
+            ]
+        case .network(let netName):
+            let net = store.effectiveNetworks.first { $0.name == netName }
+            let leaseCount = net.map(store.ipv4Leases(on:)) ?? 0
+            let ipsUsedValue: String = {
+                if let total = net?.usableIPv4Hosts { return "\(leaseCount) / \(total)" }
+                return "\(leaseCount)"
+            }()
+            let ipv6Text = net?.ipv6Subnet.isEmpty == false ? net!.ipv6Subnet : "—"
+            let pluginText = net?.plugin.isEmpty == false ? net!.plugin : "—"
+            let createdText = net?.creationDate?.formatted(date: .abbreviated, time: .shortened) ?? "—"
+            let builtin = net?.isBuiltin ?? (netName == "default")
+            return [
+                .init(key: "mode", value: net?.mode.isEmpty == false ? net!.mode : "—"),
+                .init(key: "IPv4 subnet", value: net?.subnet.isEmpty == false ? net!.subnet : "—"),
+                .init(key: "gateway", value: net?.gateway.isEmpty == false ? net!.gateway : "—"),
+                .init(key: "IPv6 subnet", value: ipv6Text, valueColor: ipv6Text == "—" ? .sbInk2 : .sbInk),
+                .init(
+                    key: "IPs used",
+                    value: ipsUsedValue,
+                    valueColor: .sbInk,
+                    meterFraction: net?.ipPoolFraction(used: leaseCount)
+                ),
+                .init(key: "created", value: createdText, valueColor: .sbInk2),
+                .init(key: "plugin", value: pluginText, valueColor: .sbInk2),
+                .init(key: "builtin", value: builtin ? "yes" : "no", valueColor: .sbInk2)
             ]
         case .image(let ref):
             let img = store.images.first { ImageReference.sameImage($0.reference, ref) }
             return [
-                ("reference", img?.reference ?? ref, .sbInk),
-                ("kind", "IMG", .sbInk),
-                ("size", img?.size ?? "—", .sbInk),
-                ("digest", ImageReference.shortDigest(img?.digest ?? ""), .sbInk2),
-                ("created", img?.created?.formatted(date: .abbreviated, time: .shortened) ?? "—", .sbInk2)
+                .init(key: "reference", value: img?.reference ?? ref),
+                .init(key: "kind", value: "IMG"),
+                .init(key: "size", value: img?.size ?? "—"),
+                .init(key: "digest", value: ImageReference.shortDigest(img?.digest ?? ""), valueColor: .sbInk2),
+                .init(key: "created", value: img?.created?.formatted(date: .abbreviated, time: .shortened) ?? "—", valueColor: .sbInk2)
             ]
         case .engine:
             return [
-                ("runtime", "Apple Container", .sbInk),
-                ("version", store.installedVersion ?? "—", .sbInk),
-                ("state", store.engine.isRunning ? "running" : "stopped", store.engine.isRunning ? .sbOk : .sbBad),
-                ("host", store.systemStatus?.hostOS ?? "macOS 27", .sbInk2),
-                ("cli", store.config.container, .sbInk2)
+                .init(key: "runtime", value: "Apple Container"),
+                .init(key: "version", value: store.installedVersion ?? "—"),
+                .init(key: "state", value: store.engine.isRunning ? "running" : "stopped", valueColor: store.engine.isRunning ? .sbOk : .sbBad),
+                .init(key: "host", value: store.systemStatus?.hostOS ?? "macOS 27", valueColor: .sbInk2),
+                .init(key: "cli", value: store.config.container, valueColor: .sbInk2)
             ]
         case .builder:
             let b = store.engine.isRunning ? store.builderStatus : nil
             let bState = store.engine.isRunning ? (b?.state ?? "stopped") : "unknown"
             return [
-                ("name", b?.id ?? "buildkit", .sbInk),
-                ("kind", "BLD (BuildKit)", .sbInk),
-                ("state", bState, b?.running == true ? .sbOk : .sbInk2),
-                ("resources", b.map { "\($0.cpus) CPU · \(SystemDiskUsage.formatCompact($0.memoryBytes))" } ?? "—", .sbInk),
-                ("image", b?.image ?? "—", .sbInk2),
+                .init(key: "name", value: b?.id ?? "buildkit"),
+                .init(key: "kind", value: "BLD (BuildKit)"),
+                .init(key: "state", value: bState, valueColor: b?.running == true ? .sbOk : .sbInk2),
+                .init(key: "resources", value: b.map { "\($0.cpus) CPU · \(SystemDiskUsage.formatCompact($0.memoryBytes))" } ?? "—"),
+                .init(key: "image", value: b?.image ?? "—", valueColor: .sbInk2),
                 b?.running == true && b?.debug == true
-                    ? ("debug", "on · pprof \(b?.ip ?? ""):10000 · BuildKit :10001 · no auth", Color.sbWarn)
-                    : ("debug", store.builderDebugDefault ? "on at next start ([build] debug)" : "off", Color.sbInk2)
+                    ? .init(key: "debug", value: "on · pprof \(b?.ip ?? ""):10000 · BuildKit :10001 · no auth", valueColor: .sbWarn)
+                    : .init(key: "debug", value: store.builderDebugDefault ? "on at next start ([build] debug)" : "off", valueColor: .sbInk2)
             ]
         default:
             return [
-                ("name", name, .sbInk),
-                ("kind", target.code, .sbInk)
+                .init(key: "name", value: name),
+                .init(key: "kind", value: target.code)
             ]
         }
     }
@@ -1365,6 +1450,64 @@ private struct DeckOverviewPane: View {
         default:
             EmptyView()
         }
+    }
+}
+
+private struct NetworkMemberRow: View {
+    @Environment(Store.self) private var store
+    let container: ContainerRow
+    let networkName: String
+    @ViewState<Bool> private var hovering = false
+    @FocusState private var rowFocused: Bool
+
+    var body: some View {
+        let id = SwitchboardResourceID.container(container.id)
+        let attachment = container.details?.networks.first { $0.name == networkName }
+        let ipv4 = attachment?.address.isEmpty == false ? attachment!.address : "—"
+        let mac = attachment?.macAddress ?? ""
+        let hostname = attachment?.hostname ?? ""
+        let secondaryParts = [mac, hostname].filter { !$0.isEmpty }
+        let spokenParts = [container.name, container.state, ipv4 == "—" ? nil : ipv4, mac.isEmpty ? nil : mac, hostname.isEmpty ? nil : hostname].compactMap { $0 }
+
+        Button {
+            store.focus(id, forceTrace: true)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    SBStatusGlyph(status: store.statusKind(for: id), size: 7.5, decorative: true)
+                    Text(container.name)
+                        .font(SBFont.rowName)
+                        .foregroundStyle(Color.sbInk)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text(ipv4)
+                        .font(SBFont.monoSmall)
+                        .foregroundStyle(ipv4 == "—" ? Color.sbInk2 : Color.sbInk)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                if !secondaryParts.isEmpty {
+                    Text(secondaryParts.joined(separator: " · "))
+                        .font(SBFont.monoSmall)
+                        .foregroundStyle(Color.sbInk2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.leading, 13.5)
+                }
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
+            .background(hovering ? Color.sbHover : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .sbFocusRing(rowFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .focused($rowFocused)
+        .focusEffectDisabled()
+        .accessibilityLabel(spokenParts.joined(separator: ", "))
+        .onHover { hovering = $0 }
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
     }
 }
 

@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 // MARK: - Apple Container 1.8.0 JSON & Table Resource Parsers
 
@@ -113,14 +118,90 @@ public struct SystemStatusInfo: Equatable, Sendable {
 /// One network from `container network list --format json` (or table fallback).
 public struct NetworkRecord: Identifiable, Hashable, Sendable {
     public var name: String
+    /// IPv4 CIDR subnet (from `status.ipv4Subnet` or `configuration.subnet`).
     public var subnet: String
+    /// IPv4 gateway address (from `status.ipv4Gateway`).
     public var gateway: String
+    /// IPv6 CIDR subnet (from `status.ipv6Subnet` or `configuration.subnetV6`).
+    public var ipv6Subnet: String
     public var mode: String
     public var isBuiltin: Bool
+    public var creationDate: Date?
+    public var plugin: String
+    public var labels: [String: String]
+    public var options: [String: String]
     public var id: String { name }
 
-    public init(name: String, subnet: String = "", gateway: String = "", mode: String = "nat", isBuiltin: Bool = false) {
-        self.name = name; self.subnet = subnet; self.gateway = gateway; self.mode = mode; self.isBuiltin = isBuiltin
+    public var ipv4Subnet: String { subnet }
+    public var ipv4Gateway: String { gateway }
+
+    /// Container addresses the engine can hand out in the IPv4 subnet. Apple Container's network service allocates
+    /// from `lower + 2` with `upper - lower - 3` slots (`DefaultNetworkService`), so a /24 holds 252: the network
+    /// address, the gateway (`.1`), `.254` and the broadcast address are never leased.
+    /// Nil when the IPv4 subnet is missing or malformed, or holds no container addresses (narrower than `/29`).
+    public var usableIPv4Hosts: Int? { Self.usableIPv4Hosts(for: subnet) }
+
+    public static func usableIPv4Hosts(for cidr: String) -> Int? {
+        guard let (_, prefix) = parseIPv4CIDR(cidr), (1...29).contains(prefix) else { return nil }
+        let total = UInt64(1) << UInt64(32 - prefix)
+        return Int(total - 4)
+    }
+
+    /// IPv4 addresses the engine currently leases on this network. The network service gives each running attachment
+    /// an address and takes it back when the container stops, so stopped members do not count. Cluster nodes are
+    /// hidden from `container list`, so running nodes whose address lies in this subnet are added.
+    public func ipv4LeaseCount(containers: [ContainerRow], clusters: [ClusterRecord]) -> Int {
+        let attached = containers.filter { ctr in
+            guard ctr.running else { return false }
+            let nets = ctr.details?.networks.map(\.name) ?? []
+            return nets.isEmpty ? name == "default" : nets.contains(name)
+        }.count
+        guard let (base, prefix) = Self.parseIPv4CIDR(subnet) else { return attached }
+        let mask: UInt32 = prefix == 0 ? 0 : ~UInt32(0) << UInt32(32 - prefix)
+        let nodes = clusters.flatMap(\.nodes).filter { node in
+            node.running && node.addresses.contains { address in
+                Self.parseIPv4(String(address.split(separator: "/").first ?? "")).map { $0 & mask == base & mask } ?? false
+            }
+        }.count
+        return attached + nodes
+    }
+
+    /// Parses `a.b.c.d/p` into the address value and prefix length (0...32).
+    static func parseIPv4CIDR(_ cidr: String) -> (UInt32, Int)? {
+        let parts = cidr.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, let address = parseIPv4(String(parts[0])),
+              !parts[1].isEmpty, parts[1].allSatisfy({ $0.isASCII && $0.isNumber }),
+              let prefix = Int(parts[1]), (0...32).contains(prefix) else { return nil }
+        return (address, prefix)
+    }
+
+    static func parseIPv4(_ text: String) -> UInt32? {
+        let octets = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4 else { return nil }
+        var value: UInt32 = 0
+        for octet in octets {
+            guard !octet.isEmpty, octet.allSatisfy({ $0.isASCII && $0.isNumber }), let byte = UInt8(octet) else { return nil }
+            value = value << 8 | UInt32(byte)
+        }
+        return value
+    }
+
+    public func ipPoolLabel(used: Int) -> String? {
+        guard let total = usableIPv4Hosts else { return nil }
+        return "\(max(0, used))/\(total) IPs"
+    }
+
+    public func ipPoolFraction(used: Int) -> Double? {
+        guard let total = usableIPv4Hosts, total > 0 else { return nil }
+        return min(1, max(0, Double(max(0, used)) / Double(total)))
+    }
+
+    public init(name: String, subnet: String = "", gateway: String = "", ipv6Subnet: String = "",
+                mode: String = "nat", isBuiltin: Bool = false, creationDate: Date? = nil,
+                plugin: String = "", labels: [String: String] = [:], options: [String: String] = [:]) {
+        self.name = name; self.subnet = subnet; self.gateway = gateway; self.ipv6Subnet = ipv6Subnet
+        self.mode = mode; self.isBuiltin = isBuiltin; self.creationDate = creationDate
+        self.plugin = plugin; self.labels = labels; self.options = options
     }
 
     public static func parseJSON(_ json: String) throws -> [NetworkRecord] {
@@ -132,11 +213,22 @@ public struct NetworkRecord: Identifiable, Hashable, Sendable {
             let status = row["status"] as? [String: Any] ?? [:]
             guard let name = (row["id"] as? String) ?? (config["name"] as? String) else { return nil }
             let labels = config["labels"] as? [String: String] ?? [:]
-            let subnet = (status["ipv4Subnet"] as? String) ?? (config["subnet"] as? String) ?? ""
-            let gateway = (status["ipv4Gateway"] as? String) ?? ""
+            let subnet = (status["ipv4Subnet"] as? String) ?? (config["ipv4Subnet"] as? String) ?? (config["subnet"] as? String) ?? ""
+            let gateway = (status["ipv4Gateway"] as? String) ?? (config["ipv4Gateway"] as? String) ?? ""
+            let ipv6Subnet = (status["ipv6Subnet"] as? String) ?? (config["ipv6Subnet"] as? String) ?? (config["subnetV6"] as? String) ?? ""
             let mode = (config["mode"] as? String) ?? "nat"
+            let created = NativeParser.date(config["creationDate"] ?? row["creationDate"])
+            let plugin = (config["plugin"] as? String)
+                ?? ((config["pluginInfo"] as? [String: Any])?["plugin"] as? String)
+                ?? ""
+            // `NetworkConfiguration.options` is `[String: String]` in Apple Container 1.8.0.
+            let options = (config["options"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
             let builtin = labels["com.apple.container.resource.role"] == "builtin" || name == "default"
-            return NetworkRecord(name: name, subnet: subnet, gateway: gateway, mode: mode, isBuiltin: builtin)
+            return NetworkRecord(
+                name: name, subnet: subnet, gateway: gateway, ipv6Subnet: ipv6Subnet,
+                mode: mode, isBuiltin: builtin, creationDate: created,
+                plugin: plugin, labels: labels, options: options
+            )
         }
     }
 
@@ -159,14 +251,102 @@ public struct VolumeRecord: Identifiable, Hashable, Sendable {
     public var driver: String
     public var format: String
     public var source: String
-    public var sizeBytes: Int64?
+    /// Configured capacity (`configuration.sizeInBytes`, default 512 GiB sparse image).
+    public var capacityBytes: Int64?
+    /// Real allocated bytes of the backing block file (`source`), or nil when unknown/unreadable.
+    public var usedBytes: Int64?
     public var options: [String]
     public var labels: [String: String]
     public var id: String { name }
 
-    public var sizeLabel: String {
-        if let sizeBytes, sizeBytes > 0 { return SystemDiskUsage.formatCompact(sizeBytes) }
-        return driver.isEmpty ? "local" : driver
+    public static let allocatedBlocksNote = "Allocated blocks of the volume image; deleting files inside the container does not shrink it."
+
+    // Unit policy (consistent with Apple Container CLI and macOS):
+    // - Allocated disk usage (`usedBytes`) uses decimal `.file` units to match `container system df`, Finder,
+    //   and `ImageRow.size` (e.g., an empty 512 GiB ext4 image's ~37.9M allocated bytes prints as `37.9 MB`).
+    // - Configured capacity (`capacityBytes`) uses binary `.binary` units because `container volume create -s`
+    //   and the default 512 GiB sparse image (`549,755,813,888` bytes) are power-of-two sizes, matching container
+    //   memory formatting in `NativeParser` (so `549,755,813,888` prints as `512 GB`).
+    // - `usageFraction` divides raw `Int64` byte counts directly, independent of display formatting.
+
+    /// Formats allocated disk usage matching `container system df` (decimal `.file` units, `0 B` for zero).
+    public static func formatUsedBytes(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "0 B" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    /// Formats configured sparse volume capacity (binary `.binary` units so 512 GiB prints as `512 GB`).
+    public static func formatCapacityBytes(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "0 B" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary)
+    }
+
+    /// Row label showing real allocated usage (e.g. `1.2 GB`), falling back to `—` — never to capacity.
+    public var usedLabel: String {
+        usedBytes.map(Self.formatUsedBytes) ?? "—"
+    }
+
+    public var capacityLabel: String? {
+        capacityBytes.flatMap { $0 > 0 ? Self.formatCapacityBytes($0) : nil }
+    }
+
+    /// Deck overview usage summary (e.g. `1.2 GB of 512 GB`).
+    public var usageSummary: String {
+        switch (usedBytes, capacityLabel) {
+        case (let used?, let cap?): return "\(Self.formatUsedBytes(used)) of \(cap)"
+        case (let used?, nil): return Self.formatUsedBytes(used)
+        case (nil, let cap?): return "— of \(cap)"
+        case (nil, nil): return "—"
+        }
+    }
+
+    public var usageFraction: Double? {
+        guard let used = usedBytes, let cap = capacityBytes, cap > 0 else { return nil }
+        return min(1, max(0, Double(used) / Double(cap)))
+    }
+
+    /// Total known allocated bytes across `volumes`, or nil if no volume has a known allocated size.
+    public static func totalUsedBytes(in volumes: [VolumeRecord]) -> Int64? {
+        var total: Int64 = 0
+        var anyKnown = false
+        for vol in volumes {
+            if let used = vol.usedBytes {
+                total += max(0, used)
+                anyKnown = true
+            }
+        }
+        return anyKnown ? total : nil
+    }
+
+    /// Allocated size on disk for a volume's block image (`totalFileAllocatedSizeKey`, fallback `fileAllocatedSizeKey`),
+    /// matching Apple Container's `system df` and `volume prune`. Returns nil when unreadable or unknown.
+    public static func allocatedBytes(atPath path: String) -> Int64? {
+        guard !path.isEmpty, FileManager.default.isReadableFile(atPath: path) else { return nil }
+        #if canImport(Darwin)
+        let url = URL(fileURLWithPath: path)
+        guard let values = try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey]) else {
+            return nil
+        }
+        if let total = values.totalFileAllocatedSize { return Int64(total) }
+        if let file = values.fileAllocatedSize { return Int64(file) }
+        return nil
+        #else
+        var st = stat()
+        guard stat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return Int64(st.st_blocks) * 512
+        #endif
+    }
+
+    /// Populates `usedBytes` for each volume from its `source` path using `reader` (call off the main thread).
+    public static func withAllocatedSizes(
+        _ volumes: [VolumeRecord],
+        reader: (String) -> Int64? = VolumeRecord.allocatedBytes(atPath:)
+    ) -> [VolumeRecord] {
+        volumes.map { vol in
+            var copy = vol
+            copy.usedBytes = vol.source.isEmpty ? nil : reader(vol.source)
+            return copy
+        }
     }
 
     /// Volumes section heading derived from the volume drivers reported by `container volume list`.
@@ -179,10 +359,11 @@ public struct VolumeRecord: Identifiable, Hashable, Sendable {
         return "VOLUMES"
     }
 
-    public init(name: String, driver: String = "local", format: String = "", source: String = "", sizeBytes: Int64? = nil,
+    public init(name: String, driver: String = "local", format: String = "", source: String = "",
+                capacityBytes: Int64? = nil, usedBytes: Int64? = nil,
                 options: [String] = [], labels: [String: String] = [:]) {
         self.name = name; self.driver = driver; self.format = format; self.source = source
-        self.sizeBytes = sizeBytes; self.options = options; self.labels = labels
+        self.capacityBytes = capacityBytes; self.usedBytes = usedBytes; self.options = options; self.labels = labels
     }
 
     public static func parseJSON(_ json: String) throws -> [VolumeRecord] {
@@ -196,7 +377,7 @@ public struct VolumeRecord: Identifiable, Hashable, Sendable {
             let driver = (row["driver"] as? String) ?? (row["format"] as? String) ?? "local"
             let format = (row["format"] as? String) ?? ""
             let source = (row["source"] as? String) ?? ""
-            let size = (row["sizeInBytes"] as? NSNumber)?.int64Value ?? (row["size"] as? NSNumber)?.int64Value
+            let capacity = (row["sizeInBytes"] as? NSNumber)?.int64Value ?? (row["size"] as? NSNumber)?.int64Value
             let options: [String]
             if let dict = row["options"] as? [String: String] {
                 options = dict.keys.sorted().map { "\($0)=\(dict[$0] ?? "")" }
@@ -204,7 +385,7 @@ public struct VolumeRecord: Identifiable, Hashable, Sendable {
                 options = row["options"] as? [String] ?? []
             }
             let labels = row["labels"] as? [String: String] ?? [:]
-            return VolumeRecord(name: name, driver: driver, format: format, source: source, sizeBytes: size, options: options, labels: labels)
+            return VolumeRecord(name: name, driver: driver, format: format, source: source, capacityBytes: capacity, options: options, labels: labels)
         }
     }
 
@@ -633,29 +814,92 @@ public struct SwitchboardVolumeSummary: Equatable, Sendable {
 
 /// Partitions OCI images into active (referenced by a container, builder, or cluster) and unused (grouped behind one row).
 public struct SwitchboardImageCatalog: Equatable, Sendable {
+    public struct ContainerUser: Hashable, Sendable {
+        public var name: String
+        public var state: String
+        public var running: Bool { state.lowercased() == "running" }
+
+        public init(name: String, state: String) {
+            self.name = name; self.state = state
+        }
+    }
+
     public struct ActiveEntry: Identifiable, Equatable, Sendable {
         public var image: ImageRow
-        public var containerUsers: [String]
+        public var containers: [ContainerUser]
         public var usedByCluster: Bool
+        public var clusterRunning: Bool
         public var usedByBuilder: Bool
+        public var builderRunning: Bool
         public var id: String { image.id }
+
+        public var containerUsers: [String] { containers.map(\.name) }
+        public var runningCount: Int { containers.filter(\.running).count }
+        public var stoppedCount: Int { containers.count - runningCount }
+
+        /// True when the active usage represented by the chip (cluster, user containers, or builder) is running.
+        /// Matches the exact precedence of `chipLabel` and `usageAccessibilityLabel` so LED color and spoken state agree.
+        public var hasRunningUser: Bool {
+            if usedByCluster { return clusterRunning }
+            if !containers.isEmpty { return runningCount > 0 }
+            if usedByBuilder { return builderRunning }
+            return false
+        }
+
+        /// Compact text shown inside the in-use capsule chip next to the LED dot (`3`, `builder`, `k8s`).
+        public var chipLabel: String {
+            if usedByCluster { return "k8s" }
+            if !containers.isEmpty { return "\(containers.count)" }
+            if usedByBuilder { return "builder" }
+            return "in use"
+        }
+
+        public var isNumericChip: Bool {
+            !usedByCluster && !containers.isEmpty
+        }
+
+        /// Spoken summary for VoiceOver so running vs stopped state is communicated in words, not LED color alone.
+        public var usageAccessibilityLabel: String {
+            if usedByCluster {
+                return "Kubernetes cluster, \(clusterRunning ? "running" : "stopped")"
+            }
+            if !containers.isEmpty {
+                let countWord = containers.count == 1 ? "1 container" : "\(containers.count) containers"
+                if runningCount == 0 {
+                    return containers.count == 1 ? "1 container, stopped" : "\(countWord), all stopped"
+                }
+                if runningCount == containers.count {
+                    return containers.count == 1 ? "1 container, running" : "\(countWord), all running"
+                }
+                return "\(countWord), \(runningCount) running"
+            }
+            if usedByBuilder {
+                return "BuildKit builder, \(builderRunning ? "running" : "stopped")"
+            }
+            return hasRunningUser ? "in use, running" : "in use, stopped"
+        }
 
         public var usageLabel: String {
             if usedByCluster { return "k8s" }
-            if !containerUsers.isEmpty {
-                return containerUsers.count == 1 ? "×1" : "×\(containerUsers.count)"
+            if !containers.isEmpty {
+                return containers.count == 1 ? "×1" : "×\(containers.count)"
             }
             if usedByBuilder { return "builder" }
             return "in use"
         }
 
+        /// Lists containers and their runtime states (plus builder/cluster usage) for hover tooltips and search.
         public var usageDetail: String {
             var parts: [String] = []
-            if !containerUsers.isEmpty {
-                parts.append(containerUsers.count == 1 ? "1 container (\(containerUsers[0]))" : "\(containerUsers.count) containers")
+            if !containers.isEmpty {
+                parts.append(containers.map { "\($0.name) (\($0.state.lowercased()))" }.joined(separator: ", "))
             }
-            if usedByCluster { parts.append("Kubernetes cluster") }
-            if usedByBuilder { parts.append("BuildKit builder") }
+            if usedByCluster {
+                parts.append("Kubernetes cluster (\(clusterRunning ? "running" : "stopped"))")
+            }
+            if usedByBuilder {
+                parts.append("BuildKit builder (\(builderRunning ? "running" : "stopped"))")
+            }
             return parts.isEmpty ? "in use" : parts.joined(separator: " · ")
         }
     }
@@ -666,13 +910,33 @@ public struct SwitchboardImageCatalog: Equatable, Sendable {
     public static func build(images: [ImageRow], containers: [ContainerRow], clusters: [ClusterRecord], builder: BuilderStatus?) -> SwitchboardImageCatalog {
         var active: [ActiveEntry] = []
         var unused: [ImageRow] = []
+        let anyClusterRunning = clusters.contains { $0.runningNodes > 0 }
 
         for img in images {
-            let users = containers.filter { ImageReference.sameImage($0.image, img.reference) }.map(\.name)
-            let isBuilderImg = builder.map { !$0.image.isEmpty && ImageReference.sameImage($0.image, img.reference) } ?? false
+            let matching = containers.filter { ImageReference.sameImage($0.image, img.reference) }
+            let builderCtrs = matching.filter { ctr in
+                ctr.details?.labels["com.apple.container.resource.role"] == "builder"
+                    || (builder.map { ctr.id == $0.id } ?? false)
+            }
+            let isBuilderImg = (builder.map { !$0.image.isEmpty && ImageReference.sameImage($0.image, img.reference) } ?? false)
+                || !builderCtrs.isEmpty
+            let isBuilderRunning = (builder?.running ?? false) || builderCtrs.contains(where: \.running)
+            let userContainers = matching
+                .filter { ctr in
+                    !(isBuilderImg && (ctr.details?.labels["com.apple.container.resource.role"] == "builder"
+                        || (builder.map { ctr.id == $0.id } ?? false)))
+                }
+                .map { ContainerUser(name: $0.name, state: $0.state) }
             let isClusterImg = !clusters.isEmpty && img.repository.lowercased().contains("kindest/node")
-            if !users.isEmpty || isBuilderImg || isClusterImg {
-                active.append(ActiveEntry(image: img, containerUsers: users, usedByCluster: isClusterImg, usedByBuilder: isBuilderImg))
+            if !userContainers.isEmpty || isBuilderImg || isClusterImg {
+                active.append(ActiveEntry(
+                    image: img,
+                    containers: userContainers,
+                    usedByCluster: isClusterImg,
+                    clusterRunning: isClusterImg && anyClusterRunning,
+                    usedByBuilder: isBuilderImg,
+                    builderRunning: isBuilderImg && isBuilderRunning
+                ))
             } else {
                 unused.append(img)
             }
