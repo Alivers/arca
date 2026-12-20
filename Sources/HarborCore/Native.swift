@@ -107,7 +107,8 @@ public enum NativeParser {
             // The CLI reports the Unix epoch when no variant records a creation time.
             let created = date(config["creationDate"]).flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
             return ImageRow(reference: reference, repository: repository, tag: tag, digest: digest,
-                            size: size > 0 ? ByteCountFormatter.string(fromByteCount: size, countStyle: .file) : "—", created: created)
+                            size: size > 0 ? ByteCountFormatter.string(fromByteCount: size, countStyle: .file) : "—",
+                            sizeBytes: size > 0 ? size : nil, created: created)
         }
     }
     /// `image list --format json`. Since 1.8.0 the CLI leaves out images it cannot read, logs a

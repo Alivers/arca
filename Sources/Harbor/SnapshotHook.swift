@@ -47,6 +47,8 @@ struct SnapshotSamplePayload {
     var registries: [RegistryRecord]
     var dnsDomains: [DNSDomainRecord]
     var diskUsage: SystemDiskUsage
+    var bundleSizes: [String: Int64] = [:]
+    var hostDisk: HostDiskCapacity? = nil
     var liveMetrics: [String: ContainerMetricSample]
     var changes: [ChangeEvent]
     var pinnedTabs: [SwitchboardResourceID]
@@ -183,6 +185,21 @@ enum SnapshotSampleData {
                     cpus: 1,
                     memoryLimitBytes: 256 * 1_048_576
                 )
+            ),
+            ContainerRow(
+                id: "seed-job",
+                name: "seed-job",
+                image: "web-api:dev",
+                state: "stopped",
+                status: "1 CPU · 256 MB",
+                ports: "",
+                details: details(
+                    nets: [.init(name: "backend", address: "", gateway: "192.168.65.1", hostname: "seed-job")],
+                    mounts: [],
+                    cmd: ["./seed", "--fixtures"],
+                    cpus: 1,
+                    memoryLimitBytes: 256 * 1_048_576
+                )
             )
         ]
 
@@ -214,19 +231,21 @@ enum SnapshotSampleData {
         let volumes: [VolumeRecord] = [
             VolumeRecord(name: "pgdata", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/pgdata/volume.img", capacityBytes: defaultCapacity, usedBytes: 1_240_000_000),
             VolumeRecord(name: "app-config", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/app-config/volume.img", capacityBytes: defaultCapacity, usedBytes: 24_576),
-            VolumeRecord(name: "build-cache", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/build-cache/volume.img", capacityBytes: defaultCapacity, usedBytes: 628_000_000),
+            VolumeRecord(name: "scratch-export", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/scratch-export/volume.img", capacityBytes: defaultCapacity, usedBytes: 628_000_000),
             VolumeRecord(name: "tmp-scratch", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/tmp-scratch/volume.img", capacityBytes: defaultCapacity, usedBytes: 12_582_912)
         ]
 
         let images: [ImageRow] = [
-            ImageRow(reference: "web-api:dev", repository: "web-api", tag: "dev", digest: "sha256:8f41c9a2e011", size: "182M", created: now.addingTimeInterval(-900)),
-            ImageRow(reference: "postgres:17", repository: "postgres", tag: "17", digest: "sha256:2d94e1b0a781", size: "438M", created: now.addingTimeInterval(-86_400 * 5)),
-            ImageRow(reference: "caddy:2.9-alpine", repository: "caddy", tag: "2.9-alpine", digest: "sha256:5e21a4b891c2", size: "48M", created: now.addingTimeInterval(-86_400 * 4)),
-            ImageRow(reference: "kindest/node:v1.32.2", repository: "kindest/node", tag: "v1.32.2", digest: "sha256:91e74fa311b0", size: "1.0G", created: now.addingTimeInterval(-86_400 * 8)),
-            // Unused images grouped behind one dashed row
-            ImageRow(reference: "node:20-alpine", repository: "node", tag: "20-alpine", digest: "sha256:aa1209fe8812", size: "148M", created: now.addingTimeInterval(-86_400 * 24)),
-            ImageRow(reference: "golang:1.23", repository: "golang", tag: "1.23", digest: "sha256:bb3410dc9923", size: "812M", created: now.addingTimeInterval(-86_400 * 31)),
-            ImageRow(reference: "python:3.12-slim", repository: "python", tag: "3.12-slim", digest: "sha256:cc5621ba7734", size: "490M", created: now.addingTimeInterval(-86_400 * 19))
+            ImageRow(reference: "web-api:dev", repository: "web-api", tag: "dev", digest: "sha256:8f41c9a2e011", size: "182 MB", sizeBytes: 182_000_000, created: now.addingTimeInterval(-900)),
+            ImageRow(reference: "postgres:17", repository: "postgres", tag: "17", digest: "sha256:2d94e1b0a781", size: "438 MB", sizeBytes: 438_000_000, created: now.addingTimeInterval(-86_400 * 5)),
+            ImageRow(reference: "caddy:2.9-alpine", repository: "caddy", tag: "2.9-alpine", digest: "sha256:5e21a4b891c2", size: "48 MB", sizeBytes: 48_000_000, created: now.addingTimeInterval(-86_400 * 4)),
+            ImageRow(reference: "kindest/node:v1.32.2", repository: "kindest/node", tag: "v1.32.2", digest: "sha256:91e74fa311b0", size: "1.02 GB", sizeBytes: 1_020_000_000, created: now.addingTimeInterval(-86_400 * 8)),
+            ImageRow(reference: "ghcr.io/apple/container-builder-shim/builder:0.13.3", repository: "ghcr.io/apple/container-builder-shim/builder", tag: "0.13.3", digest: "sha256:3b129e0f44a0", size: "260 MB", sizeBytes: 260_000_000, created: now.addingTimeInterval(-86_400 * 10)),
+            // Unused & dangling images
+            ImageRow(reference: "golang:1.23", repository: "golang", tag: "1.23", digest: "sha256:bb3410dc9923", size: "812 MB", sizeBytes: 812_000_000, created: now.addingTimeInterval(-86_400 * 31)),
+            ImageRow(reference: "python:3.12-slim", repository: "python", tag: "3.12-slim", digest: "sha256:cc5621ba7734", size: "490 MB", sizeBytes: 490_000_000, created: now.addingTimeInterval(-86_400 * 19)),
+            ImageRow(reference: "web-api@sha256:7c90e1f4ab2190cd", repository: "web-api", tag: "<none>", digest: "sha256:7c90e1f4ab2190cd", size: "176 MB", sizeBytes: 176_000_000, created: now.addingTimeInterval(-86_400 * 6)),
+            ImageRow(reference: "node:20-alpine", repository: "node", tag: "20-alpine", digest: "sha256:aa1209fe8812", size: "148 MB", sizeBytes: 148_000_000, created: now.addingTimeInterval(-86_400 * 24))
         ]
 
         let clusters: [ClusterRecord] = [
@@ -266,11 +285,28 @@ enum SnapshotSampleData {
             ip: "192.168.64.2"
         )
 
+        let bundleSizes: [String: Int64] = [
+            "web-api": 210_000_000,
+            "postgres": 320_000_000,
+            "billing-svc": 140_000_000,
+            "caddy-proxy": 62_000_000,
+            "queue-worker": 95_000_000,
+            "db-migrate": 134_000_000,
+            "seed-job": 78_000_000,
+            "buildkit": 1_800_000_000,
+            "cluster-dev": 480_000_000,
+            "cluster-dev-worker-1": 310_000_000,
+            "cluster-dev-worker-2": 210_000_000,
+            "ubuntu-dev": 190_000_000,
+            "fedora-arm": 110_000_000
+        ]
+
         let disk = SystemDiskUsage(
-            containers: .init(total: 6, active: 4, sizeInBytes: 940_000_000, reclaimable: 210_000_000),
-            images: .init(total: 7, active: 4, sizeInBytes: 3_120_000_000, reclaimable: 1_450_000_000),
-            volumes: .init(total: 4, active: 2, sizeInBytes: 1_880_000_000, reclaimable: 640_000_000)
+            containers: .init(total: 13, active: 8, sizeInBytes: 4_139_000_000, reclaimable: 627_000_000),
+            images: .init(total: 9, active: 5, sizeInBytes: 3_180_000_000, reclaimable: 1_510_000_000),
+            volumes: .init(total: 4, active: 2, sizeInBytes: 1_880_607_488, reclaimable: 640_582_912)
         )
+        let hostDisk = HostDiskCapacity(availableBytes: 182_000_000_000, totalBytes: 994_000_000_000)
 
         let metrics: [String: ContainerMetricSample] = [
             "web-api": .init(cpuPercent: 27, memoryBytes: 184_000_000, history: [18, 22, 26, 21, 29, 24, 31, 27]),
@@ -328,6 +364,8 @@ enum SnapshotSampleData {
             registries: [RegistryRecord(hostname: "ghcr.io", username: "dev")],
             dnsDomains: [DNSDomainRecord(domain: "container.local")],
             diskUsage: disk,
+            bundleSizes: bundleSizes,
+            hostDisk: hostDisk,
             liveMetrics: metrics,
             changes: changes,
             pinnedTabs: [
@@ -528,6 +566,7 @@ enum SnapshotSampleData {
 ///   writes `switchboard-sample-overview-{dark,light}.png`, `switchboard-sample-trace-{dark,light}.png`,
 ///   `switchboard-sample-stats-{std-1h,tall-24h,tall-7d,stopped,std-1280x800}-{dark,light}.png`,
 ///   `switchboard-sample-volume-{dark,light}.png`, `switchboard-sample-network-{dark,light}.png`,
+///   `switchboard-sample-disk-{std,tall,min}-{dark,light}.png`, `switchboard-sample-disk-std-1120x700-{dark,light}.png`,
 ///   `switchboard-sample-overview-1280x800-{dark,light}.png` and `switchboard-sample-overview-1120x700-{dark,light}.png`, and exits.
 private struct SnapshotHookModifier: ViewModifier {
     let store: Store
@@ -663,7 +702,26 @@ private struct SnapshotHookModifier: ViewModifier {
         await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-network-dark.png"))
         await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-network-light.png"))
 
-        // State 9: The populated overview at the 1120x700 minimum window size.
+        // State 9: Disk overview mode at Std, Tall, Min (1440x900) and Std (1120x700 minimum width).
+        store.clearTrace()
+        store.deckMode = .disk
+        store.deckHeight = .std
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-disk-std-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-disk-std-light.png"))
+
+        store.deckHeight = .tall
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-disk-tall-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-disk-tall-light.png"))
+
+        store.deckHeight = .min
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-disk-min-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-disk-min-light.png"))
+
+        store.deckHeight = .std
+        await capture(window: window, width: 1120, height: 700, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-disk-std-1120x700-dark.png"))
+        await capture(window: window, width: 1120, height: 700, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-disk-std-1120x700-light.png"))
+
+        // State 10: The populated overview at the 1120x700 minimum window size.
         store.focus(.container("web-api"), subTab: .logsExec, noTrace: true)
         store.clearTrace()
         store.deckHeight = .std

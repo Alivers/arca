@@ -391,18 +391,35 @@ private struct HeaderDiskButton: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        let df = store.diskUsage
-        let reclaimable = store.totalReclaimableBytes
-        let activeFrac = df?.activeFraction ?? 0
-        let reclaimFrac = df?.reclaimableFraction ?? 0
-        let active = store.deckMode == .disk && store.deckHeight != .min
+        let overview = store.diskOverview
+        let reclaimable = overview.reclaimableBytes
+        let sizeUnknown = overview.containers.reclaimableSizeUnknown
+        let activeFrac = overview.activeFraction
+        let reclaimFrac = overview.reclaimableFraction
+        let active = store.deckMode == .disk
+        let labelText: String = {
+            if reclaimable > 0 {
+                return sizeUnknown
+                    ? "\(store.formattedReclaimableBytes())+ reclaimable"
+                    : "\(store.formattedReclaimableBytes()) reclaimable"
+            }
+            return sizeUnknown ? "Reclaimable" : "Disk clean"
+        }()
+        let spokenLabel: String = {
+            if reclaimable > 0 {
+                return sizeUnknown
+                    ? "Disk overview, at least \(DiskOverview.formatBytes(reclaimable)) reclaimable"
+                    : "Disk overview, \(DiskOverview.formatBytes(reclaimable)) reclaimable"
+            }
+            return sizeUnknown ? "Disk overview, reclaimable items with unknown size" : "Disk overview, disk clean"
+        }()
         Button {
             store.openUtility(.disk)
         } label: {
             HStack(spacing: 5) {
                 DiskMiniBar(activeFraction: activeFrac, reclaimFraction: reclaimFrac)
                     .accessibilityHidden(true)
-                Text(reclaimable > 0 ? "\(store.formattedReclaimableBytes()) reclaimable" : "Disk clean")
+                Text(labelText)
                     .font(SBFont.buttonCompact.monospacedDigit())
                     .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
                     .contentTransition(.numericText())
@@ -415,7 +432,8 @@ private struct HeaderDiskButton: View {
         .focused($isFocused)
         .focusEffectDisabled()
         .fixedSize()
-        .help("Open disk usage and safe cleanup (container system df)")
+        .help("Open disk overview and safe cleanup (container system df)")
+        .accessibilityLabel(spokenLabel)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("header.diskPill")
     }
