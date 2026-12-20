@@ -692,6 +692,17 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
+    /// Clicking or activating a network header opens its Overview and starts the network trace;
+    /// activating the already-focused, already-traced network toggles trace off (preserving prior behavior).
+    func selectNetwork(_ name: String) {
+        let target = SwitchboardResourceID.network(name)
+        if traceActive && tracedTarget == target && deckMode == .resource && activeTarget == target {
+            clearTrace()
+        } else {
+            focus(target, subTab: .overview, forceTrace: true)
+        }
+    }
+
     func traceActiveResource() {
         traceActive = true
         tracedTarget = activeTarget
@@ -1060,8 +1071,13 @@ struct SlowRefreshScope: OptionSet {
             networks = parsed
             rebuildTopology()
         }
-        if let volJSON, let parsed = try? VolumeRecord.parseJSON(volJSON), volumes != parsed {
-            volumes = parsed
+        if let volJSON, let parsed = try? VolumeRecord.parseJSON(volJSON) {
+            let withUsage = await Task.detached(priority: .utility) {
+                VolumeRecord.withAllocatedSizes(parsed)
+            }.value
+            if config == snapshot, engine.isRunning, volumes != withUsage {
+                volumes = withUsage
+            }
         }
         if let cluJSON, let parsed = try? NativeParser.clusters(cluJSON), clusters != parsed {
             clusters = parsed

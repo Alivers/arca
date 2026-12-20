@@ -87,7 +87,7 @@ enum SnapshotSampleData {
                 ports: "8080→8080/tcp",
                 portMappings: [PortMapping(hostAddress: "127.0.0.1", hostPort: 8080, containerPort: 8080)],
                 details: details(
-                    nets: [.init(name: "default", address: "192.168.64.4/24", gateway: "192.168.64.1", aliases: ["api.container.local"])],
+                    nets: [.init(name: "default", address: "192.168.64.4", gateway: "192.168.64.1", macAddress: "fe:14:47:51:23:04", hostname: "web-api", mtu: 1500, aliases: ["api.container.local"])],
                     mounts: [.init(kind: "volume", source: "app-config", destination: "/etc/app", readOnly: true)],
                     cmd: ["./server", "--port", "8080"],
                     env: ["APP_ENV=development", "DATABASE_URL=postgres://db.container.local:5432/app", "JWT_SECRET=demo-token-secret"]
@@ -105,7 +105,7 @@ enum SnapshotSampleData {
                     PortMapping(hostAddress: "127.0.0.1", hostPort: 80, containerPort: 80)
                 ],
                 details: details(
-                    nets: [.init(name: "default", address: "192.168.64.5/24", gateway: "192.168.64.1")],
+                    nets: [.init(name: "default", address: "192.168.64.5", gateway: "192.168.64.1", macAddress: "fe:14:47:51:23:05", hostname: "caddy-proxy", mtu: 1500)],
                     mounts: [.init(kind: "volume", source: "app-config", destination: "/etc/caddy", readOnly: true)],
                     cmd: ["caddy", "run", "--config", "/etc/caddy/Caddyfile"]
                 )
@@ -118,7 +118,7 @@ enum SnapshotSampleData {
                 status: "2 CPU · 512 MB",
                 ports: "",
                 details: details(
-                    nets: [.init(name: "default", address: "192.168.64.6/24", gateway: "192.168.64.1")],
+                    nets: [.init(name: "default", address: "192.168.64.6", gateway: "192.168.64.1", macAddress: "fe:14:47:51:23:06", hostname: "queue-worker", mtu: 1500)],
                     mounts: [.init(kind: "volume", source: "app-config", destination: "/etc/app", readOnly: true)],
                     cmd: ["./worker", "--concurrency", "4"]
                 )
@@ -132,7 +132,7 @@ enum SnapshotSampleData {
                 ports: "5432→5432/tcp",
                 portMappings: [PortMapping(hostAddress: "127.0.0.1", hostPort: 5432, containerPort: 5432)],
                 details: details(
-                    nets: [.init(name: "backend", address: "192.168.65.10/24", gateway: "192.168.65.1", aliases: ["db.container.local"])],
+                    nets: [.init(name: "backend", address: "192.168.65.10", gateway: "192.168.65.1", macAddress: "fe:14:47:52:10:0a", hostname: "postgres", mtu: 1500, aliases: ["db.container.local"])],
                     mounts: [.init(kind: "volume", source: "pgdata", destination: "/var/lib/postgresql/data", readOnly: false)],
                     cmd: ["docker-entrypoint.sh", "postgres"],
                     workdir: "/",
@@ -148,7 +148,7 @@ enum SnapshotSampleData {
                 ports: "8090→8090/tcp",
                 portMappings: [PortMapping(hostAddress: "127.0.0.1", hostPort: 8090, containerPort: 8090)],
                 details: details(
-                    nets: [.init(name: "backend", address: "192.168.65.11/24", gateway: "192.168.65.1")],
+                    nets: [.init(name: "backend", address: "192.168.65.11", gateway: "192.168.65.1", macAddress: "fe:14:47:52:10:0b", hostname: "billing-svc", mtu: 1500)],
                     mounts: [
                         .init(kind: "volume", source: "app-config", destination: "/etc/app", readOnly: true)
                     ],
@@ -163,7 +163,7 @@ enum SnapshotSampleData {
                 status: "1 CPU · 256 MB",
                 ports: "",
                 details: details(
-                    nets: [.init(name: "backend", address: "192.168.65.15/24", gateway: "192.168.65.1")],
+                    nets: [.init(name: "backend", address: "", gateway: "192.168.65.1", hostname: "db-migrate")],
                     mounts: [.init(kind: "volume", source: "pgdata", destination: "/var/lib/postgresql/data", readOnly: false)],
                     cmd: ["psql", "-f", "/migrations/004_indexes.sql"]
                 )
@@ -171,15 +171,35 @@ enum SnapshotSampleData {
         ]
 
         let networks: [NetworkRecord] = [
-            NetworkRecord(name: "default", subnet: "192.168.64.0/24", gateway: "192.168.64.1", mode: "nat", isBuiltin: true),
-            NetworkRecord(name: "backend", subnet: "192.168.65.0/24", gateway: "192.168.65.1", mode: "nat", isBuiltin: false)
+            NetworkRecord(
+                name: "default",
+                subnet: "192.168.64.0/24",
+                gateway: "192.168.64.1",
+                ipv6Subnet: "fdab:b3e5:32b3:16a9::/64",
+                mode: "nat",
+                isBuiltin: true,
+                creationDate: now.addingTimeInterval(-86_400 * 14),
+                plugin: "container-network-vmnet",
+                labels: ["com.apple.container.resource.role": "builtin"]
+            ),
+            NetworkRecord(
+                name: "backend",
+                subnet: "192.168.65.0/24",
+                gateway: "192.168.65.1",
+                ipv6Subnet: "",
+                mode: "nat",
+                isBuiltin: false,
+                creationDate: now.addingTimeInterval(-86_400 * 5),
+                plugin: "container-network-vmnet"
+            )
         ]
 
+        let defaultCapacity: Int64 = 512 * 1024 * 1024 * 1024
         let volumes: [VolumeRecord] = [
-            VolumeRecord(name: "pgdata", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/pgdata/volume.img", sizeBytes: 1_240_000_000),
-            VolumeRecord(name: "app-config", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/app-config/volume.img", sizeBytes: 24_576),
-            VolumeRecord(name: "build-cache", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/build-cache/volume.img", sizeBytes: 628_000_000),
-            VolumeRecord(name: "tmp-scratch", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/tmp-scratch/volume.img", sizeBytes: 12_582_912)
+            VolumeRecord(name: "pgdata", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/pgdata/volume.img", capacityBytes: defaultCapacity, usedBytes: 1_240_000_000),
+            VolumeRecord(name: "app-config", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/app-config/volume.img", capacityBytes: defaultCapacity, usedBytes: 24_576),
+            VolumeRecord(name: "build-cache", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/build-cache/volume.img", capacityBytes: defaultCapacity, usedBytes: 628_000_000),
+            VolumeRecord(name: "tmp-scratch", driver: "local", format: "ext4", source: "/Users/dev/Library/Application Support/com.apple.container/volumes/tmp-scratch/volume.img", capacityBytes: defaultCapacity, usedBytes: 12_582_912)
         ]
 
         let images: [ImageRow] = [
@@ -345,8 +365,10 @@ enum SnapshotSampleData {
 ///   appearances, waits for the first live refresh, writes the four PNGs, and exits.
 /// - Sample mode (`HARBOR_SNAPSHOT_DIR` + `HARBOR_SNAPSHOT_SAMPLE=1`): runs zero `container` commands, renders
 ///   populated overview (header issues button + columns + full-width logs deck) at 1440x900 and 1280x800 plus
-///   active trace at 1440x900 in dark and light, writes `switchboard-sample-overview-{dark,light}.png`,
-///   `switchboard-sample-trace-{dark,light}.png`, and `switchboard-sample-overview-1280x800-{dark,light}.png`, and exits.
+///   active trace, volume overview and network overview at 1440x900 plus the overview at 1120x700, in dark and light,
+///   writes `switchboard-sample-overview-{dark,light}.png`, `switchboard-sample-trace-{dark,light}.png`,
+///   `switchboard-sample-volume-{dark,light}.png`, `switchboard-sample-network-{dark,light}.png`,
+///   `switchboard-sample-overview-1280x800-{dark,light}.png` and `switchboard-sample-overview-1120x700-{dark,light}.png`, and exits.
 private struct SnapshotHookModifier: ViewModifier {
     let store: Store
     @ViewState<Bool> private var started = false
@@ -431,6 +453,25 @@ private struct SnapshotHookModifier: ViewModifier {
         store.deckHeight = .std
         await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-trace-dark.png"))
         await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-trace-light.png"))
+
+        // State 3: Volume overview (real allocated usage of the volume image against its capacity).
+        store.focus(.volume("pgdata"), subTab: .overview)
+        store.deckHeight = .std
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-volume-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-volume-light.png"))
+
+        // State 4: Network overview (mode, subnets, gateway, IP pool use, members), as a header click opens it.
+        store.selectNetwork("default")
+        store.deckHeight = .std
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-network-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-network-light.png"))
+
+        // State 5: The populated overview at the 1120x700 minimum window size.
+        store.focus(.container("web-api"), subTab: .logsExec, noTrace: true)
+        store.clearTrace()
+        store.deckHeight = .std
+        await capture(window: window, width: 1120, height: 700, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-overview-1120x700-dark.png"))
+        await capture(window: window, width: 1120, height: 700, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-overview-1120x700-light.png"))
 
         NSApp.terminate(nil)
     }

@@ -667,6 +667,65 @@ struct SBTag: View {
     }
 }
 
+/// Compact capsule chip marking an in-use OCI image with an LED status dot and user count / role (`3`, `builder`, `k8s`).
+struct SBImageUsageChip: View {
+    let label: String
+    let running: Bool
+    var isNumeric: Bool = true
+    var accessibilityText: String? = nil
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        HStack(spacing: 4) {
+            SBStatusGlyph(status: running ? .ok : .idle, size: 7.5, decorative: true)
+            Text(label)
+                .font(isNumeric ? SBFont.monoSmallMedium : SBFont.secondaryMedium)
+                .foregroundStyle(Color.sbInk)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 17)
+        .background(Color.sbControlFill, in: Capsule())
+        .overlay {
+            if contrast == .increased {
+                Capsule().stroke(Color.sbWire, lineWidth: 1)
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText ?? "\(label), \(running ? "running" : "stopped")")
+    }
+}
+
+/// Thin hairline usage meter for Volume capacity and Network IP pool rows in the Deck Overview.
+struct SBUsageBar: View {
+    let fraction: Double
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let clamped = min(1, max(0, fraction))
+        GeometryReader { geo in
+            let w = max(geo.size.width, 0)
+            let fillWidth: CGFloat = clamped > 0 ? max(2, w * clamped) : 0
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.sbControlFill)
+                if fillWidth > 0 {
+                    Capsule()
+                        .fill(Color.sbInk2)
+                        .frame(width: min(w, fillWidth))
+                }
+            }
+            .overlay {
+                if contrast == .increased {
+                    Capsule().stroke(Color.sbBorder, lineWidth: 0.5)
+                }
+            }
+        }
+        .frame(height: 3.5)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Borderless Signal Trace relationship badge placed quietly on traced rows.
 struct SBRelationTag: View {
     let text: String

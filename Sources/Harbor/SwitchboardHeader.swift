@@ -1337,7 +1337,7 @@ enum CommandDropdownSearch {
 
         for vs in store.volumeSummaries where matches([vs.volume.name, vs.mountSummary, "vol"]) {
             hits.append(ResourceHit(
-                id: .volume(vs.volume.name), icon: .volume, name: vs.volume.name, meta: vs.volume.sizeLabel,
+                id: .volume(vs.volume.name), icon: .volume, name: vs.volume.name, meta: vs.volume.usedLabel,
                 isBad: false, port: nil, portURL: nil, canLogs: false, canShell: false
             ))
         }
