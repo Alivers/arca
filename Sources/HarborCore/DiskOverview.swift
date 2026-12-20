@@ -221,11 +221,14 @@ public struct DiskOverview: Equatable, Sendable {
         }
 
         /// True when the item accepts a selection checkbox for selective deletion (`image delete`, `volume delete`, `delete`).
+        /// Dangling images stay out of per-item `image delete` because Apple Container 1.8.0's `ClientImage.get(names:)`
+        /// parses references through `Reference.parse` and annotation lookup, whereas `image prune` deletes untagged
+        /// images directly and cleans up orphaned blobs.
         public var isSelectable: Bool {
             switch self {
-            case .unused, .dangling, .unattached, .stopped:
+            case .unused, .unattached, .stopped:
                 return true
-            case .buildCache, .inUse, .protected:
+            case .dangling, .buildCache, .inUse, .protected:
                 return false
             }
         }
@@ -265,6 +268,9 @@ public struct DiskOverview: Equatable, Sendable {
         public var totalBytes: Int64
         public var inUseBytes: Int64
         public var reclaimableBytes: Int64
+        /// True when reclaimable items exist but their byte total cannot be determined without overstating
+        /// (e.g. `bundleSizes` is missing while `df.containers.reclaimable` also includes a stopped builder/VM/node).
+        public var reclaimableSizeUnknown: Bool
         public var items: [Item]
 
         public var id: CategoryKind { kind }
@@ -273,11 +279,19 @@ public struct DiskOverview: Equatable, Sendable {
         public var danglingItems: [Item] { items.filter { $0.state == .dangling } }
         public var hasReclaimable: Bool { reclaimableBytes > 0 || !reclaimableItems.isEmpty }
 
-        public init(kind: CategoryKind, totalBytes: Int64, inUseBytes: Int64, reclaimableBytes: Int64, items: [Item]) {
+        public init(
+            kind: CategoryKind,
+            totalBytes: Int64,
+            inUseBytes: Int64,
+            reclaimableBytes: Int64,
+            reclaimableSizeUnknown: Bool = false,
+            items: [Item]
+        ) {
             self.kind = kind
             self.totalBytes = max(0, totalBytes)
             self.inUseBytes = max(0, inUseBytes)
             self.reclaimableBytes = max(0, reclaimableBytes)
+            self.reclaimableSizeUnknown = reclaimableSizeUnknown
             self.items = items
         }
     }
@@ -289,10 +303,13 @@ public struct DiskOverview: Equatable, Sendable {
     public var machinesAndNodes: CategoryBreakdown
     public var hostDisk: HostDiskCapacity?
 
-    /// True when deleting stopped user containers would leave at least one volume unattached.
-    private let pruneVolumesAfterContainerDelete: Bool
-    /// True when deleting stopped user containers would leave at least one image unreferenced.
-    private let pruneImagesAfterContainerDelete: Bool
+    /// Volumes currently mounted only by stopped user containers; deleting those containers makes these unattached.
+    public var volumesFreedByDeletingStoppedContainers: [Item]
+    /// Images currently referenced only by stopped user containers; deleting those containers makes these unused.
+    public var imagesFreedByDeletingStoppedContainers: [Item]
+    /// Quiet explanation when `system df` reports more images or bytes than `image list` displays
+    /// (hidden builder/init infra images, unpacked snapshots, or orphaned content store blobs).
+    public var imagesUnlistedNote: String?
 
     public var categories: [CategoryBreakdown] {
         [images, volumes, containers, buildCache, machinesAndNodes]
@@ -376,7 +393,7 @@ public struct DiskOverview: Equatable, Sendable {
         // 1. Images
         let imageCatalog = SwitchboardImageCatalog.build(images: images, containers: containers, clusters: clusters, builder: builder)
         var imageItems: [Item] = []
-        var imageExclusiveToStoppedUsers = false
+        var imagesFreedByStopped: [Item] = []
 
         for entry in imageCatalog.active {
             let display = compactImageName(entry.image)
@@ -390,19 +407,20 @@ public struct DiskOverview: Equatable, Sendable {
                 reasons.append(clusterList.isEmpty ? "cluster" : clusterList.joined(separator: ", "))
             }
             let reason = reasons.isEmpty ? "in use" : "used by " + reasons.joined(separator: ", ")
-            imageItems.append(Item(
+            let item = Item(
                 id: entry.image.reference,
                 name: display,
                 bytes: entry.image.sizeBytes,
                 state: .inUse(reason)
-            ))
+            )
+            imageItems.append(item)
 
             if !entry.usedByBuilder && !entry.usedByCluster && !entry.containers.isEmpty {
                 let matchingUserIDs = containers
                     .filter { ImageReference.sameImage($0.image, entry.image.reference) }
                     .map(\.id)
                 if !matchingUserIDs.isEmpty && matchingUserIDs.allSatisfy({ stoppedUserIDs.contains($0) }) {
-                    imageExclusiveToStoppedUsers = true
+                    imagesFreedByStopped.append(item)
                 }
             }
         }
@@ -415,16 +433,31 @@ public struct DiskOverview: Equatable, Sendable {
             ))
         }
         imageItems = sortBySize(imageItems)
+        imagesFreedByStopped = sortBySize(imagesFreedByStopped)
 
         // Images share layers, so trust `system df` for category totals when available; fall back to summing known variant sizes.
         let imagesTotal: Int64
         let imagesReclaimable: Int64
+        let listedImagesSum = images.reduce(Int64(0)) { $0 + max(0, $1.sizeBytes ?? 0) }
+        let listedUnusedSum = imageCatalog.unused.reduce(Int64(0)) { $0 + max(0, $1.sizeBytes ?? 0) }
+        var imagesUnlistedNote: String? = nil
         if let df = diskUsage {
             imagesTotal = max(0, df.images.sizeInBytes)
             imagesReclaimable = min(imagesTotal, max(0, df.images.reclaimable))
+            let hiddenInfraCount = max(0, df.images.total - images.count)
+            let unlistedReclaimable = imagesReclaimable > listedUnusedSum + 50_000_000
+            let unlistedTotal = imagesTotal > listedImagesSum + 50_000_000
+            if unlistedReclaimable || (hiddenInfraCount > 0 && unlistedTotal) {
+                var notes: [String] = []
+                if unlistedReclaimable { notes.append("orphaned blobs / unpacked layers") }
+                if hiddenInfraCount > 0 {
+                    notes.append("\(hiddenInfraCount) system image\(hiddenInfraCount == 1 ? "" : "s") hidden by image list")
+                }
+                imagesUnlistedNote = "Total includes " + notes.joined(separator: " and ") + "."
+            }
         } else {
-            imagesTotal = images.reduce(Int64(0)) { $0 + max(0, $1.sizeBytes ?? 0) }
-            imagesReclaimable = imageCatalog.unused.reduce(Int64(0)) { $0 + max(0, $1.sizeBytes ?? 0) }
+            imagesTotal = listedImagesSum
+            imagesReclaimable = listedUnusedSum
         }
         let imagesBreakdown = CategoryBreakdown(
             kind: .images,
@@ -437,19 +470,20 @@ public struct DiskOverview: Equatable, Sendable {
         // 2. Volumes
         let volSummaries = SwitchboardVolumeSummary.build(volumes: volumes, containers: containers)
         var volumeItems: [Item] = []
-        var volumeExclusiveToStoppedUsers = false
+        var volumesFreedByStopped: [Item] = []
         for summary in volSummaries {
             if summary.isMounted {
                 var seen = Set<String>()
                 let names = summary.mounts.map(\.containerName).filter { seen.insert($0).inserted }
-                volumeItems.append(Item(
+                let item = Item(
                     id: summary.volume.name,
                     name: summary.volume.name,
                     bytes: summary.volume.usedBytes,
                     state: .inUse("used by " + names.joined(separator: ", "))
-                ))
+                )
+                volumeItems.append(item)
                 if !summary.mounts.isEmpty && summary.mounts.allSatisfy({ stoppedUserIDs.contains($0.containerID) }) {
-                    volumeExclusiveToStoppedUsers = true
+                    volumesFreedByStopped.append(item)
                 }
             } else {
                 volumeItems.append(Item(
@@ -461,6 +495,7 @@ public struct DiskOverview: Equatable, Sendable {
             }
         }
         volumeItems = sortBySize(volumeItems)
+        volumesFreedByStopped = sortBySize(volumesFreedByStopped)
 
         let unattachedSummaries = volSummaries.filter { !$0.isMounted }
         let allVolumesHaveKnownBytes = !volSummaries.isEmpty && volSummaries.allSatisfy { $0.volume.usedBytes != nil }
@@ -517,27 +552,45 @@ public struct DiskOverview: Equatable, Sendable {
         let hasBundleData = !bundleSizes.isEmpty
         let containersTotal: Int64
         let containersReclaimable: Int64
+        var containersReclaimableUnknown = false
         if hasBundleData {
             containersTotal = userContainers.reduce(Int64(0)) { $0 + max(0, bundleSizes[$1.id] ?? 0) }
             containersReclaimable = stoppedUserContainers.reduce(Int64(0)) { $0 + max(0, bundleSizes[$1.id] ?? 0) }
+            if !stoppedUserContainers.isEmpty && stoppedUserContainers.contains(where: { bundleSizes[$0.id] == nil }) {
+                containersReclaimableUnknown = true
+            }
         } else if let df = diskUsage {
             containersTotal = max(0, df.containers.sizeInBytes)
             // When runtime inventory is known and no user containers are stopped, do not overstate reclaimable with stopped builder/VMs/nodes.
             let hasKnownRuntimeInventory = !userContainers.isEmpty || builder != nil || !clusters.isEmpty || !machines.isEmpty || df.containers.total == 0
+            // `df.containers.reclaimable` also includes stopped builder, cluster nodes, machines, and faulted user containers.
+            let dfIncludesNonUserOrFaulted = (builder.map { !$0.running } ?? false)
+                || clusters.flatMap(\.nodes).contains(where: { !$0.running })
+                || machines.contains(where: { !$0.running })
+                || userContainers.contains {
+                    let s = $0.state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    return s != "running" && s != "stopped"
+                }
             if stoppedUserContainers.isEmpty && hasKnownRuntimeInventory {
                 containersReclaimable = 0
+            } else if !stoppedUserContainers.isEmpty && dfIncludesNonUserOrFaulted {
+                // Avoid overstating stopped user container bytes when df lumps stopped builder/VMs/nodes into the same figure.
+                containersReclaimable = 0
+                containersReclaimableUnknown = true
             } else {
                 containersReclaimable = min(containersTotal, max(0, df.containers.reclaimable))
             }
         } else {
             containersTotal = 0
             containersReclaimable = 0
+            containersReclaimableUnknown = !stoppedUserContainers.isEmpty
         }
         let containersBreakdown = CategoryBreakdown(
             kind: .containers,
             totalBytes: containersTotal,
             inUseBytes: max(0, containersTotal - containersReclaimable),
             reclaimableBytes: containersReclaimable,
+            reclaimableSizeUnknown: containersReclaimableUnknown,
             items: containerItems
         )
 
@@ -614,8 +667,9 @@ public struct DiskOverview: Equatable, Sendable {
             buildCache: buildCacheBreakdown,
             machinesAndNodes: machinesBreakdown,
             hostDisk: hostDisk,
-            pruneVolumesAfterContainerDelete: volumeExclusiveToStoppedUsers,
-            pruneImagesAfterContainerDelete: imageExclusiveToStoppedUsers
+            volumesFreedByDeletingStoppedContainers: volumesFreedByStopped,
+            imagesFreedByDeletingStoppedContainers: imagesFreedByStopped,
+            imagesUnlistedNote: imagesUnlistedNote
         )
     }
 
@@ -685,10 +739,10 @@ public struct DiskOverview: Equatable, Sendable {
         if !stoppedIDs.isEmpty {
             commands.append(["delete"] + stoppedIDs)
         }
-        if volumes.hasReclaimable || pruneVolumesAfterContainerDelete {
+        if volumes.hasReclaimable || !volumesFreedByDeletingStoppedContainers.isEmpty {
             commands.append(["volume", "prune"])
         }
-        if images.hasReclaimable || pruneImagesAfterContainerDelete {
+        if images.hasReclaimable || !imagesFreedByDeletingStoppedContainers.isEmpty {
             commands.append(["image", "prune", "--all"])
         }
         return commands
@@ -732,18 +786,24 @@ public struct DiskOverview: Equatable, Sendable {
         lead: String,
         itemNames: [String] = [],
         freedBytes: Int64? = nil,
+        freedPrefix: String = "Frees up to",
+        additionalRemovedLabel: String? = nil,
+        additionalRemovedNames: [String] = [],
         note: String? = nil,
         commands: [[String]]
     ) -> String {
         var parts: [String] = []
         var first = lead
         if let freedBytes, freedBytes > 0 {
-            first += " Frees up to \(formatBytes(freedBytes))."
+            first += " \(freedPrefix) \(formatBytes(freedBytes))."
         }
         parts.append(first)
 
         if !itemNames.isEmpty {
             parts.append("Items: \(formatItemList(itemNames))")
+        }
+        if let additionalRemovedLabel, !additionalRemovedNames.isEmpty {
+            parts.append("\(additionalRemovedLabel): \(formatItemList(additionalRemovedNames))")
         }
         if let note, !note.isEmpty {
             parts.append(note)

@@ -114,12 +114,26 @@ struct DiskDeckContent: View {
         guard !commands.isEmpty else { return }
         let items = ov.containers.selectableItems.map(\.name)
             + ov.volumes.selectableItems.map(\.name)
-            + ov.images.selectableItems.map(\.name)
+            + ov.images.reclaimableItems.map(\.name)
+        let newlyUnreferenced = ov.volumesFreedByDeletingStoppedContainers.map(\.name)
+            + ov.imagesFreedByDeletingStoppedContainers.map(\.name)
+        let hasExtraUnestimated = !newlyUnreferenced.isEmpty || ov.containers.reclaimableSizeUnknown
+        var notes: [String] = []
+        if !newlyUnreferenced.isEmpty {
+            notes.append("Deleting the stopped containers makes those volumes or images unused, so they are removed in the same pass.")
+        }
+        if ov.containers.reclaimableSizeUnknown {
+            notes.append("Some stopped container bundle sizes are unavailable, so actual freed space may be higher.")
+        }
+        notes.append("Active containers, mounted volumes, in-use images, the BuildKit build cache, Linux machines, and Kubernetes cluster nodes stay untouched.")
         let msg = DiskOverview.confirmationMessage(
             lead: "Removes stopped user containers, unattached volumes, and unused images.",
             itemNames: items,
             freedBytes: ov.reclaimableBytes > 0 ? ov.reclaimableBytes : nil,
-            note: "Active containers, mounted volumes, in-use images, the BuildKit build cache, Linux machines, and Kubernetes cluster nodes stay untouched.",
+            freedPrefix: hasExtraUnestimated ? "Frees at least" : "Frees up to",
+            additionalRemovedLabel: newlyUnreferenced.isEmpty ? nil : "Also becomes unused and will be removed",
+            additionalRemovedNames: newlyUnreferenced,
+            note: notes.joined(separator: " "),
             commands: commands
         )
         store.confirm(
@@ -180,7 +194,7 @@ struct DiskDeckContent: View {
 
     private func confirmPruneImages(all: Bool, overview ov: DiskOverview) {
         let args = ov.wholeCategoryArguments(for: .images, includeAllImages: all) ?? (all ? ["image", "prune", "--all"] : ["image", "prune"])
-        let items = all ? ov.images.selectableItems : ov.images.danglingItems
+        let items = all ? ov.images.reclaimableItems : ov.images.danglingItems
         let freed: Int64? = all
             ? (ov.images.reclaimableBytes > 0 ? ov.images.reclaimableBytes : nil)
             : {
@@ -190,11 +204,17 @@ struct DiskDeckContent: View {
         let lead = all
             ? "Removes every image not referenced by a container, builder, or cluster node, along with orphaned layers."
             : "Removes untagged dangling images and orphaned content layers."
+        let note: String
+        if !all && items.isEmpty && ov.images.reclaimableBytes > 0 {
+            note = "No untagged images are listed; orphaned content layers and unpacked snapshots may still be reclaimed. Images in use stay protected."
+        } else {
+            note = "Images in use by containers, the builder, or cluster nodes stay protected."
+        }
         let msg = DiskOverview.confirmationMessage(
             lead: lead,
             itemNames: items.map(\.name),
             freedBytes: freed,
-            note: "Images in use by containers, the builder, or cluster nodes stay protected.",
+            note: note,
             commands: [args]
         )
         store.confirm(
@@ -232,11 +252,17 @@ struct DiskDeckContent: View {
     private func confirmDeleteStoppedContainers(overview ov: DiskOverview) {
         guard let args = ov.wholeCategoryArguments(for: .containers) else { return }
         let items = ov.containers.selectableItems
+        let knownFreed: Int64? = ov.containers.reclaimableSizeUnknown
+            ? nil
+            : (ov.containers.reclaimableBytes > 0 ? ov.containers.reclaimableBytes : nil)
+        let sizeNote = ov.containers.reclaimableSizeUnknown
+            ? "Per-container sizes are unavailable, so exact freed space is unknown. "
+            : ""
         let msg = DiskOverview.confirmationMessage(
             lead: "Deletes \(items.count) stopped user container\(items.count == 1 ? "" : "s") by ID.",
             itemNames: items.map(\.name),
-            freedBytes: ov.containers.reclaimableBytes > 0 ? ov.containers.reclaimableBytes : nil,
-            note: "Running containers, faulted containers, the BuildKit builder, Linux machines, and cluster nodes are not touched.",
+            freedBytes: knownFreed,
+            note: sizeNote + "Running containers, faulted containers, the BuildKit builder, Linux machines, and cluster nodes are not touched.",
             commands: [args]
         )
         store.confirm(
@@ -285,7 +311,7 @@ struct DiskBarSegment: Identifiable, Equatable {
             return "\(kind.title) (reclaimable)"
         }
         if kind == .buildCache {
-            return "Build cache (clearable)"
+            return "Build cache (cleared only by Delete builder)"
         }
         if kind == .machinesAndNodes {
             return "Machines & cluster nodes (read-only)"
@@ -464,6 +490,16 @@ private struct DiskSummaryHeader: View {
         HStack(spacing: 10) {
             ForEach(overview.categories) { cat in
                 let isHighlighted = hoveredSegment?.kind == cat.kind && hoveredSegment?.isReclaimable == false
+                let legendHelp: String = {
+                    let base = "\(cat.kind.title): \(DiskOverview.formatBytes(cat.totalBytes)) (\(DiskOverview.formatExactBytes(cat.totalBytes)))"
+                    if cat.kind == .buildCache {
+                        return base + " — excluded from Prune all safe; cleared only by Delete builder"
+                    }
+                    if cat.kind == .machinesAndNodes {
+                        return base + " — read-only, protected from cleanup"
+                    }
+                    return base
+                }()
                 HStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(DiskBarSegment.categoryColor(for: cat.kind))
@@ -477,7 +513,7 @@ private struct DiskSummaryHeader: View {
                         .foregroundStyle(isHighlighted ? Color.sbInk : Color.sbInk2)
                 }
                 .fixedSize()
-                .help("\(cat.kind.title): \(DiskOverview.formatBytes(cat.totalBytes)) (\(DiskOverview.formatExactBytes(cat.totalBytes)))")
+                .help(legendHelp)
             }
 
             if overview.reclaimableBytes > 0 {
@@ -491,6 +527,7 @@ private struct DiskSummaryHeader: View {
                         .foregroundStyle(recHighlighted ? Color.sbAccent : Color.sbInk2)
                 }
                 .fixedSize()
+                .help("Safe reclaimable (unused images, unattached volumes, stopped containers): \(DiskOverview.formatBytes(overview.reclaimableBytes)) — excludes Build cache")
             }
         }
     }
@@ -644,6 +681,19 @@ private struct DiskCategoryColumn: View {
                                 onToggle: { toggle(item.id) }
                             )
                         }
+                        if category.kind == .images, let note = overview.imagesUnlistedNote {
+                            Rectangle()
+                                .fill(Color.sbHairline)
+                                .frame(height: 1)
+                                .padding(.horizontal, 10)
+                            Text(note)
+                                .font(SBFont.secondary)
+                                .foregroundStyle(Color.sbPlaceholder)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                        }
                     }
                     .padding(.vertical, 2)
                 }
@@ -675,6 +725,14 @@ private struct DiskCategoryColumn: View {
                             .accessibilityHidden(true)
                         Text("\(DiskOverview.formatBytes(category.reclaimableBytes)) reclaimable")
                             .font(SBFont.secondary.monospacedDigit())
+                            .foregroundStyle(Color.sbAccent)
+                    } else if category.reclaimableSizeUnknown {
+                        Text("·")
+                            .font(SBFont.secondary)
+                            .foregroundStyle(Color.sbPlaceholder)
+                            .accessibilityHidden(true)
+                        Text("size unknown")
+                            .font(SBFont.secondary)
                             .foregroundStyle(Color.sbAccent)
                     }
                 }
@@ -961,12 +1019,12 @@ private struct DiskBuildCacheColumn: View {
 
                 HStack {
                     Spacer(minLength: 0)
-                    Button("Clear cache", action: onClearCache)
+                    Button("Delete builder", action: onClearCache)
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                         .disabled(item == nil || busy || !engineRunning)
                         .fixedSize()
                         .help("Delete the BuildKit builder and its layer cache (container builder delete --force)")
-                        .accessibilityLabel("Clear BuildKit build cache")
+                        .accessibilityLabel("Delete BuildKit builder and build cache")
                         .accessibilityHint("Runs container builder delete --force")
                 }
             }
@@ -993,6 +1051,9 @@ private struct DiskItemRow: View {
         let sizeText = item.bytes.map(DiskOverview.formatBytes) ?? "—"
         let rowTooltip: String = {
             let exact = item.bytes.map { " · \(DiskOverview.formatBytes($0)) (\(DiskOverview.formatExactBytes($0)))" } ?? ""
+            if item.state == .dangling {
+                return "\(item.id)\(exact) · dangling — removed by 'Remove dangling + orphaned layers' (container image prune)"
+            }
             return "\(item.id)\(exact) · \(item.state.label)"
         }()
 
@@ -1013,6 +1074,10 @@ private struct DiskItemRow: View {
                 .accessibilityValue(isSelected ? "Selected" : "Not selected")
                 .accessibilityHint(isSelected ? "Press to deselect." : "Press to select for deletion.")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
+            } else if item.state == .dangling {
+                rowContent(sizeText: sizeText)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(item.name), dangling, \(sizeText). Removed by Remove dangling and orphaned layers.")
             } else {
                 rowContent(sizeText: sizeText)
                     .accessibilityElement(children: .combine)
@@ -1023,9 +1088,16 @@ private struct DiskItemRow: View {
     }
 
     private func rowContent(sizeText: String) -> some View {
-        HStack(spacing: 5) {
+        let isEmphasized = item.isReclaimable
+        return HStack(spacing: 5) {
             if item.isSelectable {
                 DiskCheckbox(checked: isSelected)
+                    .accessibilityHidden(true)
+            } else if item.state == .dangling {
+                Image(systemName: "circle.dashed")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color.sbAccent)
+                    .frame(width: 13, height: 13)
                     .accessibilityHidden(true)
             } else {
                 Image(systemName: "lock.fill")
@@ -1036,8 +1108,8 @@ private struct DiskItemRow: View {
             }
 
             Text(item.name)
-                .font(item.isSelectable ? SBFont.bodyMedium : SBFont.body)
-                .foregroundStyle(item.isSelectable ? Color.sbInk : Color.sbInk2)
+                .font(isEmphasized ? SBFont.bodyMedium : SBFont.body)
+                .foregroundStyle(isEmphasized ? Color.sbInk : Color.sbInk2)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .layoutPriority(2)
@@ -1048,7 +1120,7 @@ private struct DiskItemRow: View {
 
             Text(sizeText)
                 .font(SBFont.monoSmall)
-                .foregroundStyle(item.isSelectable ? Color.sbInk : Color.sbInk2)
+                .foregroundStyle(isEmphasized ? Color.sbInk : Color.sbInk2)
                 .lineLimit(1)
                 .fixedSize()
         }

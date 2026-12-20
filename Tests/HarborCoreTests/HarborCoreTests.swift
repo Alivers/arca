@@ -2485,11 +2485,13 @@ final class HarborCoreTests {
         )
 
         // Images use df totals (shared layers) while per-item states split in-use, unused, and dangling.
+        // Dangling images stay out of per-item `image delete` selection and are removed by `image prune`.
         XCTAssertEqual(overview.images.totalBytes, 2_600_000_000)
         XCTAssertEqual(overview.images.reclaimableBytes, 900_000_000)
         XCTAssertEqual(overview.images.inUseBytes, 1_700_000_000)
         XCTAssertEqual(overview.images.danglingItems.map(\.id), ["web-api@sha256:7c90e1f4ab21"])
-        XCTAssertEqual(overview.images.selectableItems.map(\.id), ["golang:1.23", "web-api@sha256:7c90e1f4ab21"])
+        XCTAssertEqual(overview.images.reclaimableItems.map(\.id), ["golang:1.23", "web-api@sha256:7c90e1f4ab21"])
+        XCTAssertEqual(overview.images.selectableItems.map(\.id), ["golang:1.23"])
         // Sorted by size descending.
         XCTAssertEqual(overview.images.items.first?.id, "kindest/node:v1.32.2")
 
@@ -2526,10 +2528,10 @@ final class HarborCoreTests {
         XCTAssertEqual(overview.reclaimableBytes, 900_000_000 + 640_000_000 + 200_000_000)
         XCTAssertEqual(overview.hostDisk, host)
 
-        // 3. Exact argv builders: selection ignores protected items; containers delete by ID, never `prune`; safe prune never touches builder.
+        // 3. Exact argv builders: selection ignores protected & dangling items; containers delete by ID, never `prune`; safe prune never touches builder.
         XCTAssertEqual(
             overview.selectedDeleteArguments(in: .images, selectedIDs: ["web-api:dev", "golang:1.23", "web-api@sha256:7c90e1f4ab21"]),
-            ["image", "delete", "golang:1.23", "web-api@sha256:7c90e1f4ab21"]
+            ["image", "delete", "golang:1.23"]
         )
         XCTAssertEqual(
             overview.selectedDeleteArguments(in: .volumes, selectedIDs: ["pgdata", "scratch-b"]),
@@ -2583,6 +2585,84 @@ final class HarborCoreTests {
             bundleSizes: [:]
         )
         XCTAssertEqual(builderOnlyFallback.containers.reclaimableBytes, 0)
+        XCTAssertFalse(builderOnlyFallback.containers.reclaimableSizeUnknown)
+
+        // Stopped user container + stopped builder with missing bundleSizes marks size unknown instead of overstating with df.
+        let contaminatedFallback = DiskOverview.build(
+            diskUsage: df,
+            containers: [ContainerRow(id: "job-old", name: "job-old", image: "web-api:dev", state: "stopped", status: "", ports: "")],
+            volumes: [],
+            images: [],
+            clusters: [],
+            machines: [],
+            builder: builder,
+            bundleSizes: [:]
+        )
+        XCTAssertEqual(contaminatedFallback.containers.reclaimableBytes, 0)
+        XCTAssertTrue(contaminatedFallback.containers.reclaimableSizeUnknown)
+
+        // Stopped user container with running builder (no other stopped bundles) cleanly uses df.containers.reclaimable.
+        let cleanFallbackDF = SystemDiskUsage(containers: .init(total: 2, active: 1, sizeInBytes: 900_000_000, reclaimable: 120_000_000))
+        let cleanFallback = DiskOverview.build(
+            diskUsage: cleanFallbackDF,
+            containers: [ContainerRow(id: "job-old", name: "job-old", image: "web-api:dev", state: "stopped", status: "", ports: "")],
+            volumes: [],
+            images: [],
+            clusters: [],
+            machines: [],
+            builder: BuilderStatus(id: "buildkit", state: "running"),
+            bundleSizes: [:]
+        )
+        XCTAssertEqual(cleanFallback.containers.reclaimableBytes, 120_000_000)
+        XCTAssertFalse(cleanFallback.containers.reclaimableSizeUnknown)
+
+        // Stopped user container holding exclusive volume/image surfaces them for Prune all safe confirmation.
+        var exclusiveDetails = ContainerDetails()
+        exclusiveDetails.mounts = [.init(kind: "volume", source: "solo-vol", destination: "/data", readOnly: false)]
+        let exclusiveOverview = DiskOverview.build(
+            diskUsage: nil,
+            containers: [ContainerRow(id: "old-job", name: "old-job", image: "solo-img:1", state: "stopped", status: "", ports: "", details: exclusiveDetails)],
+            volumes: [VolumeRecord(name: "solo-vol", driver: "local", usedBytes: 300_000_000)],
+            images: [ImageRow(reference: "solo-img:1", repository: "solo-img", tag: "1", digest: "sha256:999", size: "200 MB", sizeBytes: 200_000_000)],
+            clusters: [],
+            machines: [],
+            builder: nil,
+            bundleSizes: ["old-job": 50_000_000]
+        )
+        XCTAssertEqual(exclusiveOverview.volumesFreedByDeletingStoppedContainers.map(\.name), ["solo-vol"])
+        XCTAssertEqual(exclusiveOverview.imagesFreedByDeletingStoppedContainers.map(\.name), ["solo-img:1"])
+        XCTAssertEqual(exclusiveOverview.safePruneCommands(), [["delete", "old-job"], ["volume", "prune"], ["image", "prune", "--all"]])
+
+        // Real Mac shape: df reports 6 images / 12.53 GB / 11.86 GB reclaimable while image list hides 2 infra images and shows 4 (~3 GB).
+        let realShapeDF = SystemDiskUsage(
+            containers: .init(total: 4, active: 4, sizeInBytes: 3_627_368_448, reclaimable: 0),
+            images: .init(total: 6, active: 2, sizeInBytes: 12_532_826_112, reclaimable: 11_855_360_000),
+            volumes: .init(total: 0, active: 0, sizeInBytes: 0, reclaimable: 0)
+        )
+        let realShapeOverview = DiskOverview.build(
+            diskUsage: realShapeDF,
+            containers: [
+                ContainerRow(id: "nox-soak-mihomo", name: "nox-soak-mihomo", image: "docker.io/library/nox-soak:latest", state: "running", status: "", ports: ""),
+                ContainerRow(id: "buildkit", name: "buildkit", image: "ghcr.io/apple/container-builder-shim/builder:0.13.3", state: "running", status: "", ports: "", details: builderCtrDetails)
+            ],
+            volumes: [],
+            images: [
+                ImageRow(reference: "docker.io/library/nox-soak:latest", repository: "docker.io/library/nox-soak", tag: "latest", digest: "sha256:aaa", size: "48.6 MB", sizeBytes: 48_612_429),
+                ImageRow(reference: "docker.io/library/rust:1-bookworm", repository: "docker.io/library/rust", tag: "1-bookworm", digest: "sha256:bbb", size: "2.93 GB", sizeBytes: 2_931_440_989),
+                ImageRow(reference: "docker.io/library/debian:bookworm-slim", repository: "docker.io/library/debian", tag: "bookworm-slim", digest: "sha256:ccc", size: "28.2 MB", sizeBytes: 28_155_624),
+                ImageRow(reference: "docker.io/library/alpine:3.21", repository: "docker.io/library/alpine", tag: "3.21", digest: "sha256:ddd", size: "7.6 MB", sizeBytes: 7_603_114)
+            ],
+            clusters: [],
+            machines: [],
+            builder: BuilderStatus(id: "buildkit", state: "running", image: "ghcr.io/apple/container-builder-shim/builder:0.13.3"),
+            bundleSizes: ["nox-soak-mihomo": 829_000_000, "buildkit": 826_000_000]
+        )
+        XCTAssertEqual(realShapeOverview.containers.items.map(\.id), ["nox-soak-mihomo"])
+        XCTAssertEqual(realShapeOverview.buildCache.totalBytes, 826_000_000)
+        XCTAssertEqual(realShapeOverview.reclaimableBytes, 11_855_360_000)
+        XCTAssertNotNil(realShapeOverview.imagesUnlistedNote)
+        XCTAssertTrue(realShapeOverview.imagesUnlistedNote?.contains("orphaned blobs") == true)
+        XCTAssertTrue(realShapeOverview.imagesUnlistedNote?.contains("2 system images") == true)
 
         // Normalized stacked bar widths never overflow totalWidth even with tiny segments at compact 120 pt width.
         let compactWidths = DiskOverview.normalizedSegmentWidths(
