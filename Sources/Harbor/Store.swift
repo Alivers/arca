@@ -543,6 +543,11 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
+    /// IPv4 addresses leased on a network right now (running members plus running cluster nodes in its subnet).
+    func ipv4Leases(on network: NetworkRecord) -> Int {
+        network.ipv4LeaseCount(containers: containers, clusters: clusters)
+    }
+
     func containers(on networkName: String) -> [ContainerRow] {
         containers.filter { ctr in
             let nets = ctr.details?.networks.map(\.name) ?? []
@@ -689,6 +694,17 @@ struct SlowRefreshScope: OptionSet {
         } else {
             traceActive = true
             tracedTarget = target
+        }
+    }
+
+    /// Clicking or activating a network header opens its Overview and starts the network trace;
+    /// activating the already-focused, already-traced network toggles trace off (preserving prior behavior).
+    func selectNetwork(_ name: String) {
+        let target = SwitchboardResourceID.network(name)
+        if traceActive && tracedTarget == target && deckMode == .resource && activeTarget == target {
+            clearTrace()
+        } else {
+            focus(target, subTab: .overview, forceTrace: true)
         }
     }
 
@@ -1060,8 +1076,13 @@ struct SlowRefreshScope: OptionSet {
             networks = parsed
             rebuildTopology()
         }
-        if let volJSON, let parsed = try? VolumeRecord.parseJSON(volJSON), volumes != parsed {
-            volumes = parsed
+        if let volJSON, let parsed = try? VolumeRecord.parseJSON(volJSON) {
+            let withUsage = await Task.detached(priority: .utility) {
+                VolumeRecord.withAllocatedSizes(parsed)
+            }.value
+            if config == snapshot, engine.isRunning, volumes != withUsage {
+                volumes = withUsage
+            }
         }
         if let cluJSON, let parsed = try? NativeParser.clusters(cluJSON), clusters != parsed {
             clusters = parsed

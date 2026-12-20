@@ -147,6 +147,7 @@ private struct CollapsedColumnRail: View {
 private struct ColumnHeaderBar<LeadingExtra: View>: View {
     let title: String
     let meta: String
+    var shortMeta: String? = nil
     let collapseHelp: String
     let onCollapse: () -> Void
     @ViewBuilder var leadingExtra: () -> LeadingExtra
@@ -155,18 +156,25 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
         HStack(spacing: 8) {
             SBSectionHeader(title)
                 .fixedSize()
+                .help(meta.isEmpty ? "" : meta)
+                .accessibilityValue(meta)
 
             leadingExtra()
 
-            Spacer(minLength: 4)
-
             if !meta.isEmpty {
-                Text(meta)
-                    .font(SBFont.secondary.monospacedDigit())
-                    .foregroundStyle(Color.sbInk2)
-                    .contentTransition(.numericText())
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                ViewThatFits(in: .horizontal) {
+                    metaText(meta)
+                    if let shortMeta, !shortMeta.isEmpty, shortMeta != meta {
+                        metaText(shortMeta)
+                    }
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                .contentShape(.rect)
+                .help(meta)
+                .accessibilityHidden(true)
+            } else {
+                Spacer(minLength: 4)
             }
 
             Button(action: onCollapse) {
@@ -175,6 +183,7 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
                     .symbolRenderingMode(.hierarchical)
             }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                .fixedSize()
                 .help(collapseHelp)
                 .accessibilityLabel(collapseHelp)
         }
@@ -183,6 +192,15 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.sbHairline).frame(height: 1)
         }
+    }
+
+    private func metaText(_ text: String) -> some View {
+        Text(text)
+            .font(SBFont.secondary.monospacedDigit())
+            .foregroundStyle(Color.sbInk2)
+            .contentTransition(.numericText())
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
@@ -239,6 +257,7 @@ private struct NetworksContainersColumn: View {
             ColumnHeaderBar(
                 title: "01 · Networks & Containers",
                 meta: "\(upCount)/\(totalCount) running",
+                shortMeta: "\(upCount)/\(totalCount)",
                 collapseHelp: "Collapse Networks & Containers"
             ) {
                 store.toggleColumn(.containers)
@@ -309,6 +328,7 @@ private struct NetworkRailSection: View {
         let netID = SwitchboardResourceID.network(network.name)
         let trace = store.activeTrace
         let netTraced = trace?.origin == netID || trace?.relations[netID] != nil
+        let netSelected = store.deckMode == .resource && store.activeTarget == netID
         let childTraced = members.contains { c in
             let cid = SwitchboardResourceID.container(c.id)
             return trace?.origin == cid || trace?.relations[cid] != nil
@@ -318,7 +338,9 @@ private struct NetworkRailSection: View {
 
         let railColor: Color = netTraced ? .sbAccent : .sbRail
         let labelColor: Color = netTraced ? .sbAccent : .sbInk
+        let headerBg: Color = netTraced ? .sbAccentSoft : (netSelected ? .sbSelected : .clear)
         let summaryText = "\(upInNet)/\(allMembers.count) up"
+        let ipPoolText = network.ipPoolLabel(used: store.ipv4Leases(on: network))
 
         VStack(alignment: .leading, spacing: 4) {
             // Clean network header line (no dashed box or kind tag)
@@ -332,54 +354,50 @@ private struct NetworkRailSection: View {
                         .frame(width: 10)
                 }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                .fixedSize()
                 .help(folded ? "Expand \(network.name) network" : "Collapse \(network.name) network")
                 .accessibilityLabel(folded ? "Expand \(network.name) network" : "Collapse \(network.name) network")
 
                 Button {
-                    store.traceNetwork(network.name)
+                    store.selectNetwork(network.name)
                 } label: {
-                    HStack(spacing: 6) {
-                        SBIcon(kind: .network, size: 12, color: netTraced ? .sbAccent : .sbInk2)
-                        Text(network.name)
-                            .font(SBFont.rowName)
-                            .foregroundStyle(labelColor)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .layoutPriority(3)
-                        if !network.subnet.isEmpty {
-                            Text(network.subnet)
-                                .font(SBFont.monoSmall)
-                                .foregroundStyle(Color.sbInk2)
-                                .lineLimit(1)
-                                .fixedSize()
-                                .layoutPriority(2)
-                        }
-                        Spacer(minLength: 8)
-                        Text(summaryText)
-                            .font(SBFont.secondary.monospacedDigit())
-                            .foregroundStyle(Color.sbInk2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .layoutPriority(1)
+                    ViewThatFits(in: .horizontal) {
+                        networkHeaderContent(
+                            netTraced: netTraced,
+                            labelColor: labelColor,
+                            summaryText: summaryText,
+                            ipPoolText: ipPoolText,
+                            allowNameTruncation: false
+                        )
+                        networkHeaderContent(
+                            netTraced: netTraced,
+                            labelColor: labelColor,
+                            summaryText: summaryText,
+                            ipPoolText: nil,
+                            allowNameTruncation: true
+                        )
                     }
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .focused($headerFocused)
                 .focusEffectDisabled()
+                .accessibilityHint("Opens network overview and toggles trace")
 
                 Button("+ Run") {
                     store.openCreate(mode: .run, network: network.name)
                 }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                .fixedSize()
                 .help("Run container on \(network.name) network")
             }
             .padding(.horizontal, 2)
             .frame(minHeight: 24)
-            .background(netTraced ? Color.sbAccentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .background(headerBg, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .sbFocusRing(headerFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .sbRowTap { store.traceNetwork(network.name) }
+            .sbRowTap { store.selectNetwork(network.name) }
             .contextMenu {
+                Button("Overview") { store.focus(netID, subTab: .overview, forceTrace: true) }
                 Button("Trace network") { store.traceNetwork(network.name) }
                 Button("Inspect network") { store.focus(netID, subTab: .inspect, forceTrace: true) }
                 Button("Run container on \(network.name)") { store.openCreate(mode: .run, network: network.name) }
@@ -425,6 +443,61 @@ private struct NetworkRailSection: View {
             }
         }
         .opacity(dimmed ? 0.44 : 1.0)
+    }
+
+    @ViewBuilder
+    private func networkHeaderContent(
+        netTraced: Bool,
+        labelColor: Color,
+        summaryText: String,
+        ipPoolText: String?,
+        allowNameTruncation: Bool
+    ) -> some View {
+        HStack(spacing: 6) {
+            SBIcon(kind: .network, size: 12, color: netTraced ? .sbAccent : .sbInk2)
+            if allowNameTruncation {
+                Text(network.name)
+                    .font(SBFont.rowName)
+                    .foregroundStyle(labelColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(3)
+            } else {
+                Text(network.name)
+                    .font(SBFont.rowName)
+                    .foregroundStyle(labelColor)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(3)
+            }
+            if !network.subnet.isEmpty {
+                Text(network.subnet)
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(2)
+            }
+            if let ipPoolText {
+                Text("·")
+                    .font(SBFont.secondary)
+                    .foregroundStyle(Color.sbInk2)
+                    .accessibilityHidden(true)
+                Text(ipPoolText)
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(2)
+            }
+            Spacer(minLength: 8)
+            Text(summaryText)
+                .font(SBFont.secondary.monospacedDigit())
+                .foregroundStyle(Color.sbInk2)
+                .lineLimit(1)
+                .fixedSize()
+                .layoutPriority(1)
+        }
     }
 
     private func matchesFilter(_ c: ContainerRow) -> Bool {
@@ -689,9 +762,13 @@ private struct ClustersMachinesColumn: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            let shortClusterMeta: String = store.totalClusterNodes > 0 || store.machines.isEmpty
+                ? "\(store.runningClusterNodes)/\(store.totalClusterNodes) k8s"
+                : "\(store.runningMachinesCount)/\(store.machines.count) VM"
             ColumnHeaderBar(
                 title: "03 · Clusters & VMs",
                 meta: "\(store.runningClusterNodes)/\(store.totalClusterNodes) k8s · \(store.runningMachinesCount)/\(store.machines.count) VM",
+                shortMeta: shortClusterMeta,
                 collapseHelp: "Collapse Clusters & VMs"
             ) {
                 store.toggleColumn(.clusters)
@@ -1176,13 +1253,13 @@ private struct VolumesImagesColumn: View {
                             SBSectionHeader(VolumeRecord.sectionHeader(for: volSummaries.map(\.volume)))
                                 .fixedSize()
 
-                            Spacer(minLength: 4)
-
-                            Text("\(mountedVols) mounted · \(unusedVols) unused")
-                                .font(SBFont.secondary.monospacedDigit())
-                                .foregroundStyle(Color.sbInk2)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                            let totalUsed = VolumeRecord.totalUsedBytes(in: volSummaries.map(\.volume))
+                            ViewThatFits(in: .horizontal) {
+                                volumesHeaderMeta(mounted: mountedVols, unused: unusedVols, totalUsed: totalUsed, allowTruncation: false)
+                                volumesHeaderMeta(mounted: mountedVols, unused: unusedVols, totalUsed: nil, allowTruncation: false)
+                                volumesHeaderMeta(mounted: mountedVols, unused: unusedVols, totalUsed: nil, allowTruncation: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .trailing)
 
                             if !volSummaries.isEmpty {
                                 Button("+") { store.present(.createVolume) }
@@ -1325,6 +1402,36 @@ private struct VolumesImagesColumn: View {
         .accessibilityIdentifier("switchboard.col2")
     }
 
+    @ViewBuilder
+    private func volumesHeaderMeta(mounted: Int, unused: Int, totalUsed: Int64?, allowTruncation: Bool) -> some View {
+        HStack(spacing: 4) {
+            if allowTruncation {
+                Text("\(mounted) mounted · \(unused) unused")
+                    .font(SBFont.secondary.monospacedDigit())
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else {
+                Text("\(mounted) mounted · \(unused) unused")
+                    .font(SBFont.secondary.monospacedDigit())
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            if let totalUsed {
+                Text("·")
+                    .font(SBFont.secondary)
+                    .foregroundStyle(Color.sbInk2)
+                    .accessibilityHidden(true)
+                Text(VolumeRecord.formatUsedBytes(totalUsed))
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+    }
+
     private func confirmPruneUnusedImages() {
         store.confirm(
             title: "Prune all unused images?",
@@ -1364,7 +1471,7 @@ private struct VolumePillRow: View {
                         SBRelationTag(text: rel)
                     }
                     Spacer(minLength: 4)
-                    Text(vol.sizeLabel)
+                    Text(vol.usedLabel)
                         .font(SBFont.monoSmall)
                         .foregroundStyle(Color.sbInk2)
                         .lineLimit(1)
@@ -1402,7 +1509,7 @@ private struct VolumePillRow: View {
         .sbRowTap { store.focus(id, subTab: .overview) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
-        .help("\(vol.name) — \(summary.mountSummary)")
+        .help(vol.usedBytes != nil ? "\(vol.name) — \(summary.mountSummary) · \(vol.usageSummary)" : "\(vol.name) — \(summary.mountSummary)")
         .contextMenu {
             Button("Overview") { store.focus(id, subTab: .overview, forceTrace: true) }
             Button("Inspect JSON") { store.focus(id, subTab: .inspect, forceTrace: true) }
@@ -1454,9 +1561,16 @@ private struct ImageCompactCard: View {
                         SBRelationTag(text: rel)
                     }
                     Spacer(minLength: 4)
-                    Text("\(entry.usageLabel) · \(img.size)")
+                    SBImageUsageChip(
+                        label: entry.chipLabel,
+                        running: entry.hasRunningUser,
+                        isNumeric: entry.isNumericChip,
+                        accessibilityText: entry.usageAccessibilityLabel
+                    )
+                    Text(img.size)
                         .font(SBFont.monoSmall)
                         .foregroundStyle(Color.sbInk2)
+                        .lineLimit(1)
                         .fixedSize()
                 }
                 .contentShape(.rect)

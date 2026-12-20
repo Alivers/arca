@@ -131,7 +131,7 @@ final class HarborCoreTests {
         XCTAssertEqual(d.environment, ["PATH=/usr/bin", "NGINX_VERSION=1.27.5"])
         XCTAssertEqual(d.mounts.map(\.kind), ["bind", "volume", "tmpfs"])
         XCTAssertEqual(d.mounts[0].readOnly, true); XCTAssertEqual(d.volumeNames, ["pgdata"])
-        XCTAssertEqual(d.networks, [ContainerDetails.Network(name: "default", address: "192.168.64.3", gateway: "192.168.64.1", hostname: "web.test.")])
+        XCTAssertEqual(d.networks, [ContainerDetails.Network(name: "default", address: "192.168.64.3", gateway: "192.168.64.1", macAddress: "ae:4f:12:9c:01:7d", hostname: "web.test.", mtu: 1280)])
         XCTAssertEqual(d.labels, ["com.example.role": "frontend"])
         // A stopped container still names its configured networks; a raw user string is kept as typed.
         let stopped = element.replacingOccurrences(of: #""state":"running""#, with: #""state":"stopped""#)
@@ -685,14 +685,17 @@ final class HarborCoreTests {
 
         let vols = try VolumeRecord.parseJSON(#"[{"name":"pgdata","driver":"local","sizeInBytes":1300000000},{"name":"cache","driver":"local","sizeInBytes":64000000}]"#)
         XCTAssertEqual(vols.map(\.name), ["pgdata", "cache"])
-        XCTAssertEqual(vols[0].sizeLabel, "1.3G")
+        XCTAssertEqual(vols[0].capacityBytes, 1_300_000_000)
+        XCTAssertNil(vols[0].usedBytes)
+        XCTAssertEqual(vols[0].usedLabel, "—")
 
         let machines = MachineRecord.parseTable("NAME    CREATED  IP             CPUS  MEMORY  DISK  STATE    DEFAULT\narm-ci  1d ago   192.168.64.20  4     4G      32G   running  true\n")
         XCTAssertEqual(machines.count, 1); XCTAssertTrue(machines[0].running); XCTAssertTrue(machines[0].isDefault)
 
         // Shapes printed by Apple Container 1.7.1 (`VolumeResource`, `PrintableMachine`, `RegistryResource`).
-        let realVols = try VolumeRecord.parseJSON(#"[{"id":"pgdata","configuration":{"name":"pgdata","driver":"local","format":"ext4","source":"/vols/pgdata/volume.img","sizeInBytes":1300000000,"labels":{},"options":{}}}]"#)
-        XCTAssertEqual(realVols.first?.name, "pgdata"); XCTAssertEqual(realVols.first?.sizeLabel, "1.3G")
+        let realVols = try VolumeRecord.parseJSON(#"[{"id":"pgdata","configuration":{"name":"pgdata","driver":"local","format":"ext4","source":"/vols/pgdata/volume.img","sizeInBytes":549755813888,"labels":{},"options":{}}}]"#)
+        XCTAssertEqual(realVols.first?.name, "pgdata"); XCTAssertEqual(realVols.first?.capacityBytes, 549_755_813_888)
+        XCTAssertEqual(realVols.first?.usedLabel, "—")
         XCTAssertEqual(realVols.first?.source, "/vols/pgdata/volume.img")
         let realVMs = try MachineRecord.parseJSON(#"[{"id":"arm-ci","status":"running","default":true,"ipAddress":"192.168.64.20/24","cpus":4,"memory":4294967296,"diskSize":34359738368,"createdDate":"2026-12-10T08:00:00Z"}]"#)
         XCTAssertEqual(realVMs.first?.name, "arm-ci"); XCTAssertEqual(realVMs.first?.running, true)
@@ -716,7 +719,7 @@ final class HarborCoreTests {
         let stoppedCtr = ContainerRow(id: "redis", name: "redis", image: "redis:7", state: "stopped", status: "1 CPU", ports: "", details: ContainerDetails())
         let unknownCtr = ContainerRow(id: "worker", name: "worker", image: "web:dev", state: "unknown", status: "1 CPU", ports: "", details: ContainerDetails())
 
-        let vols = [VolumeRecord(name: "pgdata", sizeBytes: 1_300_000_000), VolumeRecord(name: "cache", sizeBytes: 64_000_000)]
+        let vols = [VolumeRecord(name: "pgdata", capacityBytes: 549_755_813_888, usedBytes: 1_300_000_000), VolumeRecord(name: "cache", capacityBytes: 549_755_813_888, usedBytes: 64_000_000)]
         let summaries = SwitchboardVolumeSummary.build(volumes: vols, containers: [pg])
         XCTAssertEqual(summaries[0].volume.name, "pgdata"); XCTAssertEqual(summaries[0].mountSummary, "rw → postgres")
         XCTAssertEqual(summaries[1].volume.name, "cache"); XCTAssertEqual(summaries[1].mountSummary, "unused · reclaimable")
@@ -1024,17 +1027,17 @@ final class HarborCoreTests {
         XCTAssertEqual(ClusterRecord.shortNodeName("cluster-dev-worker-1", in: "cluster-dev"), "worker-1")
     }
     func testSwitchboardOfflineResetPollTiersAndDropdownSelection() throws {
-        // 1) Named volume metadata: driver/format from 1.7.1, never "virtiofs" fallback.
+        // 1) Named volume metadata: driver/format from 1.8.0, usedLabel falls back to "—" (never capacity or driver).
         let localVol = VolumeRecord(name: "pgdata", driver: "local", format: "ext4")
-        XCTAssertEqual(localVol.sizeLabel, "local")
-        XCTAssertEqual(VolumeRecord(name: "custom", driver: "nfs").sizeLabel, "nfs")
+        XCTAssertEqual(localVol.usedLabel, "—")
+        XCTAssertEqual(VolumeRecord(name: "custom", driver: "nfs", capacityBytes: 549_755_813_888).usedLabel, "—")
         XCTAssertEqual(VolumeRecord.sectionHeader(for: [localVol]), "VOLUMES · LOCAL")
         XCTAssertEqual(VolumeRecord.sectionHeader(for: [localVol, VolumeRecord(name: "other", driver: "nfs")]), "VOLUMES")
         XCTAssertEqual(VolumeRecord.sectionHeader(for: []), "VOLUMES")
         let parsedVol = try XCTUnwrap(try VolumeRecord.parseJSON(#"[{"id":"pgdata","configuration":{"name":"pgdata","driver":"local","format":"ext4","source":"/vols/pgdata/volume.img"}}]"#).first)
         XCTAssertEqual(parsedVol.driver, "local")
         XCTAssertEqual(parsedVol.format, "ext4")
-        XCTAssertEqual(parsedVol.sizeLabel, "local")
+        XCTAssertEqual(parsedVol.usedLabel, "—")
 
         // 2) Engine-stopped / CLI-missing offline reset clears all daemon-owned running state.
         let live = SwitchboardDaemonState(
@@ -1493,6 +1496,253 @@ final class HarborCoreTests {
         XCTAssertEqual(JSONPath.at(utf16Offset: 13, in: #"{"a": {"b": [1, 2"#), ".a.b[0]")
         XCTAssertNil(JSONPath.at(utf16Offset: 2, in: "Engine is not running."))
     }
+
+    func testVolumeUsageImageCatalogAndNetworkDetails() throws {
+        // 1) Volume real allocated usage vs sparse capacity.
+        let cap512GiB: Int64 = 512 * 1024 * 1024 * 1024
+        let unknownUsed = VolumeRecord(name: "unreadable", source: "/does/not/exist/volume.img", capacityBytes: cap512GiB)
+        XCTAssertNil(unknownUsed.usedBytes)
+        XCTAssertEqual(unknownUsed.usedLabel, "—")
+        XCTAssertEqual(unknownUsed.capacityLabel, VolumeRecord.formatCapacityBytes(cap512GiB))
+        XCTAssertEqual(unknownUsed.usageSummary, "— of \(VolumeRecord.formatCapacityBytes(cap512GiB))")
+        XCTAssertNil(unknownUsed.usageFraction)
+        XCTAssertNil(VolumeRecord.allocatedBytes(atPath: "/does/not/exist/volume.img"))
+        XCTAssertNil(VolumeRecord.allocatedBytes(atPath: ""))
+
+        let knownUsed = VolumeRecord(name: "pgdata", source: "/vols/pgdata/volume.img", capacityBytes: cap512GiB, usedBytes: 1_200_000_000)
+        XCTAssertEqual(knownUsed.usedLabel, VolumeRecord.formatUsedBytes(1_200_000_000))
+        XCTAssertEqual(knownUsed.usageSummary, "\(VolumeRecord.formatUsedBytes(1_200_000_000)) of \(VolumeRecord.formatCapacityBytes(cap512GiB))")
+        let frac = try XCTUnwrap(knownUsed.usageFraction)
+        XCTAssertGreaterThan(frac, 0)
+        XCTAssertLessThan(frac, 0.01)
+        XCTAssertEqual(VolumeRecord.formatUsedBytes(0), "0 B")
+        XCTAssertNil(VolumeRecord.totalUsedBytes(in: [unknownUsed]))
+        XCTAssertEqual(VolumeRecord.totalUsedBytes(in: [unknownUsed, knownUsed]), 1_200_000_000)
+
+        // Real empty 512 GiB volume: sizeInBytes 549755813888, allocated volume.img 37879808 bytes (~37.9 MB).
+        let realEmptyVol = VolumeRecord(
+            name: "harbor-usage-probe", driver: "local", format: "ext4",
+            source: "/Users/dev/Library/Application Support/com.apple.container/volumes/harbor-usage-probe/volume.img",
+            capacityBytes: 549_755_813_888, usedBytes: 37_879_808
+        )
+        XCTAssertEqual(realEmptyVol.usedLabel, "37.9 MB")
+        XCTAssertEqual(realEmptyVol.capacityLabel, "512 GB")
+        XCTAssertEqual(realEmptyVol.usageSummary, "37.9 MB of 512 GB")
+
+        // Real file allocated size read on a temporary file (non-empty file allocates >= 1 block).
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("harbor-vol-check-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempFile = tempDir.appendingPathComponent("volume.img")
+        try Data(repeating: 0xAB, count: 16_384).write(to: tempFile)
+        let alloc = try XCTUnwrap(VolumeRecord.allocatedBytes(atPath: tempFile.path))
+        XCTAssertGreaterThan(alloc, 0)
+
+        let populated = VolumeRecord.withAllocatedSizes([
+            VolumeRecord(name: "a", source: tempFile.path, capacityBytes: cap512GiB),
+            VolumeRecord(name: "b", source: "", capacityBytes: cap512GiB)
+        ])
+        XCTAssertEqual(populated[0].usedBytes, alloc)
+        XCTAssertNil(populated[1].usedBytes)
+
+        // 2) Active image catalog running/stopped states, builder, and k8s markers.
+        let imgWeb = ImageRow(reference: "web-api:dev", repository: "web-api", tag: "dev", digest: "sha256:111", size: "182 MB")
+        let imgStopped = ImageRow(reference: "redis:7", repository: "redis", tag: "7", digest: "sha256:222", size: "48 MB")
+        let imgBuilder = ImageRow(reference: "ghcr.io/apple/container-builder-shim/builder:0.13.3", repository: "ghcr.io/apple/container-builder-shim/builder", tag: "0.13.3", digest: "sha256:333", size: "210 MB")
+        let imgK8s = ImageRow(reference: "kindest/node:v1.32.2", repository: "kindest/node", tag: "v1.32.2", digest: "sha256:444", size: "1.0 GB")
+        let imgUnused = ImageRow(reference: "alpine:3.21", repository: "alpine", tag: "3.21", digest: "sha256:555", size: "8 MB")
+
+        var bldCtrDetails = ContainerDetails()
+        bldCtrDetails.labels = ["com.apple.container.resource.role": "builder"]
+        let containers = [
+            ContainerRow(id: "web-1", name: "web-1", image: "web-api:dev", state: "running", status: "", ports: ""),
+            ContainerRow(id: "web-2", name: "web-2", image: "web-api:dev", state: "stopped", status: "", ports: ""),
+            ContainerRow(id: "cache-1", name: "cache-1", image: "redis:7", state: "stopped", status: "", ports: ""),
+            ContainerRow(id: "cache-2", name: "cache-2", image: "redis:7", state: "unknown", status: "", ports: ""),
+            ContainerRow(id: "buildkit", name: "buildkit", image: imgBuilder.reference, state: "running", status: "", ports: "", details: bldCtrDetails)
+        ]
+        let stoppedCluster = ClusterRecord(
+            name: "dev", kubernetesVersion: "v1.32.2", state: .stopped,
+            nodes: [.init(name: "dev", roles: ["control-plane"], state: "stopped")]
+        )
+        let runningBuilder = BuilderStatus(id: "buildkit", state: "running", image: imgBuilder.reference)
+        let cat = SwitchboardImageCatalog.build(
+            images: [imgWeb, imgStopped, imgBuilder, imgK8s, imgUnused],
+            containers: containers,
+            clusters: [stoppedCluster],
+            builder: runningBuilder
+        )
+        XCTAssertEqual(cat.active.count, 4)
+        XCTAssertEqual(cat.unused.map(\.reference), ["alpine:3.21"])
+
+        let webEntry = try XCTUnwrap(cat.active.first { $0.image.reference == "web-api:dev" })
+        XCTAssertEqual(webEntry.runningCount, 1); XCTAssertEqual(webEntry.stoppedCount, 1)
+        XCTAssertTrue(webEntry.hasRunningUser); XCTAssertEqual(webEntry.chipLabel, "2"); XCTAssertTrue(webEntry.isNumericChip)
+        XCTAssertEqual(webEntry.usageDetail, "web-1 (running), web-2 (stopped)")
+        XCTAssertEqual(webEntry.usageAccessibilityLabel, "2 containers, 1 running")
+
+        let stoppedEntry = try XCTUnwrap(cat.active.first { $0.image.reference == "redis:7" })
+        XCTAssertEqual(stoppedEntry.runningCount, 0); XCTAssertEqual(stoppedEntry.stoppedCount, 2)
+        XCTAssertFalse(stoppedEntry.hasRunningUser); XCTAssertEqual(stoppedEntry.chipLabel, "2")
+        XCTAssertEqual(stoppedEntry.usageDetail, "cache-1 (stopped), cache-2 (unknown)")
+        XCTAssertEqual(stoppedEntry.usageAccessibilityLabel, "2 containers, all stopped")
+
+        let bldEntry = try XCTUnwrap(cat.active.first { $0.image.reference == imgBuilder.reference })
+        XCTAssertTrue(bldEntry.usedByBuilder); XCTAssertTrue(bldEntry.hasRunningUser)
+        XCTAssertEqual(bldEntry.chipLabel, "builder"); XCTAssertFalse(bldEntry.isNumericChip)
+        XCTAssertEqual(bldEntry.usageDetail, "BuildKit builder (running)")
+        XCTAssertEqual(bldEntry.usageAccessibilityLabel, "BuildKit builder, running")
+
+        let k8sEntry = try XCTUnwrap(cat.active.first { $0.image.reference == imgK8s.reference })
+        XCTAssertTrue(k8sEntry.usedByCluster); XCTAssertFalse(k8sEntry.hasRunningUser)
+        XCTAssertEqual(k8sEntry.chipLabel, "k8s"); XCTAssertFalse(k8sEntry.isNumericChip)
+        XCTAssertEqual(k8sEntry.usageAccessibilityLabel, "Kubernetes cluster, stopped")
+
+        // Running cluster turns k8s chip green.
+        let runningCluster = ClusterRecord(
+            name: "dev", kubernetesVersion: "v1.32.2", state: .degraded,
+            nodes: [
+                .init(name: "dev", roles: ["control-plane"], state: "running"),
+                .init(name: "dev-worker-1", roles: ["worker"], state: "stopped")
+            ]
+        )
+        let catRunningK8s = SwitchboardImageCatalog.build(images: [imgK8s], containers: [], clusters: [runningCluster], builder: nil)
+        XCTAssertEqual(catRunningK8s.active.first?.hasRunningUser, true)
+        XCTAssertEqual(catRunningK8s.active.first?.usageAccessibilityLabel, "Kubernetes cluster, running")
+
+        // When a stopped user container shares the builder image, LED and spoken label agree with the container chip.
+        let stoppedOnBuilderImg = ContainerRow(id: "inspect-bld", name: "inspect-bld", image: imgBuilder.reference, state: "stopped", status: "", ports: "")
+        let catMixedBuilder = SwitchboardImageCatalog.build(images: [imgBuilder], containers: [stoppedOnBuilderImg], clusters: [], builder: runningBuilder)
+        let mixedEntry = try XCTUnwrap(catMixedBuilder.active.first)
+        XCTAssertEqual(mixedEntry.chipLabel, "1")
+        XCTAssertFalse(mixedEntry.hasRunningUser)
+        XCTAssertEqual(mixedEntry.usageAccessibilityLabel, "1 container, stopped")
+        // Directory path returns nil from allocatedBytes (regular files only).
+        XCTAssertNil(VolumeRecord.allocatedBytes(atPath: tempDir.path))
+
+        // 3) Network details JSON parsing (exact Apple Container 1.8.0 shape + options/edge cases) and IPv4 pool math.
+        let realNetRow = #"[{"configuration":{"creationDate":"2026-12-17T07:29:24Z","labels":{"com.apple.container.resource.role":"builtin"},"mode":"nat","name":"default","options":{},"plugin":"container-network-vmnet"},"id":"default","status":{"ipv4Gateway":"192.168.64.1","ipv4Subnet":"192.168.64.0/24","ipv6Subnet":"fdab:b3e5:32b3:16a9::/64"}}]"#
+        let realNets = try NetworkRecord.parseJSON(realNetRow)
+        XCTAssertEqual(realNets.count, 1)
+        let defNet = realNets[0]
+        XCTAssertEqual(defNet.name, "default")
+        XCTAssertEqual(defNet.mode, "nat")
+        XCTAssertEqual(defNet.ipv4Subnet, "192.168.64.0/24")
+        XCTAssertEqual(defNet.ipv4Gateway, "192.168.64.1")
+        XCTAssertEqual(defNet.ipv6Subnet, "fdab:b3e5:32b3:16a9::/64")
+        XCTAssertEqual(defNet.creationDate, ISO8601DateFormatter().date(from: "2026-12-17T07:29:24Z"))
+        XCTAssertEqual(defNet.plugin, "container-network-vmnet")
+        XCTAssertTrue(defNet.isBuiltin)
+        XCTAssertEqual(defNet.labels, ["com.apple.container.resource.role": "builtin"])
+        XCTAssertEqual(defNet.options, [:])
+        XCTAssertEqual(defNet.usableIPv4Hosts, 252)
+        XCTAssertEqual(defNet.ipPoolLabel(used: 4), "4/252 IPs")
+        XCTAssertEqual(defNet.ipPoolFraction(used: 0), 0)
+
+        // Options are `[String: String]` upstream (anything else is dropped), and fall back to configuration.subnet/subnetV6.
+        let extraNetJSON = #"[{"configuration":{"mode":"none","name":"tiny","subnet":"10.10.0.0/30","subnetV6":"fd00:1::/64","options":{"enabled":true,"vlan":0,"mtu":"1500","vmnet":"shared"},"pluginInfo":{"plugin":"custom-plugin"}},"id":"tiny","status":{}}]"#
+        let tinyNet = try XCTUnwrap(try NetworkRecord.parseJSON(extraNetJSON).first)
+        XCTAssertEqual(tinyNet.mode, "none")
+        XCTAssertEqual(tinyNet.ipv4Subnet, "10.10.0.0/30")
+        XCTAssertEqual(tinyNet.ipv6Subnet, "fd00:1::/64")
+        XCTAssertEqual(tinyNet.plugin, "custom-plugin")
+        XCTAssertFalse(tinyNet.isBuiltin)
+        XCTAssertEqual(tinyNet.options, ["mtu": "1500", "vmnet": "shared"])
+        // A /30 leaves the engine no container addresses (`upper - lower - 3` = 0), so no pool is shown.
+        XCTAssertNil(tinyNet.usableIPv4Hosts)
+        XCTAssertNil(tinyNet.ipPoolLabel(used: 0))
+
+        XCTAssertEqual(NetworkRecord.usableIPv4Hosts(for: "10.0.0.0/29"), 4)
+        XCTAssertEqual(NetworkRecord.usableIPv4Hosts(for: "172.16.0.0/16"), 65532)
+        XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: "0.0.0.0/0"))
+        XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: "192.168.64.0/31"))
+        XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: "192.168.64.1/32"))
+        XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: "192.168.64.0/33"))
+        XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: "192.168.64.0/+24"))
+        XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: "999.0.0.0/24"))
+        XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: "fdab::/64"))
+        XCTAssertNil(NetworkRecord.usableIPv4Hosts(for: ""))
+
+        // Leases: only running attachments hold an address; hidden cluster nodes in the subnet add theirs.
+        let leaseCtrs = [
+            ContainerRow(id: "a", name: "a", image: "x", state: "running", status: "", ports: ""),
+            ContainerRow(id: "b", name: "b", image: "x", state: "stopped", status: "", ports: ""),
+            ContainerRow(id: "c", name: "c", image: "x", state: "running", status: "", ports: "",
+                         details: { var d = ContainerDetails(); d.networks = [.init(name: "backend", address: "192.168.65.2")]; return d }())
+        ]
+        let leaseCluster = ClusterRecord(
+            name: "dev", kubernetesVersion: "v1.32.2", state: .degraded,
+            nodes: [
+                .init(name: "dev", roles: ["control-plane"], state: "running", addresses: ["192.168.64.7"]),
+                .init(name: "dev-worker-1", roles: ["worker"], state: "stopped", addresses: ["192.168.64.8"]),
+                .init(name: "dev-worker-2", roles: ["worker"], state: "running", addresses: ["192.168.65.9"])
+            ]
+        )
+        XCTAssertEqual(defNet.ipv4LeaseCount(containers: leaseCtrs, clusters: [leaseCluster]), 2)
+        XCTAssertEqual(defNet.ipv4LeaseCount(containers: leaseCtrs, clusters: []), 1)
+
+        // Exact Apple Container 1.8.0 container network attachment shapes (with mtu and without mtu).
+        let ctrNetJSON = #"""
+        [
+          {
+            "configuration": {
+              "id": "nox-soak-nox",
+              "image": {"reference": "docker.io/library/nox-soak:latest"},
+              "networks": [{"network": "default", "options": {"hostname": "nox-soak-nox", "mtu": 1280}}],
+              "resources": {"cpus": 3, "memoryInBytes": 3221225472}
+            },
+            "status": {
+              "state": "running",
+              "networks": [{
+                "hostname": "nox-soak-nox",
+                "ipv4Address": "192.168.64.14/24",
+                "ipv4Gateway": "192.168.64.1",
+                "ipv6Address": "fdab:b3e5:32b3:16a9:f012:8ff:fede:fdeb/64",
+                "macAddress": "f2:12:08:de:fd:eb",
+                "mtu": 1280,
+                "network": "default",
+                "variant": "reserved"
+              }]
+            }
+          },
+          {
+            "configuration": {
+              "id": "buildkit",
+              "image": {"reference": "ghcr.io/apple/container-builder-shim/builder:0.13.3"},
+              "networks": [{"network": "default", "options": {"hostname": "buildkit"}}],
+              "resources": {"cpus": 2, "memoryInBytes": 2147483648}
+            },
+            "status": {
+              "state": "running",
+              "networks": [{
+                "hostname": "buildkit",
+                "ipv4Address": "192.168.64.2/24",
+                "ipv4Gateway": "192.168.64.1",
+                "ipv6Address": "fdab:b3e5:32b3:16a9:f8bc:c5ff:fe1b:dbd4/64",
+                "macAddress": "fa:bc:c5:1b:db:d4",
+                "network": "default",
+                "variant": "reserved"
+              }]
+            }
+          }
+        ]
+        """#
+        let parsedCtrs = try NativeParser.containers(ctrNetJSON)
+        XCTAssertEqual(parsedCtrs.count, 2)
+        let attWithMTU = try XCTUnwrap(parsedCtrs[0].details?.networks.first)
+        XCTAssertEqual(attWithMTU.address, "192.168.64.14")
+        XCTAssertEqual(attWithMTU.gateway, "192.168.64.1")
+        XCTAssertEqual(attWithMTU.ipv6Address, "fdab:b3e5:32b3:16a9:f012:8ff:fede:fdeb")
+        XCTAssertEqual(attWithMTU.macAddress, "f2:12:08:de:fd:eb")
+        XCTAssertEqual(attWithMTU.hostname, "nox-soak-nox")
+        XCTAssertEqual(attWithMTU.mtu, 1280)
+
+        let attNoMTU = try XCTUnwrap(parsedCtrs[1].details?.networks.first)
+        XCTAssertEqual(attNoMTU.address, "192.168.64.2")
+        XCTAssertEqual(attNoMTU.macAddress, "fa:bc:c5:1b:db:d4")
+        XCTAssertEqual(attNoMTU.hostname, "buildkit")
+        XCTAssertNil(attNoMTU.mtu)
+    }
 }
 
 final class Chunks: @unchecked Sendable {
@@ -1566,6 +1816,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testDockerBuildCommandLines()
         try suite.testDockerCommandRoutes()
         suite.testInspectSearchAndJSONPath()
-        print("PASS: 45 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths")
+        try suite.testVolumeUsageImageCatalogAndNetworkDetails()
+        print("PASS: 46 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math")
     }
 }
