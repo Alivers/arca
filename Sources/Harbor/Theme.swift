@@ -63,6 +63,14 @@ extension Color {
     static let sbControlShadow = Color(light: 0x000000, lightAlpha: 0.08, dark: 0x000000, darkAlpha: 0.35)
     static let sbScrim = Color(light: 0x000000, lightAlpha: 0.24, dark: 0x000000, darkAlpha: 0.54)
 
+    // MARK: LED Status Indicator Tokens (fall back to flat Crisp tokens under Reduce Transparency / Increase Contrast)
+    static let sbOkGlow = Color(light: 0x0B7538, lightAlpha: 0.30, dark: 0x22D37F, darkAlpha: 0.55)
+    static let sbLedHighlight = Color(light: 0xFFFFFF, lightAlpha: 0.48, dark: 0xFFFFFF, darkAlpha: 0.72)
+    static let sbLedOffFill = Color(light: 0xDDE1E8, dark: 0x262930)
+    static let sbLedOffInnerShadow = Color(light: 0x000000, lightAlpha: 0.20, dark: 0x000000, darkAlpha: 0.48)
+    // Visible ~70% sbInk2 rim so the unlit lamp bead stays clear in both light and dark modes.
+    static let sbLedOffRim = Color(light: 0x464E5A, lightAlpha: 0.70, dark: 0xB5BBC4, darkAlpha: 0.70)
+
     init(light: UInt32, lightAlpha: CGFloat = 1, dark: UInt32, darkAlpha: CGFloat = 1) {
         self.init(nsColor: NSColor.sbDynamic(light: light, lightAlpha: lightAlpha, dark: dark, darkAlpha: darkAlpha))
     }
@@ -137,6 +145,17 @@ struct SBSectionHeader: View {
 
 // MARK: - Status Glyph (Shape-Coded, Never Color Alone)
 
+private enum SBLed {
+    static let glowRadiusLight: CGFloat = 1.6
+    static let glowRadiusDark: CGFloat = 2.5
+    static let highlightMidOpacity: Double = 0.24
+    static let highlightRadiusScale: CGFloat = 0.42
+    static let shapeHighlightRadiusScale: CGFloat = 0.34
+    static let offInnerShadowRadius: CGFloat = 1.1
+    static let offInnerShadowOffset = CGSize(width: 0.4, height: 0.6)
+    static let offRimWidth: CGFloat = 1.0
+}
+
 enum SBStatusKind: Equatable {
     case ok, idle, bad, warn, none
 }
@@ -146,6 +165,14 @@ struct SBStatusGlyph: View {
     var size: CGFloat = 8.5
     var label: String? = nil
     var decorative: Bool = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var useFlatLook: Bool { reduceTransparency || contrast == .increased }
+    private var ledGlowRadius: CGFloat {
+        colorScheme == .dark ? SBLed.glowRadiusDark : SBLed.glowRadiusLight
+    }
 
     private var accessibilityText: String {
         if let label { return label }
@@ -158,27 +185,98 @@ struct SBStatusGlyph: View {
         }
     }
 
+    private func ledHighlight(center: UnitPoint, radius: CGFloat) -> RadialGradient {
+        RadialGradient(
+            stops: [
+                .init(color: .sbLedHighlight, location: 0),
+                .init(color: .sbLedHighlight.opacity(SBLed.highlightMidOpacity), location: 0.45),
+                .init(color: .clear, location: 1)
+            ],
+            center: center,
+            startRadius: 0,
+            endRadius: radius
+        )
+    }
+
     var body: some View {
+        let bead = size * 0.78
         Group {
             switch status {
             case .ok:
-                Circle()
-                    .fill(Color.sbOk)
-                    .frame(width: size * 0.78, height: size * 0.78)
-                    .frame(width: size, height: size)
+                if useFlatLook {
+                    Circle()
+                        .fill(Color.sbOk)
+                        .frame(width: bead, height: bead)
+                        .frame(width: size, height: size)
+                } else {
+                    Circle()
+                        .fill(Color.sbOk)
+                        .shadow(color: Color.sbOkGlow, radius: ledGlowRadius)
+                        .overlay {
+                            Circle().fill(ledHighlight(
+                                center: UnitPoint(x: 0.32, y: 0.28),
+                                radius: bead * SBLed.highlightRadiusScale
+                            ))
+                        }
+                        .frame(width: bead, height: bead)
+                        .frame(width: size, height: size)
+                }
             case .idle:
-                Circle()
-                    .stroke(Color.sbInk2, lineWidth: 1.5)
-                    .frame(width: size * 0.72, height: size * 0.72)
-                    .frame(width: size, height: size)
+                if useFlatLook {
+                    Circle()
+                        .stroke(Color.sbInk2, lineWidth: 1.5)
+                        .frame(width: size * 0.72, height: size * 0.72)
+                        .frame(width: size, height: size)
+                } else {
+                    Circle()
+                        .fill(
+                            Color.sbLedOffFill.shadow(
+                                .inner(
+                                    color: .sbLedOffInnerShadow,
+                                    radius: SBLed.offInnerShadowRadius,
+                                    x: SBLed.offInnerShadowOffset.width,
+                                    y: SBLed.offInnerShadowOffset.height
+                                )
+                            )
+                        )
+                        .overlay {
+                            Circle().strokeBorder(Color.sbLedOffRim, lineWidth: SBLed.offRimWidth)
+                        }
+                        .frame(width: bead, height: bead)
+                        .frame(width: size, height: size)
+                }
             case .bad:
-                TriangleShape()
-                    .fill(Color.sbBad)
-                    .frame(width: size, height: size)
+                if useFlatLook {
+                    TriangleShape()
+                        .fill(Color.sbBad)
+                        .frame(width: size, height: size)
+                } else {
+                    TriangleShape()
+                        .fill(Color.sbBad)
+                        .overlay {
+                            TriangleShape().fill(ledHighlight(
+                                center: UnitPoint(x: 0.48, y: 0.44),
+                                radius: bead * SBLed.shapeHighlightRadiusScale
+                            ))
+                        }
+                        .frame(width: size, height: size)
+                }
             case .warn:
-                DiamondShape()
-                    .fill(Color.sbWarn)
-                    .frame(width: size, height: size)
+                if useFlatLook {
+                    DiamondShape()
+                        .fill(Color.sbWarn)
+                        .frame(width: size, height: size)
+                } else {
+                    DiamondShape()
+                        .fill(Color.sbWarn)
+                        .overlay {
+                            DiamondShape().fill(ledHighlight(
+                                center: UnitPoint(x: 0.39, y: 0.36),
+                                radius: bead * SBLed.shapeHighlightRadiusScale
+                            ))
+                        }
+                        .frame(width: size, height: size)
+                }
             case .none:
                 EmptyView()
             }
