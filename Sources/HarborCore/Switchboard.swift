@@ -1798,9 +1798,10 @@ public enum SwitchboardCommandParser {
             }
         }
 
-        // `df` / `system df` / bare `prune` / bare `clean` (`container clean <id>` stays rawCLI)
+        // `disk` / `disk usage` / `df` / `system df` / bare `prune` / bare `clean` (`container clean <id>` stays rawCLI)
         let isBareCleanUtility = !startsWithContainer && verb == "clean" && rest.isEmpty
-        if verb == "df" || (verb == "system" && rest.first?.lowercased() == "df") || isBarePruneUtility || isBareCleanUtility {
+        let isDiskUtility = !startsWithContainer && verb == "disk" && (rest.isEmpty || (rest.count == 1 && rest[0].lowercased() == "usage"))
+        if isDiskUtility || verb == "df" || (verb == "system" && rest.first?.lowercased() == "df") || isBarePruneUtility || isBareCleanUtility {
             return Parsed(title: "Inspect disk usage & safe cleanup", cliPreview: "container system df",
                           buttonLabel: "Open ↵", action: .openDisk)
         }
