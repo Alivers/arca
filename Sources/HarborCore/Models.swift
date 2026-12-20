@@ -302,12 +302,17 @@ public struct ContainerDetails: Hashable, Sendable {
     public struct Network: Hashable, Sendable {
         public var name: String
         public var address: String
+        public var ipv6Address: String
         public var gateway: String
+        public var macAddress: String
         public var hostname: String
+        public var mtu: Int?
         /// Additional DNS names (`--network name,alias=…`): exact names, or `.domain` for every name below it.
         public var aliases: [String]
-        public init(name: String, address: String = "", gateway: String = "", hostname: String = "", aliases: [String] = []) {
-            self.name = name; self.address = address; self.gateway = gateway; self.hostname = hostname; self.aliases = aliases
+        public init(name: String, address: String = "", ipv6Address: String = "", gateway: String = "",
+                    macAddress: String = "", hostname: String = "", mtu: Int? = nil, aliases: [String] = []) {
+            self.name = name; self.address = address; self.ipv6Address = ipv6Address; self.gateway = gateway
+            self.macAddress = macAddress; self.hostname = hostname; self.mtu = mtu; self.aliases = aliases
         }
     }
     public var created: Date?

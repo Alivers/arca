@@ -65,8 +65,12 @@ public enum NativeParser {
             let configured = (config["networks"] as? [[String: Any]])?.first { $0["network"] as? String == name }
             let options = configured?["options"] as? [String: Any]
             let hostname = (n?["hostname"] as? String) ?? (options?["hostname"] as? String) ?? ""
+            let ipv6 = (n?["ipv6Address"] as? String).map(address) ?? ""
+            let mac = (n?["macAddress"] as? String) ?? (options?["macAddress"] as? String) ?? ""
+            let mtu = (n?["mtu"] as? NSNumber)?.intValue ?? (options?["mtu"] as? NSNumber)?.intValue
             return ContainerDetails.Network(name: name, address: (n?["ipv4Address"] as? String).map(address) ?? "",
-                                            gateway: n?["ipv4Gateway"] as? String ?? "", hostname: hostname,
+                                            ipv6Address: ipv6, gateway: n?["ipv4Gateway"] as? String ?? "",
+                                            macAddress: mac, hostname: hostname, mtu: mtu,
                                             aliases: options?["aliases"] as? [String] ?? [])
         }
         d.labels = config["labels"] as? [String: String] ?? [:]
