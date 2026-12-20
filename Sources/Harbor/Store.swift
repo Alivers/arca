@@ -856,6 +856,9 @@ struct SlowRefreshScope: OptionSet {
         forceTrace: Bool = false,
         noTrace: Bool = false
     ) {
+        // Re-selecting the resource already on screen keeps its current sub-tab (e.g. Logs + Exec after Shell)
+        // instead of jumping to the remembered one; only a different resource picks up the preference.
+        let keepCurrent = subTab == nil && target == activeTarget ? deckSubTab : nil
         activeTarget = target
         if !pinnedTabs.contains(target) {
             pinnedTabs.insert(target, at: 0)
@@ -863,7 +866,7 @@ struct SlowRefreshScope: OptionSet {
         }
         deckMode = .resource
         if deckHeight == .min { deckHeight = .std }
-        let resolved = SwitchboardDeckTab.resolve(requested: subTab, preferred: preferredDeckSubTab, for: target)
+        let resolved = SwitchboardDeckTab.resolve(requested: subTab ?? keepCurrent, preferred: preferredDeckSubTab, for: target)
         deckSubTab = resolved
         if let subTab, rememberSubTab, target.supportedDeckTabs.contains(subTab) {
             preferredDeckSubTab = subTab
