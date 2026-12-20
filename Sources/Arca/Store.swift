@@ -1826,7 +1826,13 @@ struct SlowRefreshScope: OptionSet {
             // A reply without memory (e.g. a container mid-shutdown) is left out so charts show a gap, not a dip to 0.
             let samples = rows.filter { $0.memoryUsageBytes != nil }.map { StatsSample(from: $0, at: timestamp) }
             if !samples.isEmpty {
-                await statsDatabase.record(samples, retention: statsRetention, now: timestamp)
+                // Creation dates tell a container apart from an earlier one that had the same name (`arca stats --run`).
+                let sampled = Set(samples.map(\.containerID))
+                var runs: [String: Date] = [:]
+                for row in containers where sampled.contains(row.id) {
+                    if let created = row.details?.created { runs[row.id] = created }
+                }
+                await statsDatabase.record(samples, runs: runs, retention: statsRetention, now: timestamp)
             }
             if !detectedEvents.isEmpty {
                 await statsDatabase.recordEvents(detectedEvents, retention: statsRetention, now: timestamp)
