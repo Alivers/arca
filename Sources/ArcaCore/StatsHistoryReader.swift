@@ -76,8 +76,9 @@ public final class StatsHistoryReader {
         return set
     }
 
-    /// The largest memory use stored for a name since `since`, across all its runs (for `--memory auto`).
-    public func peakMemory(containerID: String, since: Date) -> UInt64? {
+    /// The largest memory use stored for a name since `since`, across all its runs, and the memory limit of its
+    /// newest point (for `--memory auto`).
+    public func memoryPeak(containerID: String, since: Date) -> (peak: UInt64, limit: UInt64?)? {
         guard let key = key(for: containerID) else { return nil }
         let start = Int64(since.timeIntervalSince1970.rounded(.down))
         var peak: UInt64?
@@ -89,7 +90,18 @@ public final class StatsHistoryReader {
             """, [key, start]) { stmt in
             peak = Self.optionalUInt(stmt, 0)
         }
-        return peak
+        guard let peak else { return nil }
+        var limit: UInt64?
+        query("""
+            SELECT mem_limit FROM (
+                SELECT t, mem_limit FROM stats_raw WHERE container_key = ?1 AND t >= ?2 AND mem_limit IS NOT NULL
+                UNION ALL SELECT t, mem_limit FROM stats_1m WHERE container_key = ?1 AND t >= ?2 AND mem_limit IS NOT NULL
+                UNION ALL SELECT t, mem_limit FROM stats_5m WHERE container_key = ?1 AND t >= ?2 AND mem_limit IS NOT NULL)
+            ORDER BY t DESC LIMIT 1;
+            """, [key, start]) { stmt in
+            limit = Self.optionalUInt(stmt, 0)
+        }
+        return (peak, limit)
     }
 
     // MARK: - SQLite helpers

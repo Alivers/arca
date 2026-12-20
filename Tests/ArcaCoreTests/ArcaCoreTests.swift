@@ -1578,6 +1578,12 @@ final class ArcaCoreTests {
         XCTAssertEqual(MemoryAdvice.suggest(peakBytes: 1_638 << 20), 2_048 << 20)
         XCTAssertEqual(MemoryAdvice.flag(2 << 30), "2g"); XCTAssertEqual(MemoryAdvice.flag(1_280 << 20), "1280m")
         XCTAssertNil(MemoryAdvice.resolve(peakBytes: nil)); XCTAssertNil(MemoryAdvice.resolve(peakBytes: 0))
+        // A peak near the limit may be page cache: --memory auto keeps the limit instead of growing it every run.
+        let nearLimit = try XCTUnwrap(MemoryAdvice.resolve(peakBytes: 1_900 << 20, limitBytes: 2 << 30))
+        XCTAssertEqual(nearLimit.memory, "2g"); XCTAssertTrue(nearLimit.keptLimit); XCTAssertTrue(nearLimit.note(name: "db").contains("page cache"))
+        XCTAssertEqual(MemoryAdvice.resolve(peakBytes: 1_000 << 20, limitBytes: 2 << 30)?.memory, "1280m")
+        XCTAssertEqual(MemoryAdvice.advise(peakBytes: 1_900 << 20, limitBytes: 2 << 30, workingSetBytes: 300 << 20).bytes, 512 << 20)
+        XCTAssertEqual(MemoryAdvice.advise(peakBytes: 1_900 << 20, limitBytes: 2 << 30, workingSetBytes: 1_800 << 20).bytes, 2_304 << 20)
 
         // Finest rows: raw where it exists, then 1-minute, then 5-minute buckets; overlapping buckets are dropped.
         let t0: Int64 = 1_766_200_000 - (1_766_200_000 % 300)
@@ -1642,7 +1648,7 @@ final class ArcaCoreTests {
         let line = try XCTUnwrap(UsageLine.make(summary: rawSummary))
         XCTAssertEqual(line.suggestedBytes, 512 << 20); XCTAssertEqual(line.savingBytes, Int64((4 << 30) - (512 << 20)))
         XCTAssertFalse(line.peakIsExact)
-        let exact = try XCTUnwrap(UsageLine.make(summary: rawSummary, exactPeak: 900 << 20))
+        let exact = try XCTUnwrap(UsageLine.make(summary: rawSummary, cgroup: CgroupPeaks(memoryBytes: 900 << 20)))
         XCTAssertEqual(exact.peakBytes, 900 << 20); XCTAssertTrue(exact.peakIsExact); XCTAssertEqual(exact.suggestedBytes, 1_280 << 20)
         let report = UsageReport.table([exact])
         XCTAssertTrue(report.contains("1280m")); XCTAssertTrue(report.contains("frees")); XCTAssertTrue(report.contains("--memory 1280m --name web"))
@@ -1660,8 +1666,20 @@ final class ArcaCoreTests {
 
         // cgroup peaks and --watch rates.
         XCTAssertEqual(CgroupPeaks.parse("734003200\n17\n"), CgroupPeaks(memoryBytes: 734_003_200, pids: 17))
+        let stat = try XCTUnwrap(CgroupPeaks.parse("734003200\n17\n524288000\nanon 104857600\nfile 400000000\ninactive_file 300000000\n"))
+        XCTAssertEqual(stat.currentBytes, 524_288_000); XCTAssertEqual(stat.workingSetBytes, 104_857_600)
+        XCTAssertEqual(CgroupPeaks(currentBytes: 500, inactiveFileBytes: 200).workingSetBytes, 300)
+        XCTAssertNil(CgroupPeaks(memoryBytes: 1).workingSetBytes)
+        // A container whose peak is page cache at its limit: usage keeps the limit, or follows anon when --peak read it.
+        let cached = StatsSummary.make(containerID: "pg", rows: [StatsRow(start: Date(timeIntervalSince1970: 0), seconds: 10, memAvg: 1_950 << 20, memLimit: 2 << 30)])
+        let cachedLine = try XCTUnwrap(UsageLine.make(summary: cached))
+        XCTAssertTrue(cachedLine.nearLimit); XCTAssertEqual(cachedLine.suggestedBytes, 2 << 30); XCTAssertEqual(cachedLine.savingBytes, 0)
+        XCTAssertTrue(UsageReport.table([cachedLine]).contains("near limit (incl. cache)"))
+        let anonLine = try XCTUnwrap(UsageLine.make(summary: cached, cgroup: CgroupPeaks(memoryBytes: 2 << 30, anonBytes: 200 << 20)))
+        XCTAssertEqual(anonLine.suggestedBytes, 512 << 20); XCTAssertTrue(UsageReport.table([anonLine]).contains("NO CACHE"))
         XCTAssertNil(CgroupPeaks.parse("cat: can't open\n"))
-        XCTAssertEqual(CgroupPeaks.command(container: "web"), ["exec", "web", "cat", "/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/pids.peak"])
+        XCTAssertEqual(CgroupPeaks.command(container: "web"), ["exec", "web", "cat", "/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/pids.peak",
+                                                                    "/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.stat"])
         var watchState = StatsWatchState()
         let first = watchState.ingest(try NativeParser.stats(#"[{"id":"web","memoryUsageBytes":1,"networkRxBytes":100}]"#), at: Date(timeIntervalSince1970: 100))
         XCTAssertNil(first[0].1.netRx)
@@ -2520,8 +2538,10 @@ final class ArcaCoreTests {
         XCTAssertEqual(StatsQuery.window(set.finestRows(), from: window.from, until: window.until, runStart: set.runStart(.all)).count, 12)
         let latest = StatsQuery.window(set.finestRows(), from: window.from, until: window.until, runStart: set.runStart(.latest))
         XCTAssertEqual(latest.count, 6); XCTAssertEqual(latest.map(\.memMax).compactMap { $0 }.max(), (100 << 20) + (5 << 20))
-        XCTAssertEqual(reader.peakMemory(containerID: "web", since: now.addingTimeInterval(-7 * 86_400)), (400 << 20) + (5 << 20))
-        XCTAssertEqual(reader.peakMemory(containerID: "web", since: now.addingTimeInterval(-600)), (100 << 20) + (5 << 20))
+        XCTAssertEqual(reader.memoryPeak(containerID: "web", since: now.addingTimeInterval(-7 * 86_400))?.peak, (400 << 20) + (5 << 20))
+        XCTAssertEqual(reader.memoryPeak(containerID: "web", since: now.addingTimeInterval(-600))?.peak, (100 << 20) + (5 << 20))
+        XCTAssertEqual(reader.memoryPeak(containerID: "web", since: now.addingTimeInterval(-600))?.limit, 1 << 30)
+        XCTAssertNil(reader.memoryPeak(containerID: "web", since: now.addingTimeInterval(600)))
 
         // Retention drops runs older than it (here 1 day), but keeps each name's newest run.
         await db.record(batch(0, memBase: 100 << 20), runs: ["web": newRun], retention: .oneDay, now: now.addingTimeInterval(60))

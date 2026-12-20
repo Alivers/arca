@@ -318,7 +318,7 @@ public enum RunFlags {
             if let name, let advice = memoryAdvisor(name) {
                 added += ["--memory", advice.memory]
                 explicitMemory = true
-                notes.append("--memory auto: \(advice.memory) (\(name) peaked at \(StatsHistory.formatBytesCompact(Double(advice.peakBytes))) in the last \(StatsQuery.formatDuration(advice.window)); × 1.25, rounded up to 256 MiB).")
+                notes.append(advice.note(name: name))
             } else if let name {
                 notes.append("--memory auto: no stats history for \(name), so it gets \(size.map { "the \($0.name) preset's" } ?? "the default") memory.")
             } else {

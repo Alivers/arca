@@ -384,6 +384,9 @@ public struct UsageOptions: Equatable, Sendable {
         fixed when it is created and Linux doesn't hand used memory back to macOS, so a new limit means creating
         the container again (arca run --memory SIZE, or --memory auto to use this suggestion).
         Peaks come from 10-second samples; --peak also reads the exact peak each running container's kernel keeps.
+        The memory figures include the page cache, which grows until it fills the limit, so a peak at 90 % of the
+        limit or more keeps the limit (shown as near limit) instead of growing it; with --peak, the suggestion is
+        based on the memory each running container uses without cache.
         """
 }
 
@@ -570,22 +573,54 @@ public struct StatsSummary: Equatable, Sendable {
     public func line(_ metric: Metric) -> Line? { lines.first { $0.metric == metric } }
 }
 
-/// Exact peaks a running container's kernel keeps since it started (cgroup v2 `memory.peak` and `pids.peak`).
+/// What a running container's kernel reports about its memory (cgroup v2): the exact peaks since it started
+/// (`memory.peak`, `pids.peak`), and how much of the memory in use right now is the page cache.
+///
+/// Apple Container's memory figure is `memory.current`, which counts the page cache: a container that reads or
+/// writes files fills its VM's free memory with cache, so its peak sits near its limit even when the memory it
+/// actually needs (anonymous memory) is small. Sizing advice uses `workingSetBytes` when it is known.
 public struct CgroupPeaks: Equatable, Sendable {
     public var memoryBytes: UInt64?
     public var pids: UInt64?
-    public init(memoryBytes: UInt64? = nil, pids: UInt64? = nil) { self.memoryBytes = memoryBytes; self.pids = pids }
+    /// `memory.current` now.
+    public var currentBytes: UInt64?
+    /// `anon` in `memory.stat` (process memory that isn't file cache).
+    public var anonBytes: UInt64?
+    /// `inactive_file` in `memory.stat` (cache the kernel would drop first).
+    public var inactiveFileBytes: UInt64?
 
-    /// The command that reads them: `cat` of both files (needs `cat` in the image).
-    public static func command(container: String) -> [String] {
-        ["exec", container, "cat", "/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/pids.peak"]
+    public init(memoryBytes: UInt64? = nil, pids: UInt64? = nil, currentBytes: UInt64? = nil, anonBytes: UInt64? = nil,
+                inactiveFileBytes: UInt64? = nil) {
+        self.memoryBytes = memoryBytes; self.pids = pids; self.currentBytes = currentBytes
+        self.anonBytes = anonBytes; self.inactiveFileBytes = inactiveFileBytes
     }
 
-    /// Parses `cat`'s output: the two numbers, one per line.
+    /// Memory in use without page cache: `anon`, or `memory.current − inactive_file` when `anon` is missing.
+    public var workingSetBytes: UInt64? {
+        if let anonBytes { return anonBytes }
+        guard let currentBytes, let inactiveFileBytes else { return nil }
+        return currentBytes > inactiveFileBytes ? currentBytes - inactiveFileBytes : 0
+    }
+
+    /// The command that reads them: one `cat` (needs `cat` in the image).
+    public static func command(container: String) -> [String] {
+        ["exec", container, "cat", "/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/pids.peak", "/sys/fs/cgroup/memory.current",
+         "/sys/fs/cgroup/memory.stat"]
+    }
+
+    /// Parses `cat`'s output: the three numbers, one per line, then `memory.stat`'s `key value` lines.
     public static func parse(_ output: String) -> CgroupPeaks? {
-        let numbers = output.split(whereSeparator: \.isNewline).map { UInt64($0.trimmingCharacters(in: .whitespaces)) }
-        guard numbers.count >= 1, let memory = numbers[0] else { return nil }
-        return CgroupPeaks(memoryBytes: memory, pids: numbers.count > 1 ? numbers[1] : nil)
+        var numbers: [UInt64] = []
+        var stat: [String: UInt64] = [:]
+        for line in output.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: " ")
+            if parts.count == 1, let value = UInt64(parts[0]) { numbers.append(value) }
+            else if parts.count == 2, let value = UInt64(parts[1]) { stat[String(parts[0])] = value }
+        }
+        guard let memory = numbers.first else { return nil }
+        return CgroupPeaks(memoryBytes: memory, pids: numbers.count > 1 ? numbers[1] : nil,
+                           currentBytes: numbers.count > 2 ? numbers[2] : nil, anonBytes: stat["anon"],
+                           inactiveFileBytes: stat["inactive_file"])
     }
 }
 
@@ -738,8 +773,10 @@ public enum StatsFormatter {
                              line.metric.format(line.max), line.metric.format(line.p95)]
                 if line.metric == .mem {
                     let peak = peaks[summary.containerID]?.memoryBytes
+                    let workingSet = peaks[summary.containerID]?.workingSetBytes
                     cells.append([summary.memLimit.map { "limit " + StatsHistory.formatBytesCompact(Double($0)) },
-                                  peak.map { "exact peak " + StatsHistory.formatBytesCompact(Double($0)) }]
+                                  peak.map { "exact peak " + StatsHistory.formatBytesCompact(Double($0)) },
+                                  workingSet.map { "without cache now " + StatsHistory.formatBytesCompact(Double($0)) }]
                         .compactMap { $0 }.joined(separator: ", "))
                 } else if line.metric == .pids, let peak = peaks[summary.containerID]?.pids {
                     cells.append("exact peak \(peak)")
@@ -777,6 +814,7 @@ public enum StatsFormatter {
         if let limit = summary.memLimit { object["mem_limit"] = limit }
         if let peak = peak?.memoryBytes { object["mem_peak_exact"] = peak }
         if let peak = peak?.pids { object["pids_peak_exact"] = peak }
+        if let workingSet = peak?.workingSetBytes { object["mem_without_cache"] = workingSet }
         return object
     }
 }
@@ -784,10 +822,31 @@ public enum StatsFormatter {
 // MARK: - Usage and memory advice
 
 /// The memory limit Arca suggests for a container: its peak × 1.25, rounded up to 256 MiB, at least 512 MiB.
+///
+/// The sampled memory includes the page cache, which grows until it fills the limit, so a peak at 90 % or more of
+/// the limit says nothing about what the container needs. Advice then never grows the limit (that would only make
+/// room for more cache, run after run); it keeps the limit, or follows the memory without cache when `--peak`
+/// read it.
 public enum MemoryAdvice {
     public static let step: UInt64 = 256 << 20
     public static let minimum: UInt64 = 512 << 20
     public static let headroom = 1.25
+    /// A peak at or above this share of the limit may be page cache.
+    public static let nearLimitShare = 0.9
+
+    public static func isNearLimit(peakBytes: UInt64, limitBytes: UInt64?) -> Bool {
+        guard let limitBytes, limitBytes > 0 else { return false }
+        return Double(peakBytes) >= Double(limitBytes) * nearLimitShare
+    }
+
+    /// The suggested limit and whether the peak was near the limit. `workingSetBytes` (memory without cache, read from
+    /// the running container) takes precedence over the peak when known.
+    public static func advise(peakBytes: UInt64, limitBytes: UInt64?, workingSetBytes: UInt64? = nil) -> (bytes: UInt64, nearLimit: Bool) {
+        let near = isNearLimit(peakBytes: peakBytes, limitBytes: limitBytes)
+        if let workingSetBytes { return (suggest(peakBytes: workingSetBytes), near) }
+        if near, let limitBytes { return (limitBytes, true) }
+        return (suggest(peakBytes: peakBytes), false)
+    }
 
     public static func suggest(peakBytes: UInt64) -> UInt64 {
         let wanted = Double(peakBytes) * headroom
@@ -805,13 +864,27 @@ public enum MemoryAdvice {
         public var memory: String
         public var peakBytes: UInt64
         public var window: TimeInterval
-        public init(memory: String, peakBytes: UInt64, window: TimeInterval) { self.memory = memory; self.peakBytes = peakBytes; self.window = window }
+        /// The peak was near the limit (maybe page cache), so the limit was kept rather than grown.
+        public var keptLimit: Bool
+        public init(memory: String, peakBytes: UInt64, window: TimeInterval, keptLimit: Bool = false) {
+            self.memory = memory; self.peakBytes = peakBytes; self.window = window; self.keptLimit = keptLimit
+        }
+
+        /// The note `arca run` prints.
+        public func note(name: String) -> String {
+            let peak = StatsHistory.formatBytesCompact(Double(peakBytes))
+            if keptLimit {
+                return "--memory auto: \(memory), the same as before: \(name) peaked at \(peak), near its limit, which may be page cache rather than need (arca usage \(name) --peak shows the memory without cache)."
+            }
+            return "--memory auto: \(memory) (\(name) peaked at \(peak) in the last \(StatsQuery.formatDuration(window)); × 1.25, rounded up to 256 MiB)."
+        }
     }
 
-    /// `--memory auto` from a name's stored peak (any run of that name, over `window`).
-    public static func resolve(peakBytes: UInt64?, window: TimeInterval = 7 * 86_400) -> Resolution? {
+    /// `--memory auto` from a name's stored peak and limit (any run of that name, over `window`).
+    public static func resolve(peakBytes: UInt64?, limitBytes: UInt64? = nil, window: TimeInterval = 7 * 86_400) -> Resolution? {
         guard let peakBytes, peakBytes > 0 else { return nil }
-        return Resolution(memory: flag(suggest(peakBytes: peakBytes)), peakBytes: peakBytes, window: window)
+        let advice = advise(peakBytes: peakBytes, limitBytes: limitBytes)
+        return Resolution(memory: flag(advice.bytes), peakBytes: peakBytes, window: window, keptLimit: advice.nearLimit)
     }
 }
 
@@ -825,6 +898,10 @@ public struct UsageLine: Equatable, Sendable {
     public var p95Bytes: UInt64
     public var cpuP95: Double?
     public var suggestedBytes: UInt64
+    /// Memory without page cache, read from the running container (`--peak`).
+    public var workingSetBytes: UInt64?
+    /// The peak was at 90 % or more of the limit, which may be page cache.
+    public var nearLimit: Bool
     public var samples: Int
     public var tier: StatsTier
 
@@ -833,33 +910,39 @@ public struct UsageLine: Equatable, Sendable {
         limitBytes.map { Int64(clamping: $0) - Int64(clamping: suggestedBytes) }
     }
 
-    public static func make(summary: StatsSummary, exactPeak: UInt64? = nil) -> UsageLine? {
+    public static func make(summary: StatsSummary, cgroup: CgroupPeaks? = nil) -> UsageLine? {
         guard let mem = summary.line(.mem) else { return nil }
         let sampled = UInt64(max(0, mem.max))
+        let exactPeak = cgroup?.memoryBytes
         let peak = max(sampled, exactPeak ?? 0)
+        let workingSet = cgroup?.workingSetBytes
+        let advice = MemoryAdvice.advise(peakBytes: peak, limitBytes: summary.memLimit, workingSetBytes: workingSet)
         return UsageLine(containerID: summary.containerID, limitBytes: summary.memLimit, peakBytes: peak,
                          peakIsExact: (exactPeak ?? 0) >= sampled && exactPeak != nil, p95Bytes: UInt64(max(0, mem.p95)),
-                         cpuP95: summary.line(.cpu)?.p95, suggestedBytes: MemoryAdvice.suggest(peakBytes: peak),
-                         samples: summary.samples, tier: summary.tier)
+                         cpuP95: summary.line(.cpu)?.p95, suggestedBytes: advice.bytes, workingSetBytes: workingSet,
+                         nearLimit: advice.nearLimit, samples: summary.samples, tier: summary.tier)
     }
 }
 
 public enum UsageReport {
     public static func table(_ lines: [UsageLine]) -> String {
         func bytes(_ value: UInt64?) -> String { value.map { StatsHistory.formatBytesCompact(Double($0)) } ?? "-" }
+        let showWorkingSet = lines.contains { $0.workingSetBytes != nil }
         let rows = lines.map { line -> [String] in
             let change: String
             switch line.savingBytes {
+            case _ where line.nearLimit && line.workingSetBytes == nil: change = "near limit (incl. cache)"
             case nil: change = "-"
             case let saving? where saving > 0: change = "frees " + StatsHistory.formatBytesCompact(Double(saving))
             case let saving? where saving < 0: change = "+" + StatsHistory.formatBytesCompact(Double(-saving)) + " needed"
             default: change = "fits"
             }
             return [line.containerID, bytes(line.limitBytes), bytes(line.peakBytes) + (line.peakIsExact ? " (exact)" : ""),
-                    bytes(line.p95Bytes), line.cpuP95.map(StatsHistory.formatCPU) ?? "-",
-                    MemoryAdvice.flag(line.suggestedBytes), change]
+                    bytes(line.p95Bytes)] + (showWorkingSet ? [bytes(line.workingSetBytes)] : [])
+                + [line.cpuP95.map(StatsHistory.formatCPU) ?? "-", MemoryAdvice.flag(line.suggestedBytes), change]
         }
-        var out = StatsFormatter.table(["CONTAINER", "LIMIT", "PEAK", "P95", "CPU P95", "SUGGEST", "CHANGE"], rows)
+        let header = ["CONTAINER", "LIMIT", "PEAK", "P95"] + (showWorkingSet ? ["NO CACHE"] : []) + ["CPU P95", "SUGGEST", "CHANGE"]
+        var out = StatsFormatter.table(header, rows)
         let freed = lines.compactMap(\.savingBytes).filter { $0 > 0 }.reduce(Int64(0), +)
         if freed > 0 {
             out += "\n\nThe suggested limits would free \(StatsHistory.formatBytesCompact(Double(freed))) in total."
@@ -870,6 +953,12 @@ public enum UsageReport {
         }
         if lines.contains(where: { !$0.peakIsExact }) {
             out += "\nPeaks come from 10-second samples and can miss short bursts; --peak reads the exact peak of running containers."
+        }
+        out += "\nPEAK and P95 include the page cache, which grows to fill the limit; a peak near the limit keeps the limit."
+        if showWorkingSet {
+            out += "\nNO CACHE is the memory in use now without page cache (anon); where it is known, SUGGEST is based on it."
+        } else {
+            out += "\n--peak also reads the memory each running container uses without cache and suggests from that."
         }
         return out
     }
@@ -883,6 +972,8 @@ public enum UsageReport {
             if let limit = line.limitBytes { object["limit_bytes"] = limit }
             if let saving = line.savingBytes { object["saving_bytes"] = saving }
             if let cpu = line.cpuP95 { object["cpu_p95"] = cpu }
+            if let workingSet = line.workingSetBytes { object["without_cache_bytes"] = workingSet }
+            object["near_limit"] = line.nearLimit
             return object
         }
     }

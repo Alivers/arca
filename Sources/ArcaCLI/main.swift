@@ -110,7 +110,8 @@ func memoryAdvice(_ name: String) -> MemoryAdvice.Resolution? {
     #if canImport(SQLite3)
     let window: TimeInterval = 7 * 86_400
     guard let reader = StatsHistoryReader(url: statsURL) else { return nil }
-    return MemoryAdvice.resolve(peakBytes: reader.peakMemory(containerID: name, since: Date().addingTimeInterval(-window)), window: window)
+    let stored = reader.memoryPeak(containerID: name, since: Date().addingTimeInterval(-window))
+    return MemoryAdvice.resolve(peakBytes: stored?.peak, limitBytes: stored?.limit, window: window)
     #else
     return nil
     #endif
@@ -291,7 +292,8 @@ func statsHistory(_ options: StatsOptions) async -> Never {
     }
     for (id, peak) in peaks.sorted(by: { $0.key < $1.key }) {
         let memory = peak.memoryBytes.map { StatsHistory.formatBytesCompact(Double($0)) } ?? "-"
-        say("\(id): exact peak since start: memory \(memory), processes \(peak.pids.map(String.init) ?? "-").")
+        let noCache = peak.workingSetBytes.map { ", without page cache now \(StatsHistory.formatBytesCompact(Double($0)))" } ?? ""
+        say("\(id): exact peak since start: memory \(memory) (incl. page cache)\(noCache), processes \(peak.pids.map(String.init) ?? "-").")
     }
     exit(0)
     #else
@@ -356,7 +358,7 @@ func usage(_ options: UsageOptions) async -> Never {
     let peaks = options.peak ? await cgroupPeaks(found.map(\.id)) : [:]
     let lines = found.compactMap { item in
         UsageLine.make(summary: StatsSummary.make(containerID: item.id, rows: item.rows, fields: [.cpu, .mem]),
-                       exactPeak: peaks[item.id]?.memoryBytes)
+                       cgroup: peaks[item.id])
     }.sorted { ($0.savingBytes ?? 0, $1.containerID) > ($1.savingBytes ?? 0, $0.containerID) }
     switch options.format {
     case .json: write(StatsFormatter.json(UsageReport.json(lines)))
