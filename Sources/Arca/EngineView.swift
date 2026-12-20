@@ -1,0 +1,952 @@
+import SwiftUI
+import AppKit
+import ArcaCore
+
+/// Shown in the Switchboard stage when Apple Container CLI is missing or stopped.
+struct EngineSetupView: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        if store.engine == .checking {
+            ProgressView("Connecting to Apple Container…")
+                .font(SBFont.body)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Set up Apple Container")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color.sbInk)
+                        Text("Arca drives Apple's official container CLI directly. Install it and start the engine; Switchboard connects automatically.")
+                            .font(SBFont.body)
+                            .foregroundStyle(Color.sbInk2)
+                    }
+                    SetupGuide()
+                }
+                .padding(24)
+                .frame(maxWidth: 660, alignment: .leading)
+                .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.sbWire, lineWidth: 1)
+                }
+                .padding(28)
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+}
+
+enum SetupStepState { case pending, current, working, done }
+
+struct SetupGuide: View {
+    @Environment(Store.self) private var store
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if !HostInfo.isAppleSilicon {
+                HStack(spacing: 6) {
+                    SBStatusGlyph(status: .warn, size: 9, decorative: true)
+                    Text("Apple Container runs only on Macs with Apple silicon.")
+                        .font(SBFont.body)
+                        .foregroundStyle(Color.sbWarn)
+                }
+            }
+            SetupStep(number: 1, title: "Install Apple Container", state: installState) {
+                switch installState {
+                case .done:
+                    Text(store.config.container).font(SBFont.mono).foregroundStyle(Color.sbInk2).textSelection(.enabled)
+                case .working:
+                    progress(of: store.installJob)
+                case .current, .pending:
+                    installOptions
+                }
+            }
+            SetupStep(number: 2, title: "Start the engine", state: startState) {
+                switch startState {
+                case .done:
+                    Text("Running.").font(SBFont.body).foregroundStyle(Color.sbOk)
+                case .working:
+                    progress(of: store.jobs.first { ($0.subject == "engine" || $0.subject == Store.installSubject) && $0.isRunning })
+                    Text("The first start downloads the recommended Linux kernel, which can take a few minutes.")
+                        .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                case .current:
+                    failure(of: store.jobs.first { $0.subject == "engine" }, prefix: "The last start failed")
+                    if case .stopped(let reason) = store.engine {
+                        Text(reason).font(SBFont.monoSmall).foregroundStyle(Color.sbInk2).lineLimit(3).textSelection(.enabled)
+                    }
+                    Button("Start engine") { store.startEngine() }
+                        .buttonStyle(SBButtonStyle(tone: .primary))
+                case .pending:
+                    Text("Starts automatically once installation finishes.").font(SBFont.body).foregroundStyle(Color.sbInk2)
+                }
+            }
+            SetupStep(number: 3, title: "Run your first container", state: readyState) {
+                if readyState == .pending {
+                    Text("Available once the engine runs.").font(SBFont.body).foregroundStyle(Color.sbInk2)
+                } else {
+                    HStack(spacing: 8) {
+                        Button("Run container") { store.dismissSheet(); store.openCreate(mode: .run) }
+                            .buttonStyle(SBButtonStyle(tone: .primary))
+                        Button("Pull image") { store.dismissSheet(); store.openCreate(mode: .pull) }
+                            .buttonStyle(SBButtonStyle(tone: .normal))
+                    }
+                }
+            }
+        }
+    }
+
+    private var installState: SetupStepState {
+        if store.engine.isInstalled { return .done }
+        return store.isBusy(Store.installSubject) ? .working : .current
+    }
+    private var startState: SetupStepState {
+        if store.engine.isRunning { return .done }
+        if store.isBusy("engine") || (store.engine.isInstalled && store.isBusy(Store.installSubject)) { return .working }
+        return store.engine.isInstalled ? .current : .pending
+    }
+    private var readyState: SetupStepState {
+        guard store.engine.isRunning else { return .pending }
+        return store.containers.isEmpty ? .current : .done
+    }
+
+    @ViewBuilder private var installOptions: some View {
+        failure(of: store.installJob, prefix: "The last attempt failed")
+        HStack(spacing: 8) {
+            if store.homebrew != nil {
+                Button("Install with Homebrew") { store.installWithHomebrew() }
+                    .buttonStyle(SBButtonStyle(tone: .primary))
+                Button("Download official installer") { store.installWithOfficialInstaller() }
+                    .buttonStyle(SBButtonStyle(tone: .normal))
+            } else {
+                Button("Download official installer") { store.installWithOfficialInstaller() }
+                    .buttonStyle(SBButtonStyle(tone: .primary))
+            }
+            Menu("Other options") {
+                if store.homebrew != nil { Button("Install with Homebrew in Terminal") { store.installWithHomebrewInTerminal() } }
+                Link("Open the releases page", destination: InstallerPackage.releasesPage)
+                Button("Use an existing CLI…") { openSettings() }
+            }
+            .fixedSize()
+        }
+        .disabled(!HostInfo.isAppleSilicon)
+        Text(store.homebrew != nil
+             ? "Homebrew installs it without a password. Arca then starts the engine for you."
+             : "The installer asks for your administrator password in macOS Installer; Arca never sees it. Arca then starts the engine for you.")
+            .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+    }
+
+    @ViewBuilder private func progress(of job: Job?) -> some View {
+        if let job {
+            Text(Self.lastLine(of: job.output) ?? "Working…")
+                .font(SBFont.monoSmall).foregroundStyle(Color.sbInk2).lineLimit(2)
+            HStack(spacing: 6) {
+                Button("Show output") { store.present(.output(job)) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                Button("Cancel") { job.cancel() }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            }
+        }
+    }
+
+    @ViewBuilder private func failure(of job: Job?, prefix: String) -> some View {
+        if let job, job.status == .failed {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(prefix + ": " + (Self.lastLine(of: job.output) ?? "see the output"))
+                    .font(SBFont.body).foregroundStyle(Color.sbBad).lineLimit(2)
+                Button("Show output") { store.present(.output(job)) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            }
+        }
+    }
+
+    private static func lastLine(of text: String) -> String? {
+        text.split(whereSeparator: \.isNewline).last { !$0.allSatisfy(\.isWhitespace) }.map(String.init)
+    }
+}
+
+private struct SetupStep<Content: View>: View {
+    let number: Int
+    let title: String
+    let state: SetupStepState
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(badgeFill)
+                    .frame(width: 24, height: 24)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(state == .pending ? Color.sbBorder : Color.sbAccentLine, lineWidth: 1)
+                    }
+                switch state {
+                case .done:
+                    Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.sbOnFill)
+                case .working:
+                    ProgressView().controlSize(.mini)
+                case .current, .pending:
+                    Text("\(number)").font(SBFont.monoSmallMedium)
+                        .foregroundStyle(state == .current ? Color.sbOnFill : Color.sbInk2)
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(SBFont.bodySemibold)
+                    .foregroundStyle(state == .pending ? Color.sbInk2 : Color.sbInk)
+                content
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var badgeFill: Color {
+        switch state {
+        case .done, .current: .sbFill
+        case .working: .sbAccentSoft
+        case .pending: .sbWell
+        }
+    }
+}
+
+/// Detailed Engine lifecycle, update, `[container.dns]` defaults editor, and System operations modal.
+struct EngineModalView: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        let busy = store.isBusy("engine")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    SBIcon(kind: .engine, size: 16, color: store.engine.isRunning ? .sbOk : .sbInk2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(headline).font(SBFont.wordmark).foregroundStyle(Color.sbInk)
+                        Text(store.config.container)
+                            .font(SBFont.monoSmall)
+                            .foregroundStyle(Color.sbInk2)
+                            .textSelection(.enabled)
+                    }
+                    Spacer()
+                    if store.engine.isRunning {
+                        Button("Restart engine") {
+                            store.confirm(title: "Restart Apple Container?", message: "All running containers stop, and do not start again on their own.", confirmTitle: "Restart", destructive: true) {
+                                store.restartEngine()
+                            }
+                        }
+                        .buttonStyle(SBButtonStyle(tone: .normal))
+                        .disabled(busy)
+                        Button("Stop engine") {
+                            store.confirm(title: "Stop Apple Container?", message: "All running containers stop with it.", confirmTitle: "Stop engine", destructive: true) {
+                                store.stopEngine()
+                            }
+                        }
+                        .buttonStyle(SBButtonStyle(tone: .normal))
+                        .disabled(busy)
+                    } else if case .stopped = store.engine {
+                        Button(busy ? "Starting…" : "Start engine") { store.startEngine() }
+                            .buttonStyle(SBButtonStyle(tone: .primary))
+                            .disabled(busy)
+                    }
+                }
+                .padding(12)
+                .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.sbWire, lineWidth: 1) }
+
+                if let old = store.unsupportedVersion {
+                    HStack(alignment: .top, spacing: 10) {
+                        SBStatusGlyph(status: .warn, size: 10, decorative: true).padding(.top, 3)
+                        Text("Arca needs Apple Container \(ReleaseVersion.minimumSupported) or later, and this Mac has \(old). Update Apple Container to use every \(ReleaseVersion.minimumSupported) feature.")
+                            .font(SBFont.body)
+                            .foregroundStyle(Color.sbWarn)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Link("Releases", destination: InstallerPackage.releasesPage)
+                            .font(SBFont.bodySemibold)
+                    }
+                    .padding(12)
+                    .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.sbHairline, lineWidth: 1) }
+                }
+
+                if let update = store.availableUpdate {
+                    UpdateCard(update: update, busy: busy) {
+                        store.confirm(
+                            title: "Update Apple Container to \(update.version)?",
+                            message: store.engine.isRunning
+                                ? "The engine stops for the update, and every running container with it; it starts again afterwards. Containers do not restart on their own."
+                                : "The engine stays stopped afterwards.",
+                            confirmTitle: "Update",
+                            destructive: true
+                        ) { store.updateEngine(to: update) }
+                    }
+                }
+
+                if !setUp {
+                    SBFormSection(title: "Setup") {
+                        SetupGuide()
+                    }
+                }
+
+                if store.engine.isInstalled {
+                    ContainerDNSDefaultsCard()
+                    BuilderDebugCard()
+                }
+
+                SBFormSection(title: "System operations", footer: "Quitting Arca leaves the Apple Container engine and running containers untouched.") {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                        ForEach(NativeOperation.operations(in: "System")) { OperationTile(operation: $0) }
+                    }
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private var setUp: Bool { store.engine.isRunning && !store.containers.isEmpty }
+    private var headline: String {
+        switch store.engine {
+        case .checking: "Connecting…"
+        case .missingCLI: "Apple Container is not installed"
+        case .stopped: "Engine stopped"
+        case .running: "Engine running" + (store.installedVersion.map { " · \($0)" } ?? "")
+        }
+    }
+}
+
+/// `[container.dns]` editor in `~/.config/container/config.toml`.
+private struct ContainerDNSDefaultsCard: View {
+    @Environment(Store.self) private var store
+    @ViewState<String> private var domain = ""
+    @ViewState<String> private var nameservers = ""
+    @ViewState<String> private var searchDomains = ""
+    @ViewState<String> private var options = ""
+    @ViewState<ContainerDNSDefaults?> private var saved: ContainerDNSDefaults?
+    @ViewState<ContainerDNSDefaults?> private var inUse: ContainerDNSDefaults?
+    @ViewState<String?> private var failure: String?
+    private let file = ContainerDNSDefaults.configFile()
+
+    private var edited: ContainerDNSDefaults {
+        func list(_ text: String) -> [String] { text.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init) }
+        return ContainerDNSDefaults(domain: domain.trimmingCharacters(in: .whitespaces), nameservers: list(nameservers),
+                                    searchDomains: list(searchDomains), options: list(options))
+    }
+
+    private var pendingRestart: Bool {
+        guard store.engine.isRunning, let inUse else { return false }
+        return (saved ?? ContainerDNSDefaults()) != inUse
+    }
+
+    var body: some View {
+        SBFormSection(title: "DNS defaults",
+                      footer: "Used by container run, build and builder start when no --dns* flag is given. Separate multiple values with commas.") {
+            HStack(spacing: 6) {
+                Text(file.path).font(SBFont.monoSmall).foregroundStyle(Color.sbInk2).lineLimit(1).truncationMode(.middle)
+                Text("· container.dns").font(SBFont.monoSmall).foregroundStyle(Color.sbInk2).fixedSize()
+                Spacer()
+                Button("Open config.toml") { NSWorkspace.shared.open(file) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .disabled(!FileManager.default.fileExists(atPath: file.path))
+            }
+            SBFormRow("Domain") { SBFormTextField("corp.local", text: $domain, monospaced: true) }
+            SBFormRow("Nameservers") { SBFormTextField("1.1.1.1, 8.8.8.8", text: $nameservers, monospaced: true) }
+            SBFormRow("Search domains") { SBFormTextField("corp.local, lab.corp.local", text: $searchDomains, monospaced: true) }
+            SBFormRow("Options") { SBFormTextField("ndots:2, timeout:1", text: $options, monospaced: true) }
+
+            HStack(spacing: 8) {
+                if let problem = failure ?? edited.problem {
+                    Text(problem).font(SBFont.secondary).foregroundStyle(Color.sbWarn).lineLimit(2)
+                } else if pendingRestart {
+                    Text("Saved. Restart the engine to apply these DNS defaults.")
+                        .font(SBFont.secondary).foregroundStyle(Color.sbAccent)
+                }
+                Spacer(minLength: 4)
+                if pendingRestart {
+                    Button("Restart engine") {
+                        store.confirm(title: "Restart Apple Container?", message: "All running containers stop, and do not start again on their own.", confirmTitle: "Restart", destructive: true) {
+                            store.restartEngine()
+                        }
+                    }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .disabled(store.isBusy("engine"))
+                }
+                Button("Save", action: save)
+                    .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+                    .disabled(edited.problem != nil || edited == (saved ?? ContainerDNSDefaults()))
+            }
+        }
+        .task(id: "\(store.engine.isRunning) \(store.changeCount)") { await load() }
+    }
+
+    private func load() async {
+        do {
+            let text = FileManager.default.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : ""
+            let current = try ContainerDNSDefaults.read(toml: text) ?? ContainerDNSDefaults()
+            if saved != current { saved = current; show(current) }
+            failure = nil
+        } catch {
+            failure = error.localizedDescription
+        }
+        if store.engine.isRunning, let json = try? await store.read(["system", "property", "list", "--format", "json"]) {
+            inUse = ContainerDNSDefaults.inUse(properties: json)
+        } else {
+            inUse = nil
+        }
+    }
+
+    private func show(_ value: ContainerDNSDefaults) {
+        domain = value.domain
+        nameservers = value.nameservers.joined(separator: ", ")
+        searchDomains = value.searchDomains.joined(separator: ", ")
+        options = value.options.joined(separator: ", ")
+    }
+
+    private func save() {
+        do {
+            let text = FileManager.default.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : ""
+            let value = edited
+            let updated = try value.applied(to: text)
+            let target = file.resolvingSymlinksInPath()
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try updated.write(to: target, atomically: true, encoding: .utf8)
+            saved = value; failure = nil
+            store.showToast("Saved DNS defaults to config.toml")
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+}
+
+/// `debug` under `[build]` in `config.toml` (1.8.0): every builder starts with debug endpoints.
+private struct BuilderDebugCard: View {
+    @Environment(Store.self) private var store
+    @ViewState<Bool?> private var saved: Bool?
+    @ViewState<String?> private var failure: String?
+    private let file = ContainerDNSDefaults.configFile()
+
+    private var pendingRestart: Bool { store.engine.isRunning && failure == nil && (saved ?? false) != store.builderDebugDefault }
+
+    var body: some View {
+        SBFormSection(title: "Builder debug", footer: BuilderDebugDefault.warning) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Always start the builder with debug endpoints").font(SBFont.bodyMedium)
+                    Text("build.debug · pprof :10000 · BuildKit :10001").font(SBFont.monoSmall).foregroundStyle(Color.sbInk2)
+                }
+                Spacer()
+                Toggle("", isOn: Binding(get: { saved ?? false }, set: { save($0) }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .disabled(failure != nil)
+            }
+            if let failure {
+                Text(failure).font(SBFont.secondary).foregroundStyle(Color.sbWarn).lineLimit(2)
+            } else if pendingRestart {
+                Text("Saved. Restart the engine to apply it; the next build recreates the builder.")
+                    .font(SBFont.secondary).foregroundStyle(Color.sbAccent)
+            }
+        }
+        .task(id: "\(store.engine.isRunning) \(store.changeCount)") { load() }
+    }
+
+    private func load() {
+        do {
+            let text = FileManager.default.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : ""
+            saved = try BuilderDebugDefault.read(toml: text) ?? false
+            failure = nil
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+
+    private func save(_ on: Bool) {
+        do {
+            let text = FileManager.default.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : ""
+            let updated = try BuilderDebugDefault.applied(on, to: text)
+            let target = file.resolvingSymlinksInPath()
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try updated.write(to: target, atomically: true, encoding: .utf8)
+            saved = on; failure = nil
+            store.showToast(on ? "Builder debug on in config.toml" : "Builder debug off in config.toml")
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+}
+
+private struct UpdateCard: View {
+    @Environment(Store.self) private var store
+    let update: InstallerPackage
+    let busy: Bool
+    let start: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Apple Container \(update.version) is available")
+                    .font(SBFont.wordmark).foregroundStyle(Color.sbInk)
+                Text("Installed: \(store.installedVersion ?? "older"). " + plan.text)
+                    .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Link("Release notes", destination: ReleaseVersion.notes(update.version))
+                    .font(SBFont.secondaryMedium)
+            }
+            Spacer(minLength: 4)
+            if plan.inPlace {
+                Button(busy ? "Updating…" : "Update", action: start)
+                    .buttonStyle(SBButtonStyle(tone: .primary))
+                    .disabled(busy)
+            }
+        }
+        .padding(12)
+        .background(Color.sbAccentSoft, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.sbAccentLine, lineWidth: 1) }
+    }
+
+    private var plan: (text: String, inPlace: Bool) {
+        let path = store.config.container
+        if let installed = store.installedVersion, ReleaseVersion.isMajorUpgrade(update.version, from: installed) {
+            return ("A new major version may need its own upgrade steps; review the release notes first.", false)
+        }
+        if ReleaseVersion.managedByHomebrew(path) {
+            return ("Arca updates it with Homebrew (brew upgrade container) once Homebrew offers it.", true)
+        }
+        guard ReleaseVersion.installedByPackage(path) else {
+            return ("Apple's installer replaces \(ReleaseVersion.packagePath), not \(path); update that copy yourself.", false)
+        }
+        return ("Arca downloads Apple's signed installer; macOS Installer asks for your password, Arca never sees it.", true)
+    }
+}
+
+/// Native macOS Settings window: appearance, menu bar extra, notifications, update checks, and container CLI path.
+struct SettingsView: View {
+    @Environment(Store.self) private var store
+    @Environment(\.openWindow) private var openWindow
+    @ViewState<RuntimeConfig?> private var draft: RuntimeConfig?
+    @AppStorage(Preference.menuBarExtra) private var showMenuBarExtra = true
+    @AppStorage(Preference.notifications) private var notify = true
+    @AppStorage(Preference.updateCheck) private var checkUpdates = true
+    @AppStorage(Preference.collapseClustersAtLaunch) private var collapseClustersAtLaunch = false
+
+    var body: some View {
+        let edited = Binding(get: { draft ?? store.config }, set: { draft = $0 })
+        let containerMissing = !FileManager.default.isExecutableFile(atPath: edited.wrappedValue.container)
+
+        VStack(spacing: 0) {
+            ViewThatFits(in: .vertical) {
+                settingsBody(edited: edited, containerMissing: containerMissing)
+                ScrollView {
+                    settingsBody(edited: edited, containerMissing: containerMissing)
+                }
+            }
+
+            Rectangle().fill(Color.sbDivider).frame(height: 1)
+
+            HStack(spacing: 8) {
+                Button("Detect automatically") { draft = RuntimeConfig() }
+                    .buttonStyle(SBButtonStyle(tone: .normal))
+                Spacer()
+                Button("Apply", action: apply)
+                    .buttonStyle(SBButtonStyle(tone: .primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(draft == nil || draft == store.config)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(Color.sbWell)
+        }
+        .onDisappear(perform: apply)
+    }
+
+    @ViewBuilder
+    private func settingsBody(edited: Binding<RuntimeConfig>, containerMissing: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SBFormSection(
+                title: "General",
+                footer: "The menu bar extra shows the engine and running containers while the window is closed. The daily release check queries GitHub; nothing installs until you choose Update."
+            ) {
+                HStack {
+                    Text("Appearance").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Spacer()
+                    AppearanceSegmentedControl(compact: false)
+                }
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+                HStack {
+                    Text("Collapse Clusters & VMs at launch").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Spacer()
+                    Toggle("Collapse Clusters & VMs at launch", isOn: $collapseClustersAtLaunch)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .onChange(of: collapseClustersAtLaunch) { _, collapsed in
+                            store.setColumn(.clusters, collapsed: collapsed)
+                        }
+                }
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+                HStack {
+                    Text("Show Arca in the menu bar").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Spacer()
+                    Toggle("", isOn: $showMenuBarExtra)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .onChange(of: showMenuBarExtra) { _, _ in store.updateBackgroundStatsActivity() }
+                }
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+                HStack {
+                    Text("Notify when a job finishes in the background").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Spacer()
+                    Toggle("", isOn: $notify).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+                HStack {
+                    Text("Check for new Apple Container releases").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Spacer()
+                    Toggle("", isOn: $checkUpdates)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .onChange(of: checkUpdates) { _, enabled in store.updateCheckChanged(enabled) }
+                }
+            }
+
+            StatsHistorySection()
+
+            AlertsSettingsSection()
+
+            DockerHelperSection()
+
+            SBFormSection(
+                title: "Apple Container CLI",
+                footer: "Every action runs this executable directly with argv arrays, never through a shell."
+            ) {
+                PathField(title: "container CLI", path: edited.container)
+                if containerMissing {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if store.isBusy(Store.installSubject) {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("Installing Apple Container…").font(SBFont.bodyMedium)
+                                Spacer()
+                                if let job = store.installJob {
+                                    Button("Show output") { openWindow(id: "main"); store.present(.output(job)) }
+                                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                }
+                            }
+                        } else if !HostInfo.isAppleSilicon {
+                            Text("Apple Container requires Apple silicon.").font(SBFont.secondary).foregroundStyle(Color.sbWarn)
+                        } else {
+                            Text("No container CLI found at this path. Install Apple Container or pick an existing binary:")
+                                .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                            HStack(spacing: 8) {
+                                if store.homebrew != nil {
+                                    Button("Install with Homebrew") { store.installWithHomebrew() }
+                                        .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+                                    Button("Download official installer") { store.installWithOfficialInstaller() }
+                                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                } else {
+                                    Button("Download official installer") { store.installWithOfficialInstaller() }
+                                        .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+                                }
+                            }
+                        }
+                    }
+                    .padding(.leading, 106)
+                }
+            }
+        }
+        .padding(16)
+    }
+
+    private func apply() {
+        if let draft { store.applySettings(draft) }
+        draft = nil
+    }
+}
+
+private struct PathField: View {
+    let title: String
+    @Binding var path: String
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        let found = FileManager.default.isExecutableFile(atPath: path)
+        HStack(spacing: 8) {
+            Text(title).font(SBFont.bodyMedium).foregroundStyle(Color.sbInk).frame(width: 98, alignment: .leading)
+            SBFormTextField(title, text: $path, monospaced: true)
+                .focused($fieldFocused)
+            Button("Choose…") { chooseExecutable() }
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            HStack(spacing: 4) {
+                SBStatusGlyph(status: found ? .ok : .warn, size: 8, decorative: true)
+                Text(found ? "Found" : "Missing")
+                    .font(SBFont.secondaryMedium)
+                    .foregroundStyle(found ? Color.sbOk : Color.sbWarn)
+            }
+            .padding(.horizontal, 7).frame(height: 22)
+            .background(found ? Color.sbOkSoft : Color.sbControlFill, in: Capsule())
+            .fixedSize()
+        }
+        .onAppear {
+            fieldFocused = false
+        }
+    }
+
+    private func chooseExecutable() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose \(title)"
+        panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.showsHiddenFiles = true
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
+        if FileManager.default.fileExists(atPath: parent.path) { panel.directoryURL = parent }
+        if panel.runModal() == .OK, let url = panel.url { path = url.path }
+    }
+}
+
+/// Settings → Stats history: retention period (Off / 1 day / 7 days / 30 days) and Clear stats history.
+private struct StatsHistorySection: View {
+    @Environment(Store.self) private var store
+    @AppStorage(Preference.statsRetention) private var retentionRaw = StatsRetention.sevenDays.rawValue
+    @ViewState<StatsStorageSummary> private var storageSummary = StatsStorageSummary()
+    @ViewState<Bool> private var confirmClear = false
+    @ViewState<Bool> private var confirmTurnOff = false
+    @ViewState<Bool> private var clearing = false
+
+    private var retention: StatsRetention {
+        StatsRetention(rawValue: retentionRaw) ?? .sevenDays
+    }
+
+    var body: some View {
+        SBFormSection(
+            title: "Stats history",
+            footer: "Sampled every 10 s while Arca is running (including in menu-bar background mode). Keeps 10 s samples for 1 hour, 1-minute buckets for 24 hours, and 5-minute buckets for the retention period."
+        ) {
+            HStack {
+                Text("Keep stats history").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                Spacer()
+                SBSegmentedGroup(spacing: 1) {
+                    ForEach(StatsRetention.allCases) { option in
+                        SBSegmentButton(label: option.label, active: retention == option) {
+                            if option == .off && retention != .off {
+                                confirmTurnOff = true
+                            } else if option != retention {
+                                retentionRaw = option.rawValue
+                                store.setStatsRetention(option)
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle().fill(Color.sbHairline).frame(height: 1)
+            HStack(spacing: 8) {
+                Text(storageSummary.label)
+                    .font(SBFont.secondary)
+                    .foregroundStyle(Color.sbInk2)
+                Spacer()
+                Button(clearing ? "Clearing…" : "Clear stats history") {
+                    confirmClear = true
+                }
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .disabled(clearing || storageSummary.isEmpty)
+            }
+        }
+        .task(id: store.statsHistoryRevision) {
+            storageSummary = await store.statsStorageSummary()
+        }
+        .alert("Turn off stats history?", isPresented: $confirmTurnOff) {
+            Button("Cancel", role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
+            Button("Turn off") {
+                retentionRaw = StatsRetention.off.rawValue
+                store.setStatsRetention(.off)
+            }
+        } message: {
+            Text("This stops recording and deletes all stored stats history.")
+        }
+        .alert("Clear stats history?", isPresented: $confirmClear) {
+            Button("Cancel", role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
+            Button("Clear history") {
+                clearing = true
+                Task {
+                    await store.clearStatsHistory()
+                    storageSummary = await store.statsStorageSummary()
+                    clearing = false
+                }
+            }
+        } message: {
+            Text("Deletes all saved CPU, memory, network, and process history for all containers and cluster nodes.")
+        }
+    }
+}
+
+/// Settings → Alerts: resource alert toggles and threshold/duration pickers.
+private struct AlertsSettingsSection: View {
+    @Environment(Store.self) private var store
+
+    private var settings: ResourceAlertSettings { store.alertSettings }
+
+    private func binding<T>(_ keyPath: WritableKeyPath<ResourceAlertSettings, T>) -> Binding<T> {
+        Binding(
+            get: { store.alertSettings[keyPath: keyPath] },
+            set: { newValue in
+                var copy = store.alertSettings
+                copy[keyPath: keyPath] = newValue
+                store.updateAlertSettings(copy)
+            }
+        )
+    }
+
+    var body: some View {
+        SBFormSection(
+            title: "Alerts",
+            footer: "Alerts only evaluate while Arca is running (foreground or menu-bar background mode, like stats history). Sustained alerts clear 10 points below threshold, with a 30-minute notification cooldown."
+        ) {
+            HStack {
+                Text("Enable resource alerts").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                Spacer()
+                Toggle("Enable resource alerts", isOn: binding(\.masterEnabled))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+
+            Rectangle().fill(Color.sbHairline).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 8) {
+                let cpuThresholds = Set(ResourceAlertSettings.cpuThresholdChoices + [settings.cpuThresholdPercent]).sorted()
+                let cpuDurations = Set(ResourceAlertSettings.durationChoicesSeconds + [settings.cpuDurationSeconds]).sorted()
+                let memThresholds = Set(ResourceAlertSettings.memoryThresholdChoices + [settings.memoryThresholdPercent]).sorted()
+                let memDurations = Set(ResourceAlertSettings.durationChoicesSeconds + [settings.memoryDurationSeconds]).sorted()
+
+                HStack(spacing: 8) {
+                    Text("High CPU").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Spacer()
+                    Picker("CPU threshold", selection: binding(\.cpuThresholdPercent)) {
+                        ForEach(cpuThresholds, id: \.self) { pct in
+                            Text("≥ \(pct)%").tag(pct)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu).controlSize(.small).frame(width: 80)
+                    .disabled(!settings.masterEnabled || !settings.cpuEnabled)
+
+                    Picker("CPU duration", selection: binding(\.cpuDurationSeconds)) {
+                        ForEach(cpuDurations, id: \.self) { secs in
+                            Text("for \(ResourceAlertSettings.durationLabel(secs))").tag(secs)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu).controlSize(.small).frame(width: 100)
+                    .disabled(!settings.masterEnabled || !settings.cpuEnabled)
+
+                    Toggle("High CPU alert", isOn: binding(\.cpuEnabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .disabled(!settings.masterEnabled)
+                }
+
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+
+                HStack(spacing: 8) {
+                    Text("High memory").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Spacer()
+                    Picker("Memory threshold", selection: binding(\.memoryThresholdPercent)) {
+                        ForEach(memThresholds, id: \.self) { pct in
+                            Text("≥ \(pct)%").tag(pct)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu).controlSize(.small).frame(width: 80)
+                    .disabled(!settings.masterEnabled || !settings.memoryEnabled)
+
+                    Picker("Memory duration", selection: binding(\.memoryDurationSeconds)) {
+                        ForEach(memDurations, id: \.self) { secs in
+                            Text("for \(ResourceAlertSettings.durationLabel(secs))").tag(secs)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu).controlSize(.small).frame(width: 100)
+                    .disabled(!settings.masterEnabled || !settings.memoryEnabled)
+
+                    Toggle("High memory alert", isOn: binding(\.memoryEnabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .disabled(!settings.masterEnabled)
+                }
+
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Restart loops").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                        Text("3 or more starts within 10 minutes").font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                    }
+                    Spacer()
+                    Toggle("Restart loops alert", isOn: binding(\.restartLoopEnabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .disabled(!settings.masterEnabled)
+                }
+
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Non-zero exits").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                        Text("Unexpected exit code other than 0 (ignores Arca-issued stops)").font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                    }
+                    Spacer()
+                    Toggle("Non-zero exits alert", isOn: binding(\.nonZeroExitEnabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .disabled(!settings.masterEnabled)
+                }
+            }
+            .opacity(settings.masterEnabled ? 1 : 0.55)
+        }
+    }
+}
+
+/// Settings → Terminal: the optional `docker` command that builds, pushes and tags with Apple Container.
+private struct DockerHelperSection: View {
+    @Environment(Store.self) private var store
+    @ViewState<String?> private var installed: String? = DockerHelperLink.installed
+    @ViewState<String?> private var problem: String? = nil
+
+    var body: some View {
+        SBFormSection(
+            title: "Terminal",
+            footer: "Turns docker build (and buildx build), docker push and docker tag into container commands, so images built from habit land in Apple Container. Other docker commands go to Docker when it is installed. Arca never replaces another docker; while the link is in /opt/homebrew/bin, `brew install docker` can't link its own, so remove this first."
+        ) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("docker build uses Apple Container").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Text(status).font(SBFont.secondary).foregroundStyle(problem == nil ? Color.sbInk2 : Color.sbWarn)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                if installed == nil {
+                    Button("Install") { change(install: true) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .disabled(!DockerHelperLink.helperExists || DockerHelperLink.target == nil)
+                } else {
+                    if let installed, DockerHelperLink.isStale(installed) {
+                        Button("Reinstall") { change(install: true) }
+                            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                            .disabled(!DockerHelperLink.helperExists)
+                    }
+                    Button("Remove") { change(install: false) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                }
+            }
+        }
+    }
+
+    private var status: String {
+        if let problem { return problem }
+        if let installed, DockerHelperLink.isStale(installed) {
+            return "\(installed) points at a copy of the app that moved or is gone (or the old Harbor.app). Reinstall links it to this one."
+        }
+        if let installed {
+            return "Installed at \(installed)" + (DockerHelperLink.needsPathNote(for: installed)
+                ? ". Add \((installed as NSString).deletingLastPathComponent) to PATH, before any other docker." : ".")
+        }
+        if !DockerHelperLink.helperExists { return "Not part of this Arca build." }
+        guard let target = DockerHelperLink.target else { return "Not installed: another docker already sits in every folder Arca would use." }
+        return "Not installed. Install links docker at \(target)."
+    }
+
+    private func change(install: Bool) {
+        do {
+            if install { _ = try DockerHelperLink.install() } else { try DockerHelperLink.remove() }
+            problem = nil
+            store.showToast(install ? "docker build now uses Apple Container" : "Removed Arca's docker command")
+        } catch {
+            problem = error.localizedDescription
+        }
+        installed = DockerHelperLink.installed
+    }
+}
