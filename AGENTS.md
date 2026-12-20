@@ -118,7 +118,7 @@ SwiftUI (Sources/Arca) → ArcaCore → Foundation.Process → container CLI →
 
 ## App icon
 
-`Resources/AppIcon.icns` is generated: change `scripts/make-icon.py` (uses macOS Swift + CoreGraphics; no external Python packages) and run `python3 scripts/make-icon.py`, never edit the `.icns` by hand. `scripts/build-app.sh` copies it into the bundle.
+The icon is an Icon Composer package, `Resources/AppIcon.icon` (`icon.json` plus one SVG per layer: the graphite "A" shelter and the blue container box that forms its crossbar, each a Liquid Glass layer, with light, dark and tinted fills). It is generated: change `scripts/make-icon.py` (pure Python, no packages, runs anywhere) and run `python3 scripts/make-icon.py`, never edit the package by hand. `scripts/build-app.sh` compiles it with `actool` (needs Xcode, not just the Command Line Tools) into `Assets.car` plus `CFBundleIconName`, so macOS draws real Liquid Glass in every appearance. `Resources/AppIcon.icns` is the fallback for builds without Xcode: a flat render of the same package; refresh it with `bash scripts/make-icon-fallback.sh` (Xcode's Icon Composer `ictool`) whenever the package changes.
 
 ## Keeping the catalog in sync
 
