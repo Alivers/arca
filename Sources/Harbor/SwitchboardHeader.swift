@@ -102,7 +102,12 @@ private struct HeaderHealthBadge: View {
                 }
             } label: {
                 HStack(spacing: 5) {
-                    SBStatusGlyph(status: .bad, size: 8, decorative: true)
+                    // An SF Symbol, not the custom SBStatusGlyph shape: a toolbar Menu label drops custom shapes.
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(Color.sbBad)
+                        .accessibilityHidden(true)
                     Text(count == 1 ? "1 issue" : "\(count) issues")
                         .font(SBFont.buttonCompact)
                         .foregroundStyle(Color.sbInk)

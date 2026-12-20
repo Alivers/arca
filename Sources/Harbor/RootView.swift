@@ -196,7 +196,10 @@ private struct ConfirmationAlertModifier: ViewModifier {
             isPresented: isPresented,
             presenting: store.confirmation
         ) { request in
+            // Destructive confirms make Cancel the default (blue, Return) so the destructive button stays neutral grey,
+            // as the HIG asks; safe confirms keep the confirm button as the default.
             Button("Cancel", role: .cancel) { store.dismissConfirmation() }
+                .keyboardShortcut(request.destructive ? .defaultAction : nil)
             // No `.destructive` role: AppKit would draw it in red, and Harbor keeps destructive confirms neutral.
             Button(request.confirmTitle) {
                 let run = request.action
