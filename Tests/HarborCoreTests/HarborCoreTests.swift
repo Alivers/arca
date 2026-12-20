@@ -1566,11 +1566,13 @@ final class HarborCoreTests {
 
         // 4) Downsampling caps output at <= maxPoints while preserving peaks & weighted averages
         let hourStart = now.addingTimeInterval(-3_600)
-        let denseRaw = (0..<360).map { i in
-            StatsSample(
+        let denseRaw = (0..<360).map { (i: Int) -> StatsSample in
+            let cpu: Double = i == 180 ? 185 : 25
+            let offset = TimeInterval(i * 10)
+            return StatsSample(
                 containerID: "web",
-                timestamp: hourStart.addingTimeInterval(Double(i) * 10),
-                cpuPercent: i == 180 ? 185 : 25,
+                timestamp: hourStart.addingTimeInterval(offset),
+                cpuPercent: cpu,
                 memoryUsageBytes: 128_000_000,
                 memoryLimitBytes: 512_000_000,
                 networkRxBytes: UInt64(i) * 10_000,
@@ -1586,13 +1588,15 @@ final class HarborCoreTests {
 
         // 7D minute buckets (10,080 minutes) downsample cleanly to <= 360 points and preserve max peak
         let weekStartEpoch = Int64(floor(now.addingTimeInterval(-604_800).timeIntervalSince1970 / 60.0)) * 60
-        let weekBuckets = (0..<10_080).map { i in
-            StatsMinuteBucket(
+        let weekBuckets = (0..<10_080).map { (i: Int) -> StatsMinuteBucket in
+            let cpuMax: Double = i == 5_000 ? 192 : 30
+            let start: Int64 = weekStartEpoch + Int64(i * 60)
+            return StatsMinuteBucket(
                 containerID: "web",
-                bucketStart: weekStartEpoch + Int64(i) * 60,
+                bucketStart: start,
                 sampleCount: 10,
                 cpuAvg: 20,
-                cpuMax: i == 5_000 ? 192 : 30,
+                cpuMax: cpuMax,
                 memoryAvgBytes: 200_000_000,
                 memoryMaxBytes: 240_000_000,
                 memoryLimitBytes: 512_000_000,
