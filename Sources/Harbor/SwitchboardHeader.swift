@@ -393,16 +393,33 @@ private struct HeaderDiskButton: View {
     var body: some View {
         let overview = store.diskOverview
         let reclaimable = overview.reclaimableBytes
+        let sizeUnknown = overview.containers.reclaimableSizeUnknown
         let activeFrac = overview.activeFraction
         let reclaimFrac = overview.reclaimableFraction
         let active = store.deckMode == .disk
+        let labelText: String = {
+            if reclaimable > 0 {
+                return sizeUnknown
+                    ? "\(store.formattedReclaimableBytes())+ reclaimable"
+                    : "\(store.formattedReclaimableBytes()) reclaimable"
+            }
+            return sizeUnknown ? "Reclaimable" : "Disk clean"
+        }()
+        let spokenLabel: String = {
+            if reclaimable > 0 {
+                return sizeUnknown
+                    ? "Disk overview, at least \(DiskOverview.formatBytes(reclaimable)) reclaimable"
+                    : "Disk overview, \(DiskOverview.formatBytes(reclaimable)) reclaimable"
+            }
+            return sizeUnknown ? "Disk overview, reclaimable items with unknown size" : "Disk overview, disk clean"
+        }()
         Button {
             store.openUtility(.disk)
         } label: {
             HStack(spacing: 5) {
                 DiskMiniBar(activeFraction: activeFrac, reclaimFraction: reclaimFrac)
                     .accessibilityHidden(true)
-                Text(reclaimable > 0 ? "\(store.formattedReclaimableBytes()) reclaimable" : "Disk clean")
+                Text(labelText)
                     .font(SBFont.buttonCompact.monospacedDigit())
                     .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
                     .contentTransition(.numericText())
@@ -416,7 +433,7 @@ private struct HeaderDiskButton: View {
         .focusEffectDisabled()
         .fixedSize()
         .help("Open disk overview and safe cleanup (container system df)")
-        .accessibilityLabel(reclaimable > 0 ? "Disk overview, \(DiskOverview.formatBytes(reclaimable)) reclaimable" : "Disk overview, disk clean")
+        .accessibilityLabel(spokenLabel)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("header.diskPill")
     }

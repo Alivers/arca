@@ -388,7 +388,14 @@ private struct DiskSummaryHeader: View {
 
                 Spacer(minLength: 4)
 
-                Button(overview.reclaimableBytes > 0 ? "Prune all safe (\(reclaimStr))" : "Prune all safe") {
+                let pruneLabel: String = {
+                    if overview.reclaimableBytes > 0 {
+                        let suffix = overview.containers.reclaimableSizeUnknown ? "+" : ""
+                        return "Prune all safe (\(reclaimStr)\(suffix))"
+                    }
+                    return "Prune all safe"
+                }()
+                Button(pruneLabel) {
                     onPruneAllSafe()
                 }
                 .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
@@ -438,9 +445,20 @@ private struct DiskSummaryHeader: View {
                 .font(SBFont.body)
                 .foregroundStyle(Color.sbPlaceholder)
                 .accessibilityHidden(true)
-            Text("\(reclaimStr) reclaimable")
+            let reclaimText: String = {
+                if overview.reclaimableBytes > 0 {
+                    return overview.containers.reclaimableSizeUnknown
+                        ? "\(reclaimStr)+ reclaimable"
+                        : "\(reclaimStr) reclaimable"
+                }
+                return overview.containers.reclaimableSizeUnknown
+                    ? "reclaimable (size unknown)"
+                    : "\(reclaimStr) reclaimable"
+            }()
+            let hasAnyReclaimable = overview.reclaimableBytes > 0 || overview.containers.reclaimableSizeUnknown
+            Text(reclaimText)
                 .font(SBFont.bodyMedium.monospacedDigit())
-                .foregroundStyle(overview.reclaimableBytes > 0 ? Color.sbAccent : Color.sbOk)
+                .foregroundStyle(hasAnyReclaimable ? Color.sbAccent : Color.sbOk)
             if let host = overview.hostDisk {
                 Text("·")
                     .font(SBFont.body)
