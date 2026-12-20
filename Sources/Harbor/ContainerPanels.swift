@@ -690,9 +690,14 @@ struct ContainerStatsView: View {
         let lifecycleEvents = rangeEvents.filter { $0.kind.isLifecyclePoint }
         let xTicks = StatsHistory.xAxisTicks(from: activeSeries.startDate, to: activeSeries.endDate, range: activeSeries.range, compact: compact)
 
+        // The limit label lives in the header so it never collides with the event markers drawn along the plot's top edge.
+        let headerParts = [
+            limit.flatMap { $0 > 0 ? "limit \(StatsHistory.formatBytesCompact($0))" : nil },
+            activeSeries.memoryPeakBytes.flatMap { $0 > 0 ? "peak \(StatsHistory.formatBytesCompact(Double($0)))" : nil }
+        ].compactMap { $0 }
         return chartFrame(title: "MEMORY", trailing: {
-            if let peakBytes = activeSeries.memoryPeakBytes, peakBytes > 0 {
-                Text("peak \(StatsHistory.formatBytesCompact(Double(peakBytes)))")
+            if !headerParts.isEmpty {
+                Text(headerParts.joined(separator: " · "))
                     .font(SBFont.chartAxis)
                     .foregroundStyle(Color.sbInk3)
                     .lineLimit(1)
@@ -745,11 +750,6 @@ struct ContainerStatsView: View {
                     RuleMark(y: .value("Limit", limit))
                         .foregroundStyle(limitLineColor)
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                        .annotation(position: .bottom, alignment: .trailing, spacing: 2) {
-                            Text("limit \(StatsHistory.formatBytesCompact(limit))")
-                                .font(SBFont.chartAxis)
-                                .foregroundStyle(Color.sbInk3)
-                        }
                 }
             }
             .chartXScale(domain: activeSeries.startDate...activeSeries.endDate)
