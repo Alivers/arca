@@ -2571,6 +2571,31 @@ final class HarborCoreTests {
         XCTAssertEqual(fallback.volumes.reclaimableBytes, 640_000_000)
         XCTAssertEqual(fallback.images.reclaimableBytes, 900_000_000)
 
+        // Empty user containers + stopped builder/machine with missing bundleSizes must not claim df.containers.reclaimable.
+        let builderOnlyFallback = DiskOverview.build(
+            diskUsage: df,
+            containers: [],
+            volumes: [],
+            images: [],
+            clusters: [],
+            machines: [MachineRecord(name: "ubuntu-dev", state: "stopped")],
+            builder: builder,
+            bundleSizes: [:]
+        )
+        XCTAssertEqual(builderOnlyFallback.containers.reclaimableBytes, 0)
+
+        // Normalized stacked bar widths never overflow totalWidth even with tiny segments at compact 120 pt width.
+        let compactWidths = DiskOverview.normalizedSegmentWidths(
+            values: [5_000_000_000, 1_000, 500, 200, 100, 50, 2_000_000_000],
+            totalWidth: 120,
+            spacing: 1,
+            minWidth: 3
+        )
+        XCTAssertEqual(compactWidths.count, 7)
+        XCTAssertTrue(compactWidths.allSatisfy { $0 >= 3.0 - 0.001 })
+        let totalOccupied = compactWidths.reduce(0, +) + 6.0
+        XCTAssertTrue(abs(totalOccupied - 120.0) < 0.01)
+
         // 5. Confirmation message formatting & item truncation.
         XCTAssertEqual(DiskOverview.formatItemList(["a", "b", "c", "d", "e", "f"], limit: 4), "a, b, c, d, and 2 more")
         let msg = DiskOverview.confirmationMessage(
@@ -2603,6 +2628,12 @@ final class HarborCoreTests {
         let scanned = DiskStorageScanner.scan(appRoot: tempRoot.path)
         XCTAssertGreaterThan(scanned.bundleSizes["alpha"] ?? 0, 0)
         XCTAssertGreaterThan(scanned.bundleSizes["buildkit"] ?? 0, 0)
+        // Deep nested subtrees past maxDepth are skipped so a bundle walk stays bounded.
+        let deepDir = bundleA.appendingPathComponent("a/b/c/d/e", isDirectory: true)
+        try FileManager.default.createDirectory(at: deepDir, withIntermediateDirectories: true)
+        try Data(repeating: 0x43, count: 65_536).write(to: deepDir.appendingPathComponent("too-deep.bin"))
+        let boundedSize = DiskStorageScanner.bundleAllocatedBytes(at: bundleA, maxDepth: 2)
+        XCTAssertEqual(boundedSize, scanned.bundleSizes["alpha"])
         #if canImport(Darwin)
         XCTAssertNotNil(scanned.hostDisk)
         XCTAssertGreaterThan(scanned.hostDisk?.totalBytes ?? 0, 0)

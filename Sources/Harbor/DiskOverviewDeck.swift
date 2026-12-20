@@ -513,14 +513,18 @@ private struct DiskStackedBar: View {
     var body: some View {
         GeometryReader { geo in
             let w = max(geo.size.width, 0)
-            let denom = Double(max(1, totalBytes))
+            let widths = DiskOverview.normalizedSegmentWidths(
+                values: segments.map(\.bytes),
+                totalWidth: Double(w),
+                spacing: 1,
+                minWidth: 3
+            )
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.sbControlFill)
                 if !segments.isEmpty && totalBytes > 0 {
                     HStack(spacing: 1) {
-                        ForEach(segments) { seg in
-                            let frac = max(0, Double(seg.bytes) / denom)
-                            let segW = max(3, (w - CGFloat(max(0, segments.count - 1))) * frac)
+                        ForEach(Array(segments.enumerated()), id: \.element.id) { index, seg in
+                            let segW = CGFloat(widths[index])
                             segmentFill(seg)
                                 .frame(width: segW, height: height)
                                 .contentShape(.rect)
@@ -542,6 +546,8 @@ private struct DiskStackedBar: View {
             }
         }
         .frame(height: height)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Disk usage breakdown")
     }
 
     @ViewBuilder
@@ -725,6 +731,8 @@ private struct DiskCategoryColumn: View {
                     }
                     .disabled(!canDangling || busy || !engineRunning)
                     .help("Remove dangling images and orphaned layers (container image prune)")
+                    .accessibilityLabel("Remove dangling images and orphaned layers")
+                    .accessibilityHint("Runs container image prune")
 
                     commandStrip("container image prune")
                 }
@@ -736,6 +744,8 @@ private struct DiskCategoryColumn: View {
                             .disabled(!canAllUnused || busy || !engineRunning)
                             .fixedSize()
                             .help("Remove every image not referenced by a container (container image prune --all)")
+                            .accessibilityLabel("Remove all unused images")
+                            .accessibilityHint("Runs container image prune --all")
 
                         commandStrip("container image prune --all")
                     }
@@ -745,25 +755,28 @@ private struct DiskCategoryColumn: View {
                 let cmd = selectedCmd ?? "container volume prune"
                 commandStrip(cmd)
 
-                HStack(spacing: 5) {
-                    if !picked.isEmpty {
-                        Button("Delete \(picked.count) selected\(selectedSizeSuffix)", action: onDeleteSelected)
-                            .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
-                            .disabled(busy || !engineRunning)
-                            .fixedSize()
-
-                        Button("Clear") { selectedIDs.removeAll() }
-                            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
-                            .fixedSize()
-                            .accessibilityLabel("Clear selected volumes")
+                if !picked.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 5) {
+                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected volumes")
+                            Spacer(minLength: 4)
+                            pruneVolumesButton(title: "Prune unattached")
+                        }
+                        HStack(spacing: 5) {
+                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected volumes")
+                            Spacer(minLength: 4)
+                            pruneVolumesButton(title: "Prune all")
+                        }
+                        HStack(spacing: 5) {
+                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected volumes")
+                            Spacer(minLength: 0)
+                        }
                     }
-
-                    Spacer(minLength: 0)
-
-                    Button("Prune unattached", action: onPrimaryCategoryAction)
-                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                        .disabled(!category.hasReclaimable || busy || !engineRunning)
-                        .fixedSize()
+                } else {
+                    HStack(spacing: 5) {
+                        Spacer(minLength: 0)
+                        pruneVolumesButton(title: "Prune unattached")
+                    }
                 }
 
             case .containers:
@@ -771,26 +784,28 @@ private struct DiskCategoryColumn: View {
                 let cmd = selectedCmd ?? args.map(DiskOverview.formatCommand) ?? "container delete <stopped>"
                 commandStrip(cmd)
 
-                HStack(spacing: 5) {
-                    if !picked.isEmpty {
-                        Button("Delete \(picked.count) selected\(selectedSizeSuffix)", action: onDeleteSelected)
-                            .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
-                            .disabled(busy || !engineRunning)
-                            .fixedSize()
-
-                        Button("Clear") { selectedIDs.removeAll() }
-                            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
-                            .fixedSize()
-                            .accessibilityLabel("Clear selected containers")
+                if !picked.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 5) {
+                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected containers")
+                            Spacer(minLength: 4)
+                            deleteStoppedButton(title: "Delete stopped", enabled: args != nil)
+                        }
+                        HStack(spacing: 5) {
+                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected containers")
+                            Spacer(minLength: 4)
+                            deleteStoppedButton(title: "All stopped", enabled: args != nil)
+                        }
+                        HStack(spacing: 5) {
+                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected containers")
+                            Spacer(minLength: 0)
+                        }
                     }
-
-                    Spacer(minLength: 0)
-
-                    Button("Delete stopped", action: onPrimaryCategoryAction)
-                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                        .disabled(args == nil || busy || !engineRunning)
-                        .fixedSize()
-                        .help("Deletes stopped user containers by ID without touching the BuildKit builder")
+                } else {
+                    HStack(spacing: 5) {
+                        Spacer(minLength: 0)
+                        deleteStoppedButton(title: "Delete stopped", enabled: args != nil)
+                    }
                 }
 
             default:
@@ -802,6 +817,39 @@ private struct DiskCategoryColumn: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.sbSurface)
         .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+    }
+
+    @ViewBuilder
+    private func selectedActionsRow(count: Int, sizeSuffix: String, clearLabel: String) -> some View {
+        Button("Delete \(count) selected\(sizeSuffix)", action: onDeleteSelected)
+            .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+            .disabled(busy || !engineRunning)
+            .fixedSize()
+
+        Button("Clear") { selectedIDs.removeAll() }
+            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+            .fixedSize()
+            .accessibilityLabel(clearLabel)
+    }
+
+    private func pruneVolumesButton(title: String) -> some View {
+        Button(title, action: onPrimaryCategoryAction)
+            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            .disabled(!category.hasReclaimable || busy || !engineRunning)
+            .fixedSize()
+            .help("Remove all unattached volumes (container volume prune)")
+            .accessibilityLabel("Prune all unattached volumes")
+            .accessibilityHint("Runs container volume prune")
+    }
+
+    private func deleteStoppedButton(title: String, enabled: Bool) -> some View {
+        Button(title, action: onPrimaryCategoryAction)
+            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            .disabled(!enabled || busy || !engineRunning)
+            .fixedSize()
+            .help("Deletes stopped user containers by ID without touching the BuildKit builder")
+            .accessibilityLabel("Delete all stopped user containers")
+            .accessibilityHint("Deletes stopped user containers by ID without removing the BuildKit builder")
     }
 
     private func commandStrip(_ command: String) -> some View {
@@ -876,6 +924,8 @@ private struct DiskBuildCacheColumn: View {
                         }
                         .padding(.vertical, 1)
                         .help(item.bytes.map { "\(item.id): \(DiskOverview.formatBytes($0)) (\(DiskOverview.formatExactBytes($0)))" } ?? item.id)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("BuildKit cache, \(isRunning ? "running" : "stopped"), \(sizeText)")
 
                         Rectangle().fill(Color.sbHairline).frame(height: 1)
 
@@ -916,6 +966,8 @@ private struct DiskBuildCacheColumn: View {
                         .disabled(item == nil || busy || !engineRunning)
                         .fixedSize()
                         .help("Delete the BuildKit builder and its layer cache (container builder delete --force)")
+                        .accessibilityLabel("Clear BuildKit build cache")
+                        .accessibilityHint("Runs container builder delete --force")
                 }
             }
             .padding(.horizontal, 8)
@@ -958,7 +1010,8 @@ private struct DiskItemRow: View {
                 .sbFocusRing(isFocused, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
                 .onHover { hovering = $0 }
                 .accessibilityLabel("\(item.name), \(item.state.label), \(sizeText)")
-                .accessibilityHint(isSelected ? "Selected for deletion. Press to deselect." : "Press to select for deletion.")
+                .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                .accessibilityHint(isSelected ? "Press to deselect." : "Press to select for deletion.")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             } else {
                 rowContent(sizeText: sizeText)

@@ -68,19 +68,43 @@ public enum DiskStorageScanner {
     }
 
     /// Sums `.totalFileAllocatedSizeKey` (falling back to `.fileAllocatedSizeKey`) for all regular files
-    /// inside a container bundle directory. Bundles hold only a few files, so this walk is inexpensive.
-    public static func bundleAllocatedBytes(at bundleURL: URL) -> Int64 {
+    /// inside a container bundle directory. Bundles hold only a few files, so this walk stays bounded by
+    /// mount point, depth, and entry count to guarantee it never traverses huge or mounted trees.
+    public static func bundleAllocatedBytes(at bundleURL: URL, maxDepth: Int = 4, maxEntries: Int = 4096) -> Int64 {
         let fm = FileManager.default
         #if canImport(Darwin)
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
+        let rootVolumeID = (try? bundleURL.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier
+        let keys: [URLResourceKey] = [
+            .isRegularFileKey,
+            .isDirectoryKey,
+            .isSymbolicLinkKey,
+            .volumeIdentifierKey,
+            .totalFileAllocatedSizeKey,
+            .fileAllocatedSizeKey
+        ]
         guard let enumerator = fm.enumerator(at: bundleURL, includingPropertiesForKeys: keys, options: []) else {
             return 0
         }
         var total: Int64 = 0
+        var visited = 0
+        let keySet = Set(keys)
         for case let fileURL as URL in enumerator {
-            guard let values = try? fileURL.resourceValues(forKeys: Set(keys)),
-                  values.isRegularFile == true,
-                  values.isSymbolicLink != true else { continue }
+            visited += 1
+            if visited > maxEntries { break }
+            guard let values = try? fileURL.resourceValues(forKeys: keySet) else { continue }
+            if values.isSymbolicLink == true {
+                if values.isDirectory == true { enumerator.skipDescendants() }
+                continue
+            }
+            if let rootVolumeID, let itemVolumeID = values.volumeIdentifier, !rootVolumeID.isEqual(itemVolumeID) {
+                if values.isDirectory == true { enumerator.skipDescendants() }
+                continue
+            }
+            if values.isDirectory == true {
+                if enumerator.level >= maxDepth { enumerator.skipDescendants() }
+                continue
+            }
+            guard values.isRegularFile == true else { continue }
             if let allocated = values.totalFileAllocatedSize {
                 total += Int64(max(0, allocated))
             } else if let allocated = values.fileAllocatedSize {
@@ -89,13 +113,28 @@ public enum DiskStorageScanner {
         }
         return total
         #else
-        guard let enumerator = fm.enumerator(at: bundleURL, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: []) else {
+        var rootStat = stat()
+        let hasRootDev = lstat(bundleURL.path, &rootStat) == 0
+        guard let enumerator = fm.enumerator(at: bundleURL, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey], options: []) else {
             return 0
         }
         var total: Int64 = 0
+        var visited = 0
         for case let fileURL as URL in enumerator {
+            visited += 1
+            if visited > maxEntries { break }
             var st = stat()
-            if lstat(fileURL.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG {
+            guard lstat(fileURL.path, &st) == 0 else { continue }
+            if hasRootDev && st.st_dev != rootStat.st_dev {
+                if (st.st_mode & S_IFMT) == S_IFDIR { enumerator.skipDescendants() }
+                continue
+            }
+            let fileType = st.st_mode & S_IFMT
+            if fileType == S_IFDIR {
+                if enumerator.level >= maxDepth { enumerator.skipDescendants() }
+                continue
+            }
+            if fileType == S_IFREG {
                 total += Int64(max(0, st.st_blocks)) * 512
             }
         }
@@ -483,8 +522,9 @@ public struct DiskOverview: Equatable, Sendable {
             containersReclaimable = stoppedUserContainers.reduce(Int64(0)) { $0 + max(0, bundleSizes[$1.id] ?? 0) }
         } else if let df = diskUsage {
             containersTotal = max(0, df.containers.sizeInBytes)
-            // When user containers are known and none are stopped, do not overstate reclaimable with stopped builder/VMs/nodes.
-            if stoppedUserContainers.isEmpty && (!userContainers.isEmpty || df.containers.total == 0) {
+            // When runtime inventory is known and no user containers are stopped, do not overstate reclaimable with stopped builder/VMs/nodes.
+            let hasKnownRuntimeInventory = !userContainers.isEmpty || builder != nil || !clusters.isEmpty || !machines.isEmpty || df.containers.total == 0
+            if stoppedUserContainers.isEmpty && hasKnownRuntimeInventory {
                 containersReclaimable = 0
             } else {
                 containersReclaimable = min(containersTotal, max(0, df.containers.reclaimable))
@@ -714,6 +754,30 @@ public struct DiskOverview: Equatable, Sendable {
             parts.append("\(label)\n\(lines)")
         }
         return parts.joined(separator: "\n\n")
+    }
+
+    /// Distributes `totalWidth` across positive segment `values` with `spacing` between segments, ensuring every
+    /// segment is at least `minWidth` (clamped when space is tight) while guaranteeing the sum never overflows `totalWidth`.
+    public static func normalizedSegmentWidths(
+        values: [Int64],
+        totalWidth: Double,
+        spacing: Double = 1,
+        minWidth: Double = 3
+    ) -> [Double] {
+        guard !values.isEmpty, totalWidth > 0 else { return Array(repeating: 0, count: values.count) }
+        let gaps = spacing * Double(max(0, values.count - 1))
+        let available = max(0, totalWidth - gaps)
+        guard available > 0 else { return Array(repeating: 0, count: values.count) }
+
+        let floorMin = min(minWidth, available / Double(values.count))
+        let remaining = max(0, available - floorMin * Double(values.count))
+        let positiveTotal = values.reduce(0.0) { $0 + Double(max(0, $1)) }
+        guard positiveTotal > 0 else {
+            return Array(repeating: available / Double(values.count), count: values.count)
+        }
+        return values.map { val in
+            floorMin + remaining * (Double(max(0, val)) / positiveTotal)
+        }
     }
 
     private static func compactImageName(_ img: ImageRow) -> String {

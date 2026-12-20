@@ -395,6 +395,9 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var statsPollTask: Task<Void, Never>?
     @ObservationIgnored private var lastBackgroundRead = Date.distantPast
     @ObservationIgnored private var lastSlowRefresh = Date.distantPast
+    @ObservationIgnored private var lastBundleScan = Date.distantPast
+    @ObservationIgnored private var lastBundleScanChangeCount = -1
+    @ObservationIgnored private var lastBundleScanContainerDF: SystemDiskUsage.Category?
     @ObservationIgnored private var pendingSlowScope: SlowRefreshScope = []
     @ObservationIgnored private var pendingIncludeSlowDue = false
     @ObservationIgnored private var pendingFullRefresh = false
@@ -1111,6 +1114,9 @@ struct SlowRefreshScope: OptionSet {
             if imageError != nil { imageError = nil }
             if imageWarning != nil { imageWarning = nil }
             lastSlowRefresh = .distantPast
+            lastBundleScan = .distantPast
+            lastBundleScanChangeCount = -1
+            lastBundleScanContainerDF = nil
             updateBackgroundStatsActivity()
             return
         }
@@ -1446,13 +1452,26 @@ struct SlowRefreshScope: OptionSet {
         }
         if readDF || (readHost && hostDisk == nil) {
             let appRoot = systemStatus?.appRoot ?? ""
-            if !appRoot.isEmpty {
+            let isExplicitDF = readDF && !scope.contains(.all)
+            let containerDFChanged = diskUsage?.containers != lastBundleScanContainerDF
+            let jobsChanged = changeCount != lastBundleScanChangeCount
+            let stale = Date().timeIntervalSince(lastBundleScan) >= 300
+            let needsBundleScan = lastBundleScan == .distantPast
+                || deckMode == .disk
+                || isExplicitDF
+                || containerDFChanged
+                || jobsChanged
+                || stale
+            if !appRoot.isEmpty, needsBundleScan {
                 let scanned = await Task.detached(priority: .utility) {
                     DiskStorageScanner.scan(appRoot: appRoot)
                 }.value
                 guard config == snap, engine.isRunning else { return }
                 if bundleSizes != scanned.bundleSizes { bundleSizes = scanned.bundleSizes }
                 if hostDisk != scanned.hostDisk { hostDisk = scanned.hostDisk }
+                lastBundleScan = Date()
+                lastBundleScanChangeCount = changeCount
+                lastBundleScanContainerDF = diskUsage?.containers
             }
         }
         if readHost {
