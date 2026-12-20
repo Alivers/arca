@@ -171,6 +171,8 @@ public struct NetworkRecord: Identifiable, Hashable, Sendable {
         self.plugin = plugin; self.labels = labels; self.options = options
     }
 
+    private static let booleanNumberType = type(of: NSNumber(value: true))
+
     public static func parseJSON(_ json: String) throws -> [NetworkRecord] {
         guard let rows = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else {
             throw HarborError.message("Unrecognized network list JSON.")
@@ -194,19 +196,10 @@ public struct NetworkRecord: Identifiable, Hashable, Sendable {
                 for (k, v) in rawOpts {
                     if let s = v as? String {
                         parsed[k] = s
-                    } else {
-                        #if canImport(Darwin)
-                        if let n = v as? NSNumber {
-                            if CFGetTypeID(n) == CFBooleanGetTypeID() {
-                                parsed[k] = n.boolValue ? "true" : "false"
-                            } else {
-                                parsed[k] = n.stringValue
-                            }
-                        }
-                        #else
-                        if let b = v as? Bool { parsed[k] = b ? "true" : "false" }
-                        else if let n = v as? NSNumber { parsed[k] = n.stringValue }
-                        #endif
+                    } else if let n = v as? NSNumber {
+                        // JSON booleans decode as the boolean NSNumber subclass on both Darwin and Linux;
+                        // `as? Bool` alone cannot be used because 0/1 numbers also bridge to Bool on Linux.
+                        parsed[k] = type(of: n) == Self.booleanNumberType ? (n.boolValue ? "true" : "false") : n.stringValue
                     }
                 }
                 options = parsed
