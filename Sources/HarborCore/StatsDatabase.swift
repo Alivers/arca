@@ -226,11 +226,6 @@ public final class StatsDatabase: @unchecked Sendable {
         }
     }
 
-    /// Total bytes on disk across the SQLite database and its WAL/SHM sidecar files.
-    public func databaseSizeBytes() async -> Int64 {
-        await storageSummary().sizeBytes
-    }
-
     /// Diagnostics / testing helper: returns row counts across `(raw, minute1m, minute5m, containers)`.
     public func tierRowCounts() async -> (raw: Int, m1: Int, m5: Int, containers: Int) {
         await withCheckedContinuation { (continuation: CheckedContinuation<(Int, Int, Int, Int), Never>) in

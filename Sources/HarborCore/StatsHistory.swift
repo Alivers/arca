@@ -131,11 +131,6 @@ public enum StatsTimeRange: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Whether x-axis labels should include the weekday (`EEE HH:mm` or `EEE`) instead of `HH:mm`.
-    public var showsWeekdayOnAxis: Bool {
-        self == .twentyFourHours || self == .sevenDays
-    }
-
     /// Narrowest history range that contains `timestamp`, or `.oneHour` if out of range.
     public static func recommendedHistoryRange(for timestamp: Date, now: Date = Date()) -> StatsTimeRange {
         let age = now.timeIntervalSince(timestamp)

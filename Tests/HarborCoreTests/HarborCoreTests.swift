@@ -130,7 +130,7 @@ final class HarborCoreTests {
         XCTAssertEqual(d.user, "0:0"); XCTAssertEqual(d.workingDirectory, "/"); XCTAssertEqual(d.platform, "linux/arm64")
         XCTAssertEqual(d.environment, ["PATH=/usr/bin", "NGINX_VERSION=1.27.5"])
         XCTAssertEqual(d.mounts.map(\.kind), ["bind", "volume", "tmpfs"])
-        XCTAssertEqual(d.mounts[0].readOnly, true); XCTAssertEqual(d.volumeNames, ["pgdata"])
+        XCTAssertEqual(d.mounts[0].readOnly, true); XCTAssertEqual(d.mounts[1].source, "pgdata")
         XCTAssertEqual(d.networks, [ContainerDetails.Network(name: "default", address: "192.168.64.3", gateway: "192.168.64.1", macAddress: "ae:4f:12:9c:01:7d", hostname: "web.test.", mtu: 1280)])
         XCTAssertEqual(d.labels, ["com.example.role": "frontend"])
         // A stopped container still names its configured networks; a raw user string is kept as typed.
@@ -149,13 +149,11 @@ final class HarborCoreTests {
         XCTAssertTrue(ImageReference.sameImage("docker.io/team/app:1", "team/app:1"))
         XCTAssertFalse(ImageReference.sameImage("nginx:alpine", "nginx"))
         XCTAssertFalse(ImageReference.sameImage("ghcr.io/team/app:1", "team/app:1"))
-        // Stats: cpuUtilization reported directly; network rates compare two samples.
+        // Stats: cpuUtilization reported directly.
         let first = try NativeParser.stats(#"[{"blockReadBytes":4718592,"cpuUsageUsec":1000000,"cpuUtilization":0.425,"id":"web","memoryLimitBytes":1073741824,"memoryUsageBytes":47431680,"networkRxBytes":1000,"networkTxBytes":500,"numProcesses":3}]"#)[0]
         let second = try NativeParser.stats(#"[{"cpuUsageUsec":2000000,"id":"web","memoryUsageBytes":50000000,"networkRxBytes":3000}]"#)[0]
         XCTAssertEqual(first.cpuUtilization, 0.425); XCTAssertEqual(first.cpuPercent, 42.5)
         XCTAssertNil(second.cpuUtilization); XCTAssertNil(second.cpuPercent)
-        XCTAssertEqual(ContainerStats.rate(first.networkRxBytes, second.networkRxBytes, interval: 2), 1000)
-        XCTAssertNil(ContainerStats.rate(first.networkTxBytes, second.networkTxBytes, interval: 2))
         XCTAssertEqual(try NativeParser.stats("[]\n").count, 0)
     }
     func testRunFormFlags() throws {
@@ -383,18 +381,18 @@ final class HarborCoreTests {
         XCTAssertEqual(clusters.map(\.name), ["dev", "solo"])
         let dev = clusters[0]
         XCTAssertEqual(dev.state, .degraded); XCTAssertEqual(dev.stateText, "degraded (2 of 3 up)")
-        XCTAssertEqual(dev.kubernetesVersion, "v1.35.5"); XCTAssertTrue(dev.sharedImageStore); XCTAssertEqual(dev.networkText, "kindnet")
+        XCTAssertEqual(dev.kubernetesVersion, "v1.35.5"); XCTAssertTrue(dev.sharedImageStore); XCTAssertNil(dev.cni)
         XCTAssertEqual(dev.controlPlane?.name, "dev"); XCTAssertEqual(dev.controlPlane?.addresses, ["192.168.64.5"])
         XCTAssertEqual(dev.controlPlane?.ports, ["53412->6443"])
-        XCTAssertEqual(dev.workers.map(\.name), ["dev-worker-1", "dev-worker-2"]); XCTAssertEqual(dev.workers.map(\.state), ["running", "stopped"])
+        XCTAssertEqual(dev.nodes.filter { !$0.isControlPlane }.map(\.name), ["dev-worker-1", "dev-worker-2"])
+        XCTAssertEqual(dev.nodes.filter { !$0.isControlPlane }.map(\.state), ["running", "stopped"])
         XCTAssertEqual(dev.labels, ["team": "core"]); XCTAssertNotNil(dev.created)
-        XCTAssertTrue(dev.owns(node: "dev-worker-2")); XCTAssertFalse(dev.owns(node: "solo"))
         let solo = clusters[1]
         // The cluster service lists every configured node (a missing container as `stopped`), but a node absent from
         // status still counts as stopped.
         XCTAssertEqual(solo.stateText, "stopped"); XCTAssertEqual(solo.nodes.map(\.state), ["stopped"])
-        XCTAssertEqual(solo.controlPlane?.roleText, "control-plane,worker"); XCTAssertTrue(solo.workers.isEmpty)
-        XCTAssertEqual(solo.networkText, "none"); XCTAssertTrue(solo.removeWhenStopped)
+        XCTAssertEqual(solo.controlPlane?.roleText, "control-plane,worker"); XCTAssertEqual(solo.nodes.count, 1)
+        XCTAssertEqual(solo.cni, "NONE"); XCTAssertTrue(solo.removeWhenStopped)
         XCTAssertEqual(try NativeParser.clusters("[]"), [])
         XCTAssertThrowsError(try NativeParser.clusters("{}"))
         XCTAssertThrowsError(try NativeParser.clusters(#"[{"configuration":{"name":"x","nodes":[]},"status":{"state":"paused","nodes":[]}}]"#))
@@ -659,9 +657,6 @@ final class HarborCoreTests {
         XCTAssertNil(vols[0].usedBytes)
         XCTAssertEqual(vols[0].usedLabel, "—")
 
-        let machines = MachineRecord.parseTable("NAME    CREATED  IP             CPUS  MEMORY  DISK  STATE    DEFAULT\narm-ci  1d ago   192.168.64.20  4     4G      32G   running  true\n")
-        XCTAssertEqual(machines.count, 1); XCTAssertTrue(machines[0].running); XCTAssertTrue(machines[0].isDefault)
-
         // Shapes printed by Apple Container 1.7.1 (`VolumeResource`, `PrintableMachine`, `RegistryResource`).
         let realVols = try VolumeRecord.parseJSON(#"[{"id":"pgdata","configuration":{"name":"pgdata","driver":"local","format":"ext4","source":"/vols/pgdata/volume.img","sizeInBytes":549755813888,"labels":{},"options":{}}}]"#)
         XCTAssertEqual(realVols.first?.name, "pgdata"); XCTAssertEqual(realVols.first?.capacityBytes, 549_755_813_888)
@@ -673,9 +668,6 @@ final class HarborCoreTests {
         XCTAssertEqual(realVMs.first?.isDefault, true)
         let realRegs = try RegistryRecord.parseJSON(#"[{"id":"ghcr.io","name":"ghcr.io","username":"aliver","creationDate":"2026-12-01T00:00:00Z","modificationDate":"2026-12-01T00:00:00Z","labels":{}}]"#)
         XCTAssertEqual(realRegs.first?.hostname, "ghcr.io"); XCTAssertEqual(realRegs.first?.username, "aliver")
-
-        let regs = RegistryRecord.parseTable("HOSTNAME  USERNAME  MODIFIED  CREATED\nghcr.io   aliver    today     today\n")
-        XCTAssertEqual(regs.first?.hostname, "ghcr.io")
 
         let dns = try DNSDomainRecord.parseJSON(#"["container.local"]"#)
         XCTAssertEqual(dns.first?.domain, "container.local")
@@ -984,12 +976,6 @@ final class HarborCoreTests {
             name: "my-app-8080"
         ))
 
-        // `VolumeRecord.parseTable` prefers DRIVER over TYPE in 1.7.1's `NAME  TYPE  DRIVER  OPTIONS` table.
-        let volTable = "NAME    TYPE    DRIVER  OPTIONS\npgdata  volume  local   \n"
-        let parsedVols = VolumeRecord.parseTable(volTable)
-        XCTAssertEqual(parsedVols.first?.name, "pgdata")
-        XCTAssertEqual(parsedVols.first?.driver, "local")
-
         // `ClusterNodeSpecs.parse` ignores dash placeholders and `shortNodeName` keeps control plane named after the cluster.
         let dashNodes = "CLUSTER  NODE          ROLE    STATE    CPUS  MEMORY  ADDR  PORTS\ndev      dev-worker-1  worker  stopped  -     -\n"
         XCTAssertEqual(ClusterNodeSpecs.parse(dashNodes), [:])
@@ -1010,20 +996,7 @@ final class HarborCoreTests {
         XCTAssertEqual(parsedVol.usedLabel, "—")
 
         // 2) Engine-stopped / CLI-missing offline reset clears all daemon-owned running state.
-        let live = SwitchboardDaemonState(
-            containers: [ContainerRow(id: "web", name: "web", image: "nginx", state: "running", status: "", ports: "")],
-            images: [ImageRow(reference: "nginx:alpine", repository: "nginx", tag: "alpine", digest: "sha256:1", size: "40M")],
-            networks: [NetworkRecord(name: "backend", subnet: "192.168.65.0/24")],
-            volumes: [localVol],
-            clusters: [ClusterRecord(name: "dev", kubernetesVersion: "v1.35.5", state: .running, nodes: [.init(name: "dev", roles: ["control-plane"], state: "running")])],
-            clusterNodeSpecs: ["dev": "4 CPU · 4 GB"],
-            machines: [MachineRecord(name: "ubuntu", state: "running", ip: "192.168.67.5")],
-            builderStatus: BuilderStatus(id: "buildkit", state: "running"),
-            systemStatus: SystemStatusInfo(status: "running")
-        )
-        XCTAssertTrue(live.hasAnyRunningState)
         let offline = SwitchboardDaemonState.offlineReset()
-        XCTAssertFalse(offline.hasAnyRunningState)
         XCTAssertTrue(offline.containers.isEmpty && offline.images.isEmpty && offline.networks.isEmpty && offline.volumes.isEmpty)
         XCTAssertTrue(offline.clusters.isEmpty && offline.clusterNodeSpecs.isEmpty && offline.machines.isEmpty)
         XCTAssertNil(offline.builderStatus)
@@ -1076,15 +1049,19 @@ final class HarborCoreTests {
             XCTAssertEqual(storageOrNet.supportedDeckTabs, [.overview, .inspect])
         }
 
-        // 3) Relation-first readable labels for Overview and Trace chips (never backwards or doubled).
-        XCTAssertEqual(SwitchboardTrace.Link(id: .container("postgres"), name: "postgres", relation: "mounted by").readableLabel, "mounted by postgres")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .network("default"), name: "default", relation: "on default").readableLabel, "network default")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .dns, name: "container.local", relation: "api.container.local").readableLabel, "alias api.container.local")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .image("web-api:dev"), name: "web-api:dev", relation: "from image").readableLabel, "image web-api:dev")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .container("caddy-proxy"), name: "caddy-proxy", relation: "shares app-config").readableLabel, "shares app-config with caddy-proxy")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .container("postgres"), name: "postgres", relation: "uses postgres (DATABASE_URL)").readableLabel, "uses postgres (DATABASE_URL)")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .container("web-api"), name: "web-api", relation: "used by web-api").readableLabel, "used by web-api")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .engine, name: "engine", relation: "engine").readableLabel, "engine")
+        // 3) Relation-first readable segments for Overview and Trace chips (never backwards or doubled).
+        func joined(_ link: SwitchboardTrace.Link) -> String {
+            let parts = link.readableParts
+            return [parts.prefix, parts.target, parts.suffix].filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .container("postgres"), name: "postgres", relation: "mounted by")), "mounted by postgres")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .network("default"), name: "default", relation: "on default")), "network default")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .dns, name: "container.local", relation: "api.container.local")), "alias api.container.local")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .image("web-api:dev"), name: "web-api:dev", relation: "from image")), "image web-api:dev")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .container("caddy-proxy"), name: "caddy-proxy", relation: "shares app-config")), "shares app-config with caddy-proxy")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .container("postgres"), name: "postgres", relation: "uses postgres (DATABASE_URL)")), "uses postgres (DATABASE_URL)")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .container("web-api"), name: "web-api", relation: "used by web-api")), "used by web-api")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .engine, name: "engine", relation: "engine")), "engine")
 
         // 4) Exec availability & context-accurate unavailable messages.
         let engineExec = SwitchboardExecStatus.evaluate(target: .engine, engineRunning: true)
@@ -2206,13 +2183,13 @@ final class HarborCoreTests {
         XCTAssertEqual(cat.unused.map(\.reference), ["alpine:3.21"])
 
         let webEntry = try XCTUnwrap(cat.active.first { $0.image.reference == "web-api:dev" })
-        XCTAssertEqual(webEntry.runningCount, 1); XCTAssertEqual(webEntry.stoppedCount, 1)
+        XCTAssertEqual(webEntry.runningCount, 1); XCTAssertEqual(webEntry.containers.count, 2)
         XCTAssertTrue(webEntry.hasRunningUser); XCTAssertEqual(webEntry.chipLabel, "2"); XCTAssertTrue(webEntry.isNumericChip)
         XCTAssertEqual(webEntry.usageDetail, "web-1 (running), web-2 (stopped)")
         XCTAssertEqual(webEntry.usageAccessibilityLabel, "2 containers, 1 running")
 
         let stoppedEntry = try XCTUnwrap(cat.active.first { $0.image.reference == "redis:7" })
-        XCTAssertEqual(stoppedEntry.runningCount, 0); XCTAssertEqual(stoppedEntry.stoppedCount, 2)
+        XCTAssertEqual(stoppedEntry.runningCount, 0); XCTAssertEqual(stoppedEntry.containers.count, 2)
         XCTAssertFalse(stoppedEntry.hasRunningUser); XCTAssertEqual(stoppedEntry.chipLabel, "2")
         XCTAssertEqual(stoppedEntry.usageDetail, "cache-1 (stopped), cache-2 (unknown)")
         XCTAssertEqual(stoppedEntry.usageAccessibilityLabel, "2 containers, all stopped")
@@ -2257,8 +2234,8 @@ final class HarborCoreTests {
         let defNet = realNets[0]
         XCTAssertEqual(defNet.name, "default")
         XCTAssertEqual(defNet.mode, "nat")
-        XCTAssertEqual(defNet.ipv4Subnet, "192.168.64.0/24")
-        XCTAssertEqual(defNet.ipv4Gateway, "192.168.64.1")
+        XCTAssertEqual(defNet.subnet, "192.168.64.0/24")
+        XCTAssertEqual(defNet.gateway, "192.168.64.1")
         XCTAssertEqual(defNet.ipv6Subnet, "fdab:b3e5:32b3:16a9::/64")
         XCTAssertEqual(defNet.creationDate, ISO8601DateFormatter().date(from: "2026-12-17T07:29:24Z"))
         XCTAssertEqual(defNet.plugin, "container-network-vmnet")
@@ -2273,7 +2250,7 @@ final class HarborCoreTests {
         let extraNetJSON = #"[{"configuration":{"mode":"none","name":"tiny","subnet":"10.10.0.0/30","subnetV6":"fd00:1::/64","options":{"enabled":true,"vlan":0,"mtu":"1500","vmnet":"shared"},"pluginInfo":{"plugin":"custom-plugin"}},"id":"tiny","status":{}}]"#
         let tinyNet = try XCTUnwrap(try NetworkRecord.parseJSON(extraNetJSON).first)
         XCTAssertEqual(tinyNet.mode, "none")
-        XCTAssertEqual(tinyNet.ipv4Subnet, "10.10.0.0/30")
+        XCTAssertEqual(tinyNet.subnet, "10.10.0.0/30")
         XCTAssertEqual(tinyNet.ipv6Subnet, "fd00:1::/64")
         XCTAssertEqual(tinyNet.plugin, "custom-plugin")
         XCTAssertFalse(tinyNet.isBuiltin)
