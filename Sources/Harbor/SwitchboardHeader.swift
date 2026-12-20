@@ -84,36 +84,39 @@ private struct HeaderHealthBadge: View {
             }
             // The strip is gone, so this menu is where every fault keeps its one-click fix, including the ones not
             // tied to a row (read errors, engine version) and cluster nodes outside Column 01.
-            Menu {
-                ForEach(faults) { fault in
-                    Section("\(fault.name) · \(fault.reason)") {
-                        Button(fault.primaryLabel) { store.runFaultAction(fault.primaryAction) }
-                        if let label = fault.secondaryLabel, let action = fault.secondaryAction {
-                            Button(label) { store.runFaultAction(action) }
+            // The triangle sits outside the Menu: a toolbar Menu label drops custom shapes and re-templates any
+            // image (even a non-template NSImage) in the accent colour, so only the text is the menu's label.
+            HStack(spacing: 5) {
+                SBStatusGlyph(status: .bad, size: 8, decorative: true)
+                Menu {
+                    ForEach(faults) { fault in
+                        Section("\(fault.name) · \(fault.reason)") {
+                            Button(fault.primaryLabel) { store.runFaultAction(fault.primaryAction) }
+                            if let label = fault.secondaryLabel, let action = fault.secondaryAction {
+                                Button(label) { store.runFaultAction(action) }
+                            }
                         }
                     }
-                }
-                if hasContainerFault {
-                    Divider()
-                    Button("Show issues in Column 01") {
-                        store.setColumn(.containers, collapsed: false)
-                        store.containerFilter = .issues
+                    if hasContainerFault {
+                        Divider()
+                        Button("Show issues in Column 01") {
+                            store.setColumn(.containers, collapsed: false)
+                            store.containerFilter = .issues
+                        }
                     }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    SBStatusGlyph(status: .bad, size: 8, decorative: true)
+                } label: {
                     Text(count == 1 ? "1 issue" : "\(count) issues")
                         .font(SBFont.buttonCompact)
                         .foregroundStyle(Color.sbInk)
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(faults.map { "\($0.name): \($0.reason)" }.joined(separator: "\n"))
+                .accessibilityLabel(count == 1 ? "1 issue" : "\(count) issues")
+                .accessibilityIdentifier("header.issuesButton")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
             .fixedSize()
-            .help(faults.map { "\($0.name): \($0.reason)" }.joined(separator: "\n"))
-            .accessibilityLabel(count == 1 ? "1 issue" : "\(count) issues")
-            .accessibilityIdentifier("header.issuesButton")
         }
     }
 }
