@@ -47,6 +47,8 @@ struct SnapshotSamplePayload {
     var registries: [RegistryRecord]
     var dnsDomains: [DNSDomainRecord]
     var diskUsage: SystemDiskUsage
+    var bundleSizes: [String: Int64] = [:]
+    var hostDisk: HostDiskCapacity? = nil
     var liveMetrics: [String: ContainerMetricSample]
     var changes: [ChangeEvent]
     var pinnedTabs: [SwitchboardResourceID]

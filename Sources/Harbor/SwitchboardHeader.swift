@@ -391,10 +391,10 @@ private struct HeaderDiskButton: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        let df = store.diskUsage
-        let reclaimable = store.totalReclaimableBytes
-        let activeFrac = df?.activeFraction ?? 0
-        let reclaimFrac = df?.reclaimableFraction ?? 0
+        let overview = store.diskOverview
+        let reclaimable = overview.reclaimableBytes
+        let activeFrac = overview.activeFraction
+        let reclaimFrac = overview.reclaimableFraction
         let active = store.deckMode == .disk && store.deckHeight != .min
         Button {
             store.openUtility(.disk)
@@ -415,7 +415,8 @@ private struct HeaderDiskButton: View {
         .focused($isFocused)
         .focusEffectDisabled()
         .fixedSize()
-        .help("Open disk usage and safe cleanup (container system df)")
+        .help("Open disk overview and safe cleanup (container system df)")
+        .accessibilityLabel(reclaimable > 0 ? "Disk overview, \(DiskOverview.formatBytes(reclaimable)) reclaimable" : "Disk overview, disk clean")
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("header.diskPill")
     }
