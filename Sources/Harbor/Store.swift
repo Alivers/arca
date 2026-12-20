@@ -362,6 +362,10 @@ struct SlowRefreshScope: OptionSet {
 
     var activeTarget: SwitchboardResourceID = .engine
     var pinnedTabs: [SwitchboardResourceID] = [.engine]
+    /// The last successful read of each resource list (nil while unknown or the engine is stopped).
+    /// Deck tabs and traces of resources that are gone from it close by themselves; see `observeInventory`.
+    @ObservationIgnored private var knownInventory = SwitchboardInventory()
+    @ObservationIgnored private var deckTabTracker = SwitchboardDeckTabTracker()
     var traceActive = false
     var tracedTarget: SwitchboardResourceID?
 
@@ -859,8 +863,14 @@ struct SlowRefreshScope: OptionSet {
         // Re-selecting the resource already on screen keeps its current sub-tab (e.g. Logs + Exec after Shell)
         // instead of jumping to the remembered one; only a different resource picks up the preference.
         let keepCurrent = subTab == nil && target == activeTarget ? deckSubTab : nil
+        // An old Changes entry or alert can still name a resource that was deleted since; don't open a tab for it.
+        if engine.isRunning, !pinnedTabs.contains(target), knownInventory.contains(target) == false {
+            showToast("\(displayName(for: target)) no longer exists")
+            return
+        }
         activeTarget = target
         if !pinnedTabs.contains(target) {
+            deckTabTracker.reset(target)
             pinnedTabs.insert(target, at: 0)
             if pinnedTabs.count > 6 { pinnedTabs = Array(pinnedTabs.prefix(6)) }
         }
@@ -938,13 +948,38 @@ struct SlowRefreshScope: OptionSet {
 
     func closePinnedTab(_ target: SwitchboardResourceID) {
         guard pinnedTabs.count > 1 else { return }
-        pinnedTabs.removeAll { $0 == target }
-        if activeTarget == target {
-            let next = pinnedTabs.first ?? .engine
-            activeTarget = next
-            deckSubTab = SwitchboardDeckTab.resolve(preferred: preferredDeckSubTab, for: next)
-            if tracedTarget == target { clearTrace() }
+        closeDeckTabs([target])
+    }
+
+    /// Closes these tabs; when the open one closes, its right-hand neighbour (else the left one) opens.
+    private func closeDeckTabs(_ targets: Set<SwitchboardResourceID>) {
+        let wasActive = activeTarget
+        let next = SwitchboardDeckTabs.close(targets, pinned: pinnedTabs, active: activeTarget)
+        if pinnedTabs != next.pinned { pinnedTabs = next.pinned }
+        if next.active != wasActive {
+            activeTarget = next.active
+            deckSubTab = SwitchboardDeckTab.resolve(preferred: preferredDeckSubTab, for: next.active)
+            if tracedTarget == wasActive { clearTrace() }
         }
+    }
+
+    /// Takes in one refresh pass of resource lists (only the ones that were read successfully) and closes the
+    /// deck tabs, trace and per-resource state of resources that are gone, whether Harbor or the `container`
+    /// CLI deleted them. Failed reads, a stopped engine and stopped resources never close anything.
+    private func observeInventory(_ pass: SwitchboardInventory) {
+        guard engine.isRunning else { return }
+        knownInventory = knownInventory.merging(pass)
+        if let names = pass.networks, !foldedNetworks.isSubset(of: names) {
+            foldedNetworks.formIntersection(names)
+        }
+        var watched = pinnedTabs
+        if let traced = tracedTarget, !watched.contains(traced) { watched.append(traced) }
+        let gone = Set(deckTabTracker.gone(among: watched, in: pass))
+        guard !gone.isEmpty else { return }
+        closeDeckTabs(gone)
+        if let traced = tracedTarget, gone.contains(traced) { clearTrace() }
+        if let output = deckExecOutputTarget, gone.contains(output) { deckExecOutputTarget = nil }
+        for target in gone where execHistory[target] != nil { execHistory[target] = nil }
     }
 
     func toggleColumn(_ column: SwitchboardColumn) {
@@ -1202,6 +1237,7 @@ struct SlowRefreshScope: OptionSet {
         }
 
         if !state.isRunning {
+            knownInventory = SwitchboardInventory()
             let offline = SwitchboardDaemonState.offlineReset()
             if containers != offline.containers {
                 containers = offline.containers
@@ -1251,6 +1287,14 @@ struct SlowRefreshScope: OptionSet {
             if imageError != failure { imageError = failure }
             if failure == nil, imageWarning != warning { imageWarning = warning }
         }
+        // A list that skipped unreadable images (1.8.0) is partial: an image being pulled or deleted can be
+        // skipped for one read, so it must not close that image's tab.
+        let imagesRead = !preserveImages && failure == nil && warning == nil
+        observeInventory(SwitchboardInventory(
+            containers: listFailure == nil ? Set(rows.map(\.id)) : nil,
+            images: imagesRead ? imageRows.map(\.reference) : nil,
+            hasUnusedImages: imagesRead && listFailure == nil ? !imageCatalog.unused.isEmpty : nil
+        ))
     }
 
     private func seedInitialTabs() {
@@ -1304,20 +1348,25 @@ struct SlowRefreshScope: OptionSet {
         let (netJSON, volJSON, cluJSON) = await (netOut, volOut, cluOut)
         guard config == snapshot else { return }
 
-        if let netJSON, let parsed = try? NetworkRecord.parseJSON(netJSON), networks != parsed {
-            networks = parsed
+        var pass = SwitchboardInventory()
+        if let netJSON, let parsed = try? NetworkRecord.parseJSON(netJSON) {
+            pass.networks = Set(parsed.map(\.name))
+            if networks != parsed { networks = parsed }
+        }
+        if let cluJSON, let parsed = try? NativeParser.clusters(cluJSON) {
+            pass.clusters = Dictionary(parsed.map { ($0.name, Set($0.nodes.map(\.name))) }, uniquingKeysWith: { a, _ in a })
+            if clusters != parsed { clusters = parsed }
         }
         if let volJSON, let parsed = try? VolumeRecord.parseJSON(volJSON) {
             let withUsage = await Task.detached(priority: .utility) {
                 VolumeRecord.withAllocatedSizes(parsed)
             }.value
-            if config == snapshot, engine.isRunning, volumes != withUsage {
-                volumes = withUsage
+            if config == snapshot, engine.isRunning {
+                pass.volumes = Set(parsed.map(\.name))
+                if volumes != withUsage { volumes = withUsage }
             }
         }
-        if let cluJSON, let parsed = try? NativeParser.clusters(cluJSON), clusters != parsed {
-            clusters = parsed
-        }
+        if config == snapshot { observeInventory(pass) }
     }
 
     /// Decoupled 10 s stats sampling loop shared by active window sparklines and persistent stats history
@@ -1759,8 +1808,10 @@ struct SlowRefreshScope: OptionSet {
                 }
             }
         }
-        if let regJSON, let parsed = try? RegistryRecord.parseJSON(regJSON), registries != parsed {
-            registries = parsed
+        var pass = SwitchboardInventory()
+        if let regJSON, let parsed = try? RegistryRecord.parseJSON(regJSON) {
+            pass.registries = Set(parsed.map(\.hostname))
+            if registries != parsed { registries = parsed }
         }
         if let dnsJSON, let parsed = try? DNSDomainRecord.parseJSON(dnsJSON), dnsDomains != parsed {
             dnsDomains = parsed
@@ -1771,9 +1822,11 @@ struct SlowRefreshScope: OptionSet {
             let debug = BuilderDebugDefault.inUse(properties: propJSON)
             if builderDebugDefault != debug { builderDebugDefault = debug }
         }
-        if let vmJSON, let parsed = try? MachineRecord.parseJSON(vmJSON), machines != parsed {
-            machines = parsed
+        if let vmJSON, let parsed = try? MachineRecord.parseJSON(vmJSON) {
+            pass.machines = Set(parsed.map(\.name))
+            if machines != parsed { machines = parsed }
         }
+        observeInventory(pass)
         // A failed read keeps the last known specs; a successful one replaces them (nodes that are gone drop out).
         if let nodesTable, TextTable.parse(nodesTable) != nil {
             let parsed = ClusterNodeSpecs.parse(nodesTable)
