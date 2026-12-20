@@ -2104,6 +2104,12 @@ final class ArcaCoreTests {
         XCTAssertEqual(ComposeHealth.next(passed: false, failures: 5, retries: 3, sinceStart: 5, startPeriod: 30, previous: nil), .starting)
         XCTAssertEqual(ComposeHealth.next(passed: false, failures: 1, retries: 3, sinceStart: 60, startPeriod: 30, previous: .healthy), .healthy)
         XCTAssertEqual(ComposeHealth.next(passed: false, failures: 3, retries: 3, sinceStart: 60, startPeriod: 30, previous: .healthy), .unhealthy)
+        // Docker's start period: failures before the first pass don't count; after a pass, or once it is over, they do.
+        XCTAssertFalse(ComposeHealth.countsFailure(sinceStart: 5, startPeriod: 30, previous: nil))
+        XCTAssertFalse(ComposeHealth.countsFailure(sinceStart: 5, startPeriod: 30, previous: .starting))
+        XCTAssertTrue(ComposeHealth.countsFailure(sinceStart: 5, startPeriod: 30, previous: .healthy))
+        XCTAssertTrue(ComposeHealth.countsFailure(sinceStart: 31, startPeriod: 30, previous: nil))
+        XCTAssertTrue(ComposeHealth.countsFailure(sinceStart: nil, startPeriod: 30, previous: nil))
         let check = try XCTUnwrap(project.service("db")?.healthcheck)
         XCTAssertEqual(ComposeHealth.probeInterval(check), 10)
 

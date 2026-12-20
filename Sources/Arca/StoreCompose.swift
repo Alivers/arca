@@ -17,6 +17,8 @@ struct ComposeProbeState {
     var failures = 0
     var lastProbe = Date.distantPast
     var running = false
+    /// The container's start date the probes belong to: a restart (or a recreate under the same name) starts over.
+    var started: Date?
 }
 
 struct ComposeStacksKey: Equatable {
@@ -75,9 +77,11 @@ extension Store {
         containers(on: networkName).filter { ComposeStacks.project(of: $0.details?.labels) == nil }
     }
 
-    /// Networks for Column 01's network groups: the ones `arca up` made show inside their stack instead.
+    /// Networks for Column 01's network groups: the ones `arca up` made show inside their stack instead, unless a
+    /// container outside the stack is attached to one (`container run --network shop_front …`), which would
+    /// otherwise show nowhere.
     var plainNetworks: [NetworkRecord] {
-        effectiveNetworks.filter { ComposeStacks.project(of: $0.labels) == nil }
+        effectiveNetworks.filter { ComposeStacks.project(of: $0.labels) == nil || !plainContainers(on: $0.name).isEmpty }
     }
 
     func stackStatusKind(_ stack: ComposeStack) -> SBStatusKind {
@@ -97,8 +101,9 @@ extension Store {
     /// `running/expected` for a stack header, counting one-shot services only while they run.
     func stackCountText(_ stack: ComposeStack) -> String {
         let oneShots = Set(stack.services.flatMap { $0.dependsOn.filter { $0.condition == .completed }.map(\.service) })
-        let expected = stack.services.filter { !oneShots.contains($0.name) && !$0.isOrphan }.count
-        return "\(stack.runningCount)/\(expected) up"
+        let expected = stack.services.filter { !oneShots.contains($0.name) && !$0.isOrphan }
+        // Count the same services on both sides, so a running one-shot or orphan never reads as "4/3 up".
+        return "\(expected.filter { $0.container?.running == true }.count)/\(expected.count) up"
     }
 
     func toggleStackFold(_ name: String) {
@@ -193,7 +198,12 @@ extension Store {
             for service in stack.services {
                 guard let row = service.container, row.running, let check = service.healthcheck, !check.test.isEmpty else { continue }
                 live.insert(row.id)
-                var state = composeProbes[row.id] ?? ComposeProbeState()
+                var state = composeProbes[row.id] ?? ComposeProbeState(started: row.details?.started)
+                if state.started != row.details?.started {
+                    state = ComposeProbeState(started: row.details?.started)
+                    composeProbes[row.id] = state
+                    composeHealth[row.id] = nil
+                }
                 guard NSApplication.shared.isActive, !PerfMode.isEnabled, !state.running, now.timeIntervalSince(state.lastProbe) >= ComposeHealth.probeInterval(check) else { continue }
                 state.running = true
                 state.lastProbe = now
@@ -203,13 +213,18 @@ extension Store {
                 let timeout = min(30, max(2, check.timeout))
                 Task {
                     let passed = ((try? await Runner.run(command, timeout: timeout))?.status ?? 1) == 0
-                    guard var state = composeProbes[row.id] else { return }
+                    // A probe of a container that restarted meanwhile says nothing about the new run.
+                    guard var state = composeProbes[row.id], state.started == started else { return }
                     state.running = false
-                    state.failures = passed ? 0 : state.failures + 1
+                    let sinceStart = started.map { Date().timeIntervalSince($0) }
+                    let previous = composeHealth[row.id]
+                    if passed { state.failures = 0 }
+                    else if ComposeHealth.countsFailure(sinceStart: sinceStart, startPeriod: check.startPeriod, previous: previous) {
+                        state.failures += 1
+                    }
                     composeProbes[row.id] = state
                     let health = ComposeHealth.next(passed: passed, failures: state.failures, retries: check.retries,
-                                                    sinceStart: started.map { Date().timeIntervalSince($0) },
-                                                    startPeriod: check.startPeriod, previous: composeHealth[row.id])
+                                                    sinceStart: sinceStart, startPeriod: check.startPeriod, previous: previous)
                     if composeHealth[row.id] != health { composeHealth[row.id] = health }
                 }
             }
@@ -232,8 +247,14 @@ extension Store {
     }
 
     private func runStack(_ title: String, _ stack: ComposeStack, _ arguments: [String], timeout: TimeInterval) {
-        let folder = stack.file.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
+        // Without a readable file, run where `arca` finds no compose file, so it goes by the stack's labels: in the
+        // file's folder it would load that broken (or other project's) file and fail, and a deleted folder can't be
+        // the working directory at all.
+        let folder = stack.project == nil ? "/" : stack.file.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
         guard let command = arcaCommand(arguments, folder: folder) else { return }
+        // `arca` stops, deletes and starts the stack's containers itself: like Arca's own Stop/Start, those exits and
+        // starts are not "unexpected exit" or "restart loop" alerts.
+        markArcaIssuedLifecycle(containerIDs: Array(Set(stack.containers.map(\.id) + stack.services.map(\.containerName))))
         let preview = "arca " + arguments.map(Command.quote).joined(separator: " ")
         perform(title, command: command, subject: "stack " + stack.name, cliPreview: preview, timeout: timeout, target: .stack(stack.name))
     }

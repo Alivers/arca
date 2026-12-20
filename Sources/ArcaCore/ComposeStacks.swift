@@ -412,6 +412,12 @@ public enum ComposeHealth: String, Equatable, Sendable {
         return failures >= max(1, retries) ? .unhealthy : (previous ?? .starting)
     }
 
+    /// Whether a failed probe counts towards `retries`: as in Docker, failures during the start period don't, unless a
+    /// probe already passed (the service has started).
+    public static func countsFailure(sinceStart: TimeInterval?, startPeriod: TimeInterval, previous: ComposeHealth?) -> Bool {
+        previous == .healthy || (sinceStart ?? .infinity) >= startPeriod
+    }
+
     /// Seconds between probes: the check's interval, but not more often than every `floor` seconds.
     public static func probeInterval(_ check: ComposeService.Healthcheck, floor: TimeInterval = 10) -> TimeInterval {
         max(floor, check.interval)

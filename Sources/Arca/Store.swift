@@ -2363,6 +2363,13 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
+    /// Containers a command other than `container` (the bundled `arca` for compose stacks) will stop and start.
+    func markArcaIssuedLifecycle(containerIDs: [String]) {
+        guard !containerIDs.isEmpty else { return }
+        alertEngine.markArcaIssuedStops(containerIDs: containerIDs)
+        for id in containerIDs { alertEngine.markArcaIssuedStart(containerID: id) }
+    }
+
     @discardableResult
     func perform(_ title: String, command: Command, subject: String? = nil, cliPreview: String? = nil, showOutput: Bool = false,
                  timeout: TimeInterval = 120, target: SwitchboardResourceID? = nil) -> Job? {

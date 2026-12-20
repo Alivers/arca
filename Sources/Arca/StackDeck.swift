@@ -424,6 +424,12 @@ private struct StackLogsPane: View {
 
 // MARK: Compose file
 
+private struct StackFileKey: Equatable {
+    var file: String?
+    var project: ComposeProject?
+    var problem: String?
+}
+
 private struct StackFilePane: View {
     @Environment(Store.self) private var store
     let stack: ComposeStack
@@ -459,7 +465,8 @@ private struct StackFilePane: View {
                         showLineChrome: true)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .task(id: (stack.file ?? "") + "#\(stack.project?.name ?? "")") {
+        // Keyed by the parsed project too, so an edit to the file (read again on the next refresh) shows here.
+        .task(id: StackFileKey(file: stack.file, project: stack.project, problem: stack.fileProblem)) {
             guard let file = stack.file else { text = ""; return }
             if SnapshotMode.isSampleMode { text = SnapshotSampleData.composeYAML; return }
             text = await Task.detached(priority: .userInitiated) {
