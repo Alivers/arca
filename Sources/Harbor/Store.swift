@@ -367,6 +367,7 @@ struct SlowRefreshScope: OptionSet {
 
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var statsPollTask: Task<Void, Never>?
     @ObservationIgnored private var lastBackgroundRead = Date.distantPast
     @ObservationIgnored private var lastSlowRefresh = Date.distantPast
     @ObservationIgnored private var pendingSlowScope: SlowRefreshScope = []
@@ -382,14 +383,18 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var toastToken = 0
     @ObservationIgnored private let statsDatabase: StatsDatabase?
+    @ObservationIgnored private let statsSourceFactory: @Sendable (RuntimeConfig) -> any StatsSource
 
-    init() {
+    init(statsSourceFactory: @escaping @Sendable (RuntimeConfig) -> any StatsSource = { CLIStatsSource(config: $0) }) {
         config = UserDefaults.standard.data(forKey: "runtime").flatMap { try? JSONDecoder().decode(RuntimeConfig.self, from: $0) } ?? RuntimeConfig()
+        self.statsSourceFactory = statsSourceFactory
         statsDatabase = SnapshotMode.isSampleMode ? nil : StatsDatabase()
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.pollTask?.cancel()
+                self.statsPollTask?.cancel()
                 self.jobs.forEach { $0.cancel() }
                 self.statsDatabase?.flushSynchronouslyForTermination(retention: self.statsRetention)
             }
@@ -406,6 +411,7 @@ struct SlowRefreshScope: OptionSet {
             applySnapshotSample(SnapshotSampleData.makePayload())
         } else {
             pollTask = Task { [weak self] in await self?.poll() }
+            statsPollTask = Task { [weak self] in await self?.statsPollLoop() }
         }
     }
 
@@ -922,20 +928,11 @@ struct SlowRefreshScope: OptionSet {
         var rows = containers, listFailure: String?
         do { rows = try NativeParser.containers(output) } catch { listFailure = error.localizedDescription }
 
-        // Background menu-bar polling reads engine state, the container list, and one batched stats sample for history;
-        // all other auxiliary reads resume immediately on window activation.
+        // Background menu-bar polling reads ONLY engine state and the container list;
+        // stats run on their own 10 s cadence (`statsPollLoop`) and other reads resume on window activation.
         if !tier.readsAuxiliaryResources {
             skippedAuxiliaryInBackground = true
             apply(.running, snapshot, containers: rows, containerError: listFailure, preserveImages: true)
-            if statsRetention.isEnabled {
-                let runningIDs = rows.filter(\.running).map(\.id)
-                if !runningIDs.isEmpty,
-                   let statsJSON = try? await Runner.checked(snapshot.nativeCommand(["stats", "--format", "json", "--no-stream"] + runningIDs), timeout: 12),
-                   config == snapshot,
-                   let statRows = try? NativeParser.stats(statsJSON) {
-                    await recordStatsRows(statRows, at: Date())
-                }
-            }
             return
         }
 
@@ -1064,7 +1061,8 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
-    /// Fast 6 s cadence auxiliary reads: networks, volumes, a single `cluster list --format json`, and running container stats.
+    /// Fast 6 s cadence auxiliary reads: networks, volumes, and a single `cluster list --format json`.
+    /// Container/node stats run on their own decoupled 10 s cadence (`statsPollLoop`).
     private func refreshFastAuxiliaryState(snapshot: RuntimeConfig) async {
         guard config == snapshot, engine.isRunning else { return }
 
@@ -1072,20 +1070,7 @@ struct SlowRefreshScope: OptionSet {
         async let volOut = try? Runner.checked(snapshot.nativeCommand(["volume", "list", "--format", "json"]), timeout: 10)
         async let cluOut = try? Runner.checked(snapshot.nativeCommand(["cluster", "list", "--format", "json"]), timeout: 10)
 
-        var seenIDs = Set<String>()
-        var runningIDs: [String] = []
-        for c in containers where c.running && seenIDs.insert(c.id).inserted {
-            runningIDs.append(c.id)
-        }
-        for clu in clusters {
-            for node in clu.nodes where node.running && seenIDs.insert(node.name).inserted {
-                runningIDs.append(node.name)
-            }
-        }
-        let statsTargetIDs = runningIDs
-        async let statsOut: String? = statsTargetIDs.isEmpty ? nil : (try? Runner.checked(snapshot.nativeCommand(["stats", "--format", "json", "--no-stream"] + statsTargetIDs), timeout: 12))
-
-        let (netJSON, volJSON, cluJSON, statsJSON) = await (netOut, volOut, cluOut, statsOut)
+        let (netJSON, volJSON, cluJSON) = await (netOut, volOut, cluOut)
         guard config == snapshot else { return }
 
         if let netJSON, let parsed = try? NetworkRecord.parseJSON(netJSON), networks != parsed {
@@ -1098,9 +1083,54 @@ struct SlowRefreshScope: OptionSet {
         if let cluJSON, let parsed = try? NativeParser.clusters(cluJSON), clusters != parsed {
             clusters = parsed
         }
-        if let statsJSON, let rows = try? NativeParser.stats(statsJSON) {
-            await recordStatsRows(rows, at: Date())
+    }
+
+    /// Decoupled 10 s stats sampling loop shared by active window sparklines and persistent stats history
+    /// (both active and menu-bar background modes), backed by `StatsSource`.
+    private func statsPollLoop() async {
+        guard !SnapshotMode.isSampleMode else { return }
+        while !Task.isCancelled && !initialRefreshCompleted {
+            try? await Task.sleep(for: .milliseconds(250))
         }
+        let clock = ContinuousClock()
+        while !Task.isCancelled {
+            let nextTick = clock.now + .seconds(StatsHistory.sampleIntervalSeconds)
+            await sampleStatsOnce()
+            let earliestNext = clock.now + .seconds(1)
+            try? await Task.sleep(until: max(nextTick, earliestNext), clock: clock)
+        }
+    }
+
+    private func sampleStatsOnce() async {
+        let isActive = NSApplication.shared.isActive
+        guard StatsHistory.shouldSample(
+            engineRunning: engine.isRunning,
+            isActive: isActive,
+            menuBarExtraEnabled: Preference.enabled(Preference.menuBarExtra),
+            retention: statsRetention
+        ) else { return }
+
+        let targetIDs = StatsHistory.targetIDs(
+            containers: containers,
+            clusters: clusters,
+            includeClusterNodes: isActive
+        )
+        guard !targetIDs.isEmpty else { return }
+
+        let snapshot = config
+        let source = statsSourceFactory(snapshot)
+        guard let rows = try? await source.readStats(ids: targetIDs),
+              config == snapshot,
+              engine.isRunning else { return }
+
+        await recordStatsRows(rows, at: Date())
+    }
+
+    /// Reads one target's live stats via `StatsSource` (used by the Stats tab's Live range while visible).
+    func readLiveStats(id: String) async throws -> ContainerStats? {
+        guard !SnapshotMode.isSampleMode else { return nil }
+        let source = statsSourceFactory(config)
+        return try await source.readStats(ids: [id]).first { $0.id == id }
     }
 
     private func recordStatsRows(_ rows: [ContainerStats], at timestamp: Date) async {

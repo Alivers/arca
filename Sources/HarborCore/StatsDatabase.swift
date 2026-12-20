@@ -4,7 +4,7 @@ import SQLite3
 
 /// Off-main-actor SQLite WAL persistence for per-container statistics history.
 ///
-/// Raw ~6 s samples are buffered in memory, flushed in batched transactions about every 60 s
+/// Raw 10 s samples are buffered in memory, flushed in batched transactions about every 60 s
 /// (and synchronously on app termination), rolled up into 1-minute avg/max buckets, and pruned
 /// at most hourly according to the user's `StatsRetention` setting.
 public final class StatsDatabase: @unchecked Sendable {

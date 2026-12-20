@@ -1056,14 +1056,14 @@ final class HarborCoreTests {
         XCTAssertNil(offline.builderStatus)
         XCTAssertNil(offline.systemStatus)
 
-        // 3) 30 s background menu-bar poll reads engine state, the container list, and one batched stats sample for history.
-        XCTAssertEqual(SwitchboardPollTier.backgroundMenuBar.commandPaths, [
-            ["list", "--all", "--format", "json"],
-            ["stats", "--format", "json", "--no-stream"]
-        ])
+        // 3) 30 s background menu-bar poll reads ONLY the container list; 10 s stats run on their own decoupled tier.
+        XCTAssertEqual(SwitchboardPollTier.backgroundMenuBar.commandPaths, [["list", "--all", "--format", "json"]])
         XCTAssertFalse(SwitchboardPollTier.backgroundMenuBar.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFast.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFast.commandPaths.contains(["image", "list", "--format", "json"]))
+        XCTAssertFalse(SwitchboardPollTier.activeFast.commandPaths.contains(["stats", "--format", "json", "--no-stream"]))
+        XCTAssertEqual(SwitchboardPollTier.stats.commandPaths, [["stats", "--format", "json", "--no-stream"]])
+        XCTAssertFalse(SwitchboardPollTier.stats.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFull.commandPaths.contains(["system", "df", "--format", "json"]))
         XCTAssertTrue(SwitchboardPollTier.activeFull.commandPaths.contains(["cluster", "list", "--nodes"]))
 
@@ -1500,7 +1500,10 @@ final class HarborCoreTests {
     func testStatsHistoryCoreLogic() throws {
         let now = Date(timeIntervalSince1970: 1_760_000_000)
 
-        // 1) Retention cutoffs & settings
+        // 1) Retention cutoffs, 10 s sampling cadence & collection policy
+        XCTAssertEqual(StatsHistory.sampleIntervalSeconds, 10)
+        XCTAssertEqual(StatsTimeRange.oneHour.bucketStrideSeconds, 10)
+        XCTAssertEqual(StatsTimeRange.oneHour.gapThresholdSeconds, 45)
         XCTAssertFalse(StatsRetention.off.isEnabled)
         XCTAssertTrue(StatsRetention.sevenDays.isEnabled)
         XCTAssertEqual(StatsRetention.oneDay.days, 1)
@@ -1509,13 +1512,27 @@ final class HarborCoreTests {
         XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rawCutoff(now: now)), 3_600)
         XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rollupCutoff(now: now)), 7 * 86_400)
         XCTAssertEqual(StatsRetention.pruneIntervalSeconds, 3_600)
+        XCTAssertFalse(StatsHistory.shouldSample(engineRunning: false, isActive: true, menuBarExtraEnabled: true, retention: .sevenDays))
+        XCTAssertTrue(StatsHistory.shouldSample(engineRunning: true, isActive: true, menuBarExtraEnabled: false, retention: .off))
+        XCTAssertTrue(StatsHistory.shouldSample(engineRunning: true, isActive: false, menuBarExtraEnabled: true, retention: .sevenDays))
+        XCTAssertFalse(StatsHistory.shouldSample(engineRunning: true, isActive: false, menuBarExtraEnabled: true, retention: .off))
+        XCTAssertFalse(StatsHistory.shouldSample(engineRunning: true, isActive: false, menuBarExtraEnabled: false, retention: .sevenDays))
+
+        let runningCtr = ContainerRow(id: "web", name: "web", image: "nginx", state: "running", status: "", ports: "")
+        let stoppedCtr = ContainerRow(id: "job", name: "job", image: "alpine", state: "stopped", status: "", ports: "")
+        let sampleCluster = ClusterRecord(name: "dev", kubernetesVersion: "v1.32.2", state: .degraded, nodes: [
+            .init(name: "dev", roles: ["control-plane"], state: "running"),
+            .init(name: "dev-worker-1", roles: ["worker"], state: "stopped")
+        ])
+        XCTAssertEqual(StatsHistory.targetIDs(containers: [runningCtr, stoppedCtr], clusters: [sampleCluster], includeClusterNodes: true), ["web", "dev"])
+        XCTAssertEqual(StatsHistory.targetIDs(containers: [runningCtr, stoppedCtr], clusters: [sampleCluster], includeClusterNodes: false), ["web"])
 
         // 2) Rate derivation: normal delta, counter reset (restart) -> 0, across gap -> nil
-        XCTAssertEqual(StatsHistory.deriveRate(earlier: 1_000, later: 7_000, interval: 6), 1_000)
-        XCTAssertEqual(StatsHistory.deriveRate(earlier: 9_000, later: 500, interval: 6), 0)
-        XCTAssertNil(StatsHistory.deriveRate(earlier: 1_000, later: 7_000, interval: 180, maxGap: 120))
+        XCTAssertEqual(StatsHistory.deriveRate(earlier: 1_000, later: 11_000, interval: 10), 1_000)
+        XCTAssertEqual(StatsHistory.deriveRate(earlier: 9_000, later: 500, interval: 10), 0)
+        XCTAssertNil(StatsHistory.deriveRate(earlier: 1_000, later: 7_000, interval: 90, maxGap: 60))
         XCTAssertNil(StatsHistory.deriveRate(earlier: 1_000, later: 7_000, interval: 0))
-        XCTAssertNil(StatsHistory.deriveRate(earlier: nil, later: 7_000, interval: 6))
+        XCTAssertNil(StatsHistory.deriveRate(earlier: nil, later: 7_000, interval: 10))
 
         // 3) 1-minute rollup with context sample across minute boundary (including block I/O & PIDs)
         let m0: Int64 = 1_759_999_920 // aligned to 60 s
@@ -1549,21 +1566,21 @@ final class HarborCoreTests {
 
         // 4) Downsampling caps output at <= maxPoints while preserving peaks & weighted averages
         let hourStart = now.addingTimeInterval(-3_600)
-        let denseRaw = (0..<600).map { i in
+        let denseRaw = (0..<360).map { i in
             StatsSample(
                 containerID: "web",
-                timestamp: hourStart.addingTimeInterval(Double(i) * 6),
-                cpuPercent: i == 300 ? 185 : 25,
+                timestamp: hourStart.addingTimeInterval(Double(i) * 10),
+                cpuPercent: i == 180 ? 185 : 25,
                 memoryUsageBytes: 128_000_000,
                 memoryLimitBytes: 512_000_000,
-                networkRxBytes: UInt64(i) * 6_000,
-                networkTxBytes: UInt64(i) * 3_000,
+                networkRxBytes: UInt64(i) * 10_000,
+                networkTxBytes: UInt64(i) * 5_000,
                 numProcesses: 12
             )
         }
         let oneHourSeries = StatsHistory.buildSeries(fromRaw: denseRaw, range: .oneHour, startDate: hourStart, endDate: now)
         XCTAssertTrue(oneHourSeries.points.count <= StatsTimeRange.oneHour.maxPoints)
-        XCTAssertGreaterThan(oneHourSeries.points.count, 100)
+        XCTAssertEqual(oneHourSeries.points.count, 360)
         XCTAssertEqual(oneHourSeries.cpuPeak, 185)
         XCTAssertFalse(oneHourSeries.hasGaps)
 
@@ -1595,14 +1612,14 @@ final class HarborCoreTests {
         XCTAssertEqual(weekSeries.cpuPeak, 192)
         XCTAssertFalse(weekSeries.hasGaps)
 
-        // 5) Gap detection: 30 s background cadence stays contiguous; 5-minute stop breaks into segments; single point flagged
+        // 5) Gap detection: 10 s cadence stays contiguous; >= 1 min outage breaks into segments; single point flagged
         let gappedSamples: [StatsSample] = [
             StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(60), cpuPercent: 10, memoryUsageBytes: 100),
-            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(95), cpuPercent: 12, memoryUsageBytes: 100),
-            // 5-minute gap (300 s > 90 s threshold)
-            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(395), cpuPercent: 20, memoryUsageBytes: 100),
+            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(80), cpuPercent: 12, memoryUsageBytes: 100),
+            // 5-minute gap (300 s > 45 s threshold)
+            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(380), cpuPercent: 20, memoryUsageBytes: 100),
             // Another 5-minute gap leaving a lone point at the end
-            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(695), cpuPercent: 25, memoryUsageBytes: 100)
+            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(680), cpuPercent: 25, memoryUsageBytes: 100)
         ]
         let gapped = StatsHistory.buildSeries(fromRaw: gappedSamples, range: .oneHour, startDate: hourStart, endDate: now)
         XCTAssertTrue(gapped.hasGaps)
@@ -1633,6 +1650,26 @@ final class HarborCoreTests {
         let parsedCtr = try XCTUnwrap(try NativeParser.containers(ctrJSON).first)
         XCTAssertEqual(parsedCtr.details?.cpus, 4)
         XCTAssertEqual(parsedCtr.details?.memoryLimitBytes, 1_073_741_824)
+    }
+
+    func testStatsSourceAbstraction() async throws {
+        struct StubStatsSource: StatsSource {
+            let rows: [ContainerStats]
+            func readStats(ids: [String]) async throws -> [ContainerStats] {
+                let wanted = Set(ids)
+                return rows.filter { wanted.contains($0.id) }
+            }
+        }
+        let sampleJSON = #"[{"id":"web","cpuUtilization":0.42,"memoryUsageBytes":104857600,"numProcesses":8},{"id":"db","cpuUtilization":0.15,"memoryUsageBytes":209715200,"numProcesses":16}]"#
+        let source: any StatsSource = StubStatsSource(rows: try NativeParser.stats(sampleJSON))
+        let fetched = try await source.readStats(ids: ["web"])
+        XCTAssertEqual(fetched.count, 1)
+        XCTAssertEqual(fetched[0].id, "web")
+        XCTAssertEqual(fetched[0].cpuPercent, 42)
+
+        // CLIStatsSource short-circuits empty ID lists without invoking any process.
+        let cliSource = CLIStatsSource(config: RuntimeConfig(container: "/nonexistent/container"))
+        XCTAssertTrue(try await cliSource.readStats(ids: []).isEmpty)
     }
 
     func testStatsDatabasePersistence() async throws {
@@ -1821,7 +1858,8 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testDockerCommandRoutes()
         suite.testInspectSearchAndJSONPath()
         try suite.testStatsHistoryCoreLogic()
+        try await suite.testStatsSourceAbstraction()
         try await suite.testStatsDatabasePersistence()
-        print("PASS: 47 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, stats history core logic (retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping), SQLite WAL stats persistence")
+        print("PASS: 48 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping), StatsSource abstraction, SQLite WAL stats persistence")
     }
 }

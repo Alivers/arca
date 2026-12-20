@@ -706,7 +706,7 @@ private struct StatsHistorySection: View {
     var body: some View {
         SBFormSection(
             title: "Stats history",
-            footer: "Recorded during Harbor's normal polling while running (every 6 s when active, every 30 s in the background when the menu bar extra is shown). Raw samples keep 1 hour; older data is rolled up into 1-minute buckets."
+            footer: "Sampled every 10 s while Harbor is running (including in menu-bar background mode). Raw samples keep 1 hour; older data is rolled up into 1-minute buckets."
         ) {
             HStack {
                 Text("Keep stats history").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)

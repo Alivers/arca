@@ -29,7 +29,7 @@ public enum StatsRetention: String, CaseIterable, Identifiable, Codable, Sendabl
 
     public var isEnabled: Bool { self != .off }
 
-    /// Raw ~6 s samples are kept for the last hour; older history uses 1-minute rollup buckets.
+    /// Raw 10 s samples are kept for the last hour; older history uses 1-minute rollup buckets.
     public static let rawRetentionSeconds: TimeInterval = 3_600
 
     /// Retention pruning runs at most once per hour during normal operation.
@@ -99,7 +99,7 @@ public enum StatsTimeRange: String, CaseIterable, Identifiable, Sendable {
     public var bucketStrideSeconds: Int64 {
         switch self {
         case .live: 1
-        case .oneHour: 12
+        case .oneHour: 10
         case .sixHours: 60
         case .twentyFourHours: 300
         case .sevenDays: 1_800
@@ -109,12 +109,13 @@ public enum StatsTimeRange: String, CaseIterable, Identifiable, Sendable {
     /// Minimum interval between consecutive samples that counts as a gap and breaks the chart line.
     public var gapThresholdSeconds: TimeInterval {
         switch self {
-        case .live: 12
-        // Background menu-bar polling runs every 30 s (+ up to 6 s loop alignment), so 90 s stays continuous while real stops break.
-        case .oneHour: 90
+        // Live seeds from trailing 10 s history samples before appending ~1.5 s samples, so 25 s avoids false breaks on seed.
+        case .live: 25
+        // Raw history samples every 10 s (active and menu-bar background), so 45 s stays continuous while real stops break.
+        case .oneHour: 45
         case .sixHours: 180
-        case .twentyFourHours: 600
-        case .sevenDays: 4_200
+        case .twentyFourHours: 750
+        case .sevenDays: 4_500
         }
     }
 
@@ -349,10 +350,73 @@ public struct StatsSeries: Equatable, Sendable {
     }
 }
 
-/// Pure algorithms for stats history: rate derivation, 1-minute bucketing, downsampling, gap segmentation, and formatting.
+/// Source of point-in-time container statistics.
+/// Keeping collection behind this protocol lets the CLI read be swapped for another backend without touching storage or UI.
+public protocol StatsSource: Sendable {
+    func readStats(ids: [String]) async throws -> [ContainerStats]
+}
+
+/// Default `StatsSource` backed by a single batched `container stats --format json --no-stream <ids...>` CLI call.
+public struct CLIStatsSource: StatsSource, Sendable {
+    public let config: RuntimeConfig
+    public let timeout: TimeInterval
+
+    public init(config: RuntimeConfig, timeout: TimeInterval = 12) {
+        self.config = config
+        self.timeout = timeout
+    }
+
+    public func readStats(ids: [String]) async throws -> [ContainerStats] {
+        guard !ids.isEmpty else { return [] }
+        let output = try await Runner.checked(
+            config.nativeCommand(["stats", "--format", "json", "--no-stream"] + ids),
+            timeout: timeout
+        )
+        return try NativeParser.stats(output)
+    }
+}
+
+/// Pure algorithms and policy for stats history: cadence, rate derivation, 1-minute bucketing, downsampling, gap segmentation, and formatting.
 public enum StatsHistory {
+    /// Decoupled background and active sampling interval (10 s raw tier for ~1 h, then 1-minute rollups).
+    public static let sampleIntervalSeconds: TimeInterval = 10
+
     /// Maximum interval between consecutive raw samples across which a cumulative byte counter delta is converted to a rate.
-    public static let defaultMaxRateGap: TimeInterval = 120
+    public static let defaultMaxRateGap: TimeInterval = 60
+
+    /// Whether a 10 s collection tick should run.
+    /// Runs whenever the engine is running and Harbor is active (for sparklines + history), or in menu-bar background mode when retention is enabled.
+    public static func shouldSample(
+        engineRunning: Bool,
+        isActive: Bool,
+        menuBarExtraEnabled: Bool,
+        retention: StatsRetention
+    ) -> Bool {
+        guard engineRunning else { return false }
+        if isActive { return true }
+        return menuBarExtraEnabled && retention.isEnabled
+    }
+
+    /// Deduplicated list of running target IDs to pass to one batched `StatsSource.readStats(ids:)` call.
+    public static func targetIDs(
+        containers: [ContainerRow],
+        clusters: [ClusterRecord],
+        includeClusterNodes: Bool
+    ) -> [String] {
+        var seen = Set<String>()
+        var ids: [String] = []
+        for ctr in containers where ctr.running && seen.insert(ctr.id).inserted {
+            ids.append(ctr.id)
+        }
+        if includeClusterNodes {
+            for clu in clusters {
+                for node in clu.nodes where node.running && seen.insert(node.name).inserted {
+                    ids.append(node.name)
+                }
+            }
+        }
+        return ids
+    }
 
     /// Floors `timestamp` to its 60-second bucket start in Unix epoch seconds.
     public static func minuteBucketStart(for timestamp: Date) -> Int64 {

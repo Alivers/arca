@@ -939,11 +939,11 @@ struct ContainerStatsView: View {
             return
         }
 
-        // Seed liveSamples from the trailing 2 minutes of stored/buffered 6 s polling so Live never flashes blank or drops history on tick 1.
+        // Seed liveSamples from the trailing 2 minutes of stored/buffered 10 s polling so Live never flashes blank or drops history on tick 1.
         if liveSamples.isEmpty {
             let seededRaw = await store.recentRawStatsSamples(
                 containerID: targetID,
-                seconds: StatsTimeRange.live.duration + 12
+                seconds: StatsTimeRange.live.duration + 15
             )
             if !Task.isCancelled && !seededRaw.isEmpty {
                 let now = Date()
@@ -959,11 +959,11 @@ struct ContainerStatsView: View {
 
         while !Task.isCancelled {
             do {
-                let text = try await store.read(["stats", "--format", "json", "--no-stream", targetID], timeout: 15)
-                if Task.isCancelled { return }
-                guard let current = try NativeParser.stats(text).first(where: { $0.id == targetID }) else {
+                guard let current = try await store.readLiveStats(id: targetID) else {
+                    if Task.isCancelled { return }
                     throw HarborError.message("The CLI returned no statistics for \(targetName).")
                 }
+                if Task.isCancelled { return }
                 let now = Date()
                 let cutoff = now.addingTimeInterval(-StatsTimeRange.live.duration)
                 liveSamples.append(StatsSample(from: current, at: now))

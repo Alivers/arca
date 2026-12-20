@@ -1742,26 +1742,24 @@ public struct SwitchboardDaemonState: Equatable, Sendable {
 public enum SwitchboardPollTier: Equatable, Sendable {
     /// Window inactive with menu bar extra enabled (every 30 s): engine reachability and container list only.
     case backgroundMenuBar
-    /// Window active (every 6 s): fast runtime resources shown across Switchboard columns.
+    /// Window active (every 6 s): fast runtime resources shown across Switchboard columns (excluding stats).
     case activeFast
     /// Window active (every 45 s or on-demand): fast resources plus secondary system/host/machine/node reads.
     case activeFull
+    /// Decoupled 10 s stats sampling (active and menu-bar background): one batched stats read via `StatsSource`.
+    case stats
 
     public var commandPaths: [[String]] {
         switch self {
         case .backgroundMenuBar:
-            return [
-                ["list", "--all", "--format", "json"],
-                ["stats", "--format", "json", "--no-stream"]
-            ]
+            return [["list", "--all", "--format", "json"]]
         case .activeFast:
             return [
                 ["list", "--all", "--format", "json"],
                 ["image", "list", "--format", "json"],
                 ["network", "list", "--format", "json"],
                 ["volume", "list", "--format", "json"],
-                ["cluster", "list", "--format", "json"],
-                ["stats", "--format", "json", "--no-stream"]
+                ["cluster", "list", "--format", "json"]
             ]
         case .activeFull:
             return Self.activeFast.commandPaths + [
@@ -1774,11 +1772,13 @@ public enum SwitchboardPollTier: Equatable, Sendable {
                 ["machine", "list", "--format", "json"],
                 ["cluster", "list", "--nodes"]
             ]
+        case .stats:
+            return [["stats", "--format", "json", "--no-stream"]]
         }
     }
 
     public var readsAuxiliaryResources: Bool {
-        self != .backgroundMenuBar
+        self == .activeFast || self == .activeFull
     }
 }
 
