@@ -1342,12 +1342,14 @@ final class ArcaCoreTests {
         XCTAssertTrue(fm.fileExists(atPath: folders.legacy.appendingPathComponent("notes.txt").path))
 
         // A Terminal docker link to the old helper still counts as the app's own, so it can be replaced.
-        XCTAssertEqual(DockerCommand.helperName, "arca-docker")
+        XCTAssertEqual(DockerCommand.helperName, "arca-cli")
+        XCTAssertTrue(DockerCommand.isOurs("/Applications/Arca.app/Contents/MacOS/arca-cli"))
         XCTAssertTrue(DockerCommand.isOurs("/Applications/Arca.app/Contents/MacOS/arca-docker"))
         XCTAssertTrue(DockerCommand.isOurs("/Applications/Harbor.app/Contents/MacOS/harbor-docker"))
         XCTAssertFalse(DockerCommand.isOurs("/usr/local/bin/com.docker.cli"))
         XCTAssertTrue(DockerCommand.isLegacy("/Applications/Harbor.app/Contents/MacOS/harbor-docker"))
-        XCTAssertFalse(DockerCommand.isLegacy("/Applications/Arca.app/Contents/MacOS/arca-docker"))
+        XCTAssertTrue(DockerCommand.isLegacy("/Applications/Arca.app/Contents/MacOS/arca-docker"))
+        XCTAssertFalse(DockerCommand.isLegacy("/Applications/Arca.app/Contents/MacOS/arca-cli"))
         XCTAssertEqual(DockerCommand.installTarget(home: "/Users/me", isWritableFolder: { _ in true },
                                                    linkTarget: { $0 == "/opt/homebrew/bin/docker" ? "/Applications/Harbor.app/Contents/MacOS/harbor-docker" : nil },
                                                    exists: { $0 == "/opt/homebrew/bin/docker" }), "/opt/homebrew/bin/docker")
@@ -1407,6 +1409,210 @@ final class ArcaCoreTests {
         XCTAssertNil(DockerCommand.installTarget(home: home, isWritableFolder: { _ in true }, linkTarget: { taken[$0] }, exists: { taken[$0] != nil }))
         XCTAssertEqual(DockerCommand.installedLink(home: home, linkTarget: { links[$0] }), "/opt/homebrew/bin/docker")
         XCTAssertNil(DockerCommand.installedLink(home: home, linkTarget: { _ in nil }))
+    }
+
+    func testArcaCLIRoutesAndRunFlags() throws {
+        let rm = CLIDefaults(removeWhenStopped: true)
+        func route(_ args: [String], _ defaults: CLIDefaults = CLIDefaults(), env: [String: String] = [:]) throws -> ArcaCLI.Invocation {
+            try ArcaCLI.route(args, defaults: defaults, environment: env, hostArchitecture: "arm64")
+        }
+        // Arca's flags before the image expand into container flags; the default --rm is added with a note.
+        let run = try route(["-n", "run", "--privileged", "--sysctl", "net.ipv4.ip_forward=1", "--size", "small", "alpine", "sh"], rm)
+        XCTAssertTrue(run.globals.dryRun); XCTAssertTrue(run.translated); XCTAssertEqual(run.notes.count, 1)
+        XCTAssertEqual(run.route, .container(["run", "--cap-add", "ALL", "--read-only-path", "NONE", "--masked-path", "NONE",
+                                              "--kernel-arg", "sysctl.net.ipv4.ip_forward=1", "--cpus", "2", "--memory", "1g", "--rm", "alpine", "sh"]))
+        // Explicit --memory wins over the preset, --keep drops the default --rm, value flags keep their values.
+        XCTAssertEqual(try route(["create", "-m", "2g", "--size=large", "--keep", "-e", "A=1", "nginx"], rm).route,
+                       .container(["create", "-m", "2g", "-e", "A=1", "--cpus", "8", "nginx"]))
+        // Nothing after the image is read, --help passes through, and an explicit --rm is not doubled.
+        let untouched = try route(["run", "alpine", "--privileged"])
+        XCTAssertEqual(untouched.route, .container(["run", "alpine", "--privileged"])); XCTAssertFalse(untouched.translated)
+        XCTAssertEqual(try route(["run", "--help"], rm).route, .container(["run", "--help"]))
+        XCTAssertEqual(try route(["run", "--rm", "-it", "alpine"], rm).route, .container(["run", "--rm", "-it", "alpine"]))
+        XCTAssertThrowsError(try route(["run", "--keep", "--rm", "alpine"]))
+        XCTAssertThrowsError(try route(["run", "--size", "huge", "alpine"]))
+        XCTAssertThrowsError(try route(["run", "--sysctl"]))
+        XCTAssertThrowsError(try route(["run", "--privileged=yes", "alpine"]))
+        // `--` ends the options: additions go before it, never into the command after the image.
+        XCTAssertEqual(try route(["run", "--privileged", "--", "alpine", "sh"]).route,
+                       .container(["run", "--cap-add", "ALL", "--read-only-path", "NONE", "--masked-path", "NONE", "--", "alpine", "sh"]))
+        // A short-flag group ending in a value option keeps its value, so later Arca flags are still read.
+        XCTAssertEqual(try route(["run", "-dp", "8080:80", "--size", "tiny", "nginx"]).route,
+                       .container(["run", "-dp", "8080:80", "--cpus", "1", "--memory", "512m", "nginx"]))
+        XCTAssertEqual(try route(["run", "-it", "--keep", "alpine"]).route, .container(["run", "-it", "alpine"]))
+
+        // sysctl: slashes become dots, values with spaces are quoted, per-interface keys become all + default.
+        XCTAssertEqual(try RunFlags.sysctlArguments("net/core/somaxconn=1024").0, ["--kernel-arg", "sysctl.net.core.somaxconn=1024"])
+        XCTAssertEqual(try RunFlags.sysctlArguments("net.ipv4.ping_group_range=0 2147483647").0,
+                       ["--kernel-arg", "sysctl.net.ipv4.ping_group_range=\"0 2147483647\""])
+        let iface = try RunFlags.sysctlArguments("net.ipv4.conf.eth0.rp_filter=2")
+        XCTAssertEqual(iface.0, ["--kernel-arg", "sysctl.net.ipv4.conf.all.rp_filter=2", "--kernel-arg", "sysctl.net.ipv4.conf.default.rp_filter=2"])
+        XCTAssertNotNil(iface.1)
+        XCTAssertNil(try RunFlags.sysctlArguments("net.ipv4.conf.all.forwarding=1").1)
+        // neigh has no `all` table, only `default`.
+        XCTAssertEqual(try RunFlags.sysctlArguments("net.ipv4.neigh.eth0.gc_stale_time=120").0,
+                       ["--kernel-arg", "sysctl.net.ipv4.neigh.default.gc_stale_time=120"])
+        XCTAssertThrowsError(try RunFlags.sysctlArguments("swappiness=10"))
+        XCTAssertThrowsError(try RunFlags.sysctlArguments("vm.swappiness"))
+        XCTAssertThrowsError(try RunFlags.sysctlArguments("vm.swappiness="))
+        XCTAssertThrowsError(try RunFlags.sysctlArguments("kernel.hostname=a\"b"))
+
+        // pull: only this Mac's platform unless a platform is chosen, all platforms are asked for, or a default exists.
+        XCTAssertEqual(try route(["pull", "alpine"]).route, .container(["image", "pull", "--platform", "linux/arm64", "alpine"]))
+        XCTAssertEqual(try route(["image", "pull", "alpine"]).route, .container(["image", "pull", "--platform", "linux/arm64", "alpine"]))
+        XCTAssertEqual(try route(["i", "pull", "--all-platforms", "alpine"]).route, .container(["i", "pull", "alpine"]))
+        XCTAssertEqual(try route(["pull", "--platform=linux/amd64", "alpine"]).route, .container(["image", "pull", "--platform=linux/amd64", "alpine"]))
+        XCTAssertEqual(try route(["pull", "--arch", "amd64", "alpine"]).route, .container(["image", "pull", "--arch", "amd64", "alpine"]))
+        XCTAssertEqual(try route(["pull", "alpine"], env: ["CONTAINER_DEFAULT_PLATFORM": "linux/amd64"]).route, .container(["image", "pull", "alpine"]))
+        XCTAssertEqual(try route(["pull", "alpine"], CLIDefaults(pullAllPlatforms: true)).route, .container(["image", "pull", "alpine"]))
+        XCTAssertEqual(try route(["image", "list"]).route, .container(["image", "list"]))
+        XCTAssertEqual(PullPolicy.appArguments(reference: "redis:7", defaults: CLIDefaults(), hostArchitecture: "amd64"),
+                       ["image", "pull", "--platform", "linux/amd64", "redis:7"])
+        XCTAssertEqual(PullPolicy.appPlatform(defaults: CLIDefaults(), hostArchitecture: "arm64"), "linux/arm64")
+        XCTAssertNil(PullPolicy.appPlatform(defaults: CLIDefaults(pullAllPlatforms: true)))
+
+        // Everything else goes to container unchanged.
+        XCTAssertEqual(try route(["logs", "-f", "web"]).route, .container(["logs", "-f", "web"]))
+        XCTAssertEqual(try route([]).route, .help)
+        XCTAssertEqual(try route(["-q"]).route, .help)
+        XCTAssertEqual(try route(["help", "run"]).route, .container(["help", "run"]))
+        XCTAssertEqual(try route(["--version"]).route, .version)
+        XCTAssertEqual(try route(["docker", "build", "."]).route, .docker(["build", "."]))
+        XCTAssertTrue(try route(["-q", "ls"]).globals.quiet)
+
+        // prune options and durations.
+        XCTAssertEqual(try route(["prune"]).route, .prune(PruneOptions(containers: true)))
+        XCTAssertEqual(try route(["prune", "--help"]).route, .help)
+        // --all leaves volumes to an explicit --volumes; --older-than always includes containers; -n works after prune too.
+        XCTAssertEqual(try PruneOptions.parse(["--all", "--older-than", "7d", "-f"]),
+                       PruneOptions(containers: true, images: true, buildCache: true, olderThan: 7 * 86_400, force: true))
+        XCTAssertEqual(try PruneOptions.parse(["--older-than=12h", "--images"]), PruneOptions(containers: true, images: true, olderThan: 12 * 3600))
+        let dryPrune = try route(["prune", "-n", "--volumes"])
+        XCTAssertTrue(dryPrune.globals.dryRun); XCTAssertEqual(dryPrune.route, .prune(PruneOptions(volumes: true)))
+        XCTAssertThrowsError(try PruneOptions.parse(["--everything"]))
+        XCTAssertThrowsError(try PruneOptions.parse(["--older-than", "soon"]))
+        XCTAssertEqual(PruneOptions.parseDuration("2w"), 1_209_600)
+        XCTAssertEqual(PruneOptions.parseDuration("30m"), 1800)
+        XCTAssertNil(PruneOptions.parseDuration("7")); XCTAssertNil(PruneOptions.parseDuration("0d"))
+
+        // Defaults: app preferences, then ARCA_PLATFORM / ARCA_RM overrides; bad presets fall back to the built-in ones.
+        let presets = String(decoding: try JSONEncoder().encode([SizePreset(name: "gpu", cpus: 6, memory: "12g")]), as: UTF8.self)
+        let loaded = CLIDefaults.load({ ["cliPullAllPlatforms": true, "cliSizePresets": presets][$0] }, environment: ["ARCA_RM": "1"])
+        XCTAssertEqual(loaded, CLIDefaults(pullAllPlatforms: true, removeWhenStopped: true, sizePresets: [SizePreset(name: "gpu", cpus: 6, memory: "12g")]))
+        let overridden = CLIDefaults.load({ ["cliPullAllPlatforms": true, "cliRemoveWhenStopped": true, "cliSizePresets": "[{\"name\":\"Bad Name\",\"cpus\":1,\"memory\":\"1g\"}]"][$0] },
+                                          environment: ["ARCA_PLATFORM": "native", "ARCA_RM": "no"])
+        XCTAssertEqual(overridden, CLIDefaults())
+        XCTAssertNil(SizePreset(name: "tiny", cpus: 1, memory: "512m").problem)
+        XCTAssertNotNil(SizePreset(name: "tiny", cpus: 1, memory: "512").problem)
+        XCTAssertNotNil(SizePreset(name: "tiny", cpus: 0, memory: "1g").problem)
+
+        // The CLI binary and the old helper both count as Arca's own links; an arca link installs like docker's.
+        XCTAssertTrue(DockerCommand.isArcaExecutable("/Applications/Arca.app/Contents/MacOS/" + DockerCommand.helperName))
+        XCTAssertTrue(DockerCommand.isArcaExecutable("/Applications/Arca.app/Contents/MacOS/arca-docker"))
+        XCTAssertTrue(DockerCommand.isArcaExecutable("/Applications/Harbor.app/Contents/MacOS/harbor-docker"))
+        XCTAssertTrue(DockerCommand.isLegacy("/Applications/Harbor.app/Contents/MacOS/harbor-docker"))
+        XCTAssertFalse(DockerCommand.isLegacy("/Applications/Arca.app/Contents/MacOS/" + DockerCommand.helperName))
+        XCTAssertFalse(DockerCommand.isArcaExecutable("/usr/local/bin/docker"))
+        XCTAssertEqual(DockerCommand.installTarget(name: "arca", home: "/Users/me", isWritableFolder: { _ in true },
+                                                   linkTarget: { _ in nil }, exists: { _ in false }), "/opt/homebrew/bin/arca")
+    }
+
+    func testPrunePlanAndContainerResourceDefaults() throws {
+        var webDetails = ContainerDetails()
+        webDetails.mounts = [.init(kind: "volume", source: "pgdata", destination: "/data", readOnly: false)]
+        var seedDetails = ContainerDetails()
+        seedDetails.mounts = [.init(kind: "volume", source: "seed-data", destination: "/seed", readOnly: false)]
+        let containers: [ContainerRow] = [
+            ContainerRow(id: "web", name: "web", image: "web-api:dev", state: "running", status: "2 CPU", ports: "", details: webDetails),
+            ContainerRow(id: "job-old", name: "job-old", image: "web-api:dev", state: "stopped", status: "1 CPU", ports: ""),
+            ContainerRow(id: "job-seed", name: "job-seed", image: "postgres:17", state: "stopped", status: "1 CPU", ports: "", details: seedDetails),
+        ]
+        let volumes: [VolumeRecord] = [
+            VolumeRecord(name: "pgdata", driver: "local", usedBytes: 1_200_000_000),
+            VolumeRecord(name: "seed-data", driver: "local", usedBytes: 300_000_000),
+            VolumeRecord(name: "scratch", driver: "local", usedBytes: 40_000_000),
+        ]
+        let images: [ImageRow] = [
+            ImageRow(reference: "web-api:dev", repository: "web-api", tag: "dev", digest: "sha256:111", size: "182 MB", sizeBytes: 182_000_000),
+            ImageRow(reference: "postgres:17", repository: "postgres", tag: "17", digest: "sha256:222", size: "438 MB", sizeBytes: 438_000_000),
+            ImageRow(reference: "golang:1.23", repository: "golang", tag: "1.23", digest: "sha256:555", size: "812 MB", sizeBytes: 812_000_000),
+            ImageRow(reference: "web-api@sha256:7c90e1f4ab21", repository: "web-api", tag: "<none>", digest: "sha256:7c90e1f4ab21", size: "176 MB", sizeBytes: 176_000_000),
+        ]
+        let builder = BuilderStatus(id: "buildkit", state: "running", image: "ghcr.io/apple/container-builder-shim/builder:0.13.3")
+        let overview = DiskOverview.build(diskUsage: nil, containers: containers, volumes: volumes, images: images, clusters: [], machines: [],
+                                          builder: builder, bundleSizes: ["web": 200_000_000, "job-old": 150_000_000, "job-seed": 50_000_000,
+                                                                          "buildkit": 900_000_000], hostDisk: nil)
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+
+        // Default: stopped containers, plus dangling images through image prune.
+        let basic = PrunePlan.make(overview: overview, containers: containers, volumes: volumes, options: PruneOptions(containers: true), lastActive: [:], now: now)
+        XCTAssertEqual(basic.commands, [["delete", "job-old", "job-seed"], ["image", "prune"]])
+        XCTAssertTrue(basic.report().contains("Stopped containers (2"))
+        XCTAssertFalse(basic.commands.contains { $0.contains("--all") })
+
+        // Everything: volumes only the deleted containers mounted and images only they used go too; never `prune` or `--all`.
+        let all = PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
+                                 options: try PruneOptions.parse(["--all", "--volumes"]), lastActive: [:], now: now)
+        XCTAssertEqual(all.commands.first, ["delete", "job-old", "job-seed"])
+        XCTAssertEqual(Set(all.commands[1]), Set(["volume", "delete", "seed-data", "scratch"]))
+        XCTAssertEqual(all.commands[2], ["image", "delete", "golang:1.23", "postgres:17"])
+        XCTAssertEqual(Array(all.commands.suffix(2)), [["image", "prune"], ["builder", "delete", "--force"]])
+        XCTAssertFalse(all.commands.contains(["prune"]))
+
+        // --older-than keeps recently active stopped containers, and with them their volumes and images.
+        let lastActive = ["job-old": now.addingTimeInterval(-10 * 86_400), "job-seed": now.addingTimeInterval(-86_400)]
+        let aged = PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
+                                  options: PruneOptions(containers: true, images: true, volumes: true, olderThan: 7 * 86_400),
+                                  lastActive: lastActive, now: now)
+        XCTAssertEqual(aged.commands, [["delete", "job-old"], ["volume", "delete", "scratch"], ["image", "delete", "golang:1.23"], ["image", "prune"]])
+        XCTAssertEqual(aged.keptRecent, ["job-seed"])
+        XCTAssertTrue(aged.report().contains("Kept, active more recently"))
+        // --all alone keeps every volume.
+        XCTAssertFalse(PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
+                                      options: try PruneOptions.parse(["--all"]), lastActive: [:], now: now)
+            .commands.contains { $0.starts(with: ["volume"]) })
+        // A cluster sharing the image store (or an unreadable cluster list) keeps every image, dangling ones too.
+        XCTAssertNil(PrunePlan.imageHold(clusters: []))
+        XCTAssertNil(PrunePlan.imageHold(clusters: [ClusterRecord(name: "dev", kubernetesVersion: "v1.35.5", state: .running, nodes: [])]))
+        XCTAssertNotNil(PrunePlan.imageHold(clusters: nil))
+        let hold = PrunePlan.imageHold(clusters: [ClusterRecord(name: "dev", kubernetesVersion: "v1.35.5", sharedImageStore: true, state: .running, nodes: [])])
+        XCTAssertNotNil(hold)
+        let held = PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
+                                  options: try PruneOptions.parse(["--all"]), lastActive: [:], imageHold: hold, now: now)
+        XCTAssertEqual(held.commands, [["delete", "job-old", "job-seed"], ["builder", "delete", "--force"]])
+        XCTAssertTrue(held.report().contains("Images kept: cluster dev shares"))
+        XCTAssertTrue(PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
+                                     options: PruneOptions(volumes: true), lastActive: [:], imageHold: hold, now: now).notes.isEmpty)
+        // Dangling images go with containers or images only, not with --volumes or --build-cache alone.
+        XCTAssertEqual(PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
+                                      options: PruneOptions(buildCache: true), lastActive: [:], now: now).commands,
+                       [["builder", "delete", "--force"]])
+        // A container without any known activity date is never old enough.
+        XCTAssertEqual(PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
+                                      options: PruneOptions(containers: true, olderThan: 60), lastActive: [:], now: now).keptRecent.count, 2)
+
+        // [container] cpus/memory in config.toml: read, write back without touching other lines, refuse other spellings.
+        let toml = "# mine\n[container]\ncpus = 2 # two\n\n[container.dns]\ndomain = \"corp\"\n"
+        XCTAssertEqual(try ContainerResourceDefaults.read(toml: toml), .init(cpus: 2))
+        let written = try ContainerResourceDefaults.applied(.init(cpus: 2, memory: "512m"), to: toml)
+        XCTAssertEqual(written, "# mine\n[container]\ncpus = 2\nmemory = \"512m\"\n\n[container.dns]\ndomain = \"corp\"\n")
+        XCTAssertEqual(try ContainerResourceDefaults.read(toml: written), .init(cpus: 2, memory: "512m"))
+        XCTAssertEqual(try ContainerResourceDefaults.applied(.init(), to: written), "# mine\n[container]\n\n[container.dns]\ndomain = \"corp\"\n")
+        XCTAssertEqual(try ContainerResourceDefaults.applied(.init(memory: "2g"), to: ""), "[container]\nmemory = \"2g\"\n")
+        XCTAssertEqual(try ContainerResourceDefaults.applied(.init(cpus: 1), to: "[build]\ndebug = true\n"),
+                       "[build]\ndebug = true\n\n[container]\ncpus = 1\n")
+        XCTAssertEqual(try ContainerResourceDefaults.read(toml: "[container]\nmemory = '1gb'\n"), .init(memory: "1gb"))
+        XCTAssertThrowsError(try ContainerResourceDefaults.read(toml: "container.cpus = 2\n"))
+        XCTAssertThrowsError(try ContainerResourceDefaults.read(toml: "[container]\ncpus = \"2\"\n"))
+        XCTAssertThrowsError(try ContainerResourceDefaults.read(toml: "[container]\nmemory = 1\n"))
+        XCTAssertThrowsError(try ContainerResourceDefaults.applied(.init(memory: "1024"), to: ""))
+        XCTAssertNil(ContainerResourceDefaults.problem(cpus: "", memory: ""))
+        XCTAssertNil(ContainerResourceDefaults.problem(cpus: "8", memory: "2GiB"))
+        XCTAssertNotNil(ContainerResourceDefaults.problem(cpus: "0", memory: ""))
+        XCTAssertNotNil(ContainerResourceDefaults.problem(cpus: "", memory: "2 g"))
+        XCTAssertEqual(ContainerResourceDefaults.inUse(properties: #"{"container":{"cpus":4,"memory":"1gb"},"build":{"debug":false}}"#),
+                       .init(cpus: 4, memory: "1gb"))
+        XCTAssertEqual(ContainerResourceDefaults.inUse(properties: "{}"), .init())
     }
 
     func testSwitchboardCrispHelpers() throws {
@@ -2033,6 +2239,12 @@ final class ArcaCoreTests {
         // 2) Flush and verify persistence by reopening the SQLite file from a new StatsDatabase instance.
         await db.flush(retention: .sevenDays, now: now)
         XCTAssertEqual(await db.autoVacuumMode(), 2) // PRAGMA auto_vacuum = INCREMENTAL
+        // `arca prune --older-than` reads each container's last activity read-only while the app keeps the file open.
+        let activity = StatsDatabase.lastActivity(url: dbURL)
+        XCTAssertEqual(Set(activity.keys), ["web-api", "cluster-dev-worker-1"])
+        let webLast = activity["web-api"]?.timeIntervalSince1970 ?? 0
+        XCTAssertTrue(webLast >= baseMinute.addingTimeInterval(54).timeIntervalSince1970 && webLast <= now.addingTimeInterval(60).timeIntervalSince1970)
+        XCTAssertTrue(StatsDatabase.lastActivity(url: tempDir.appendingPathComponent("missing.sqlite")).isEmpty)
         let counts = await db.tierRowCounts()
         XCTAssertEqual(counts.raw, 11)
         XCTAssertGreaterThan(counts.m1, 0)
@@ -3776,6 +3988,8 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testSwitchboardColumnLayout()
         try suite.testDockerBuildCommandLines()
         try suite.testDockerCommandRoutes()
+        try suite.testArcaCLIRoutesAndRunFlags()
+        try suite.testPrunePlanAndContainerResourceDefaults()
         suite.testInspectSearchAndJSONPath()
         try suite.testStatsHistoryCoreLogic()
         try await suite.testStatsSourceAbstraction()
@@ -3794,6 +4008,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testPreparedStatsSeriesFilteringScalesAndEvents()
         suite.testDeckTabsCloseWhenResourcesAreGone()
         try suite.testLegacyHarborMigration()
-        print("PASS: 61 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
+        print("PASS: 63 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
     }
 }

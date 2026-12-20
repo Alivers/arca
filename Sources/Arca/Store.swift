@@ -315,6 +315,8 @@ struct SlowRefreshScope: OptionSet {
     private(set) var dnsDefaults = ContainerDNSDefaults()
     /// `[build] debug` as the running engine read it: every builder starts with debug endpoints.
     private(set) var builderDebugDefault = false
+    /// `[container] cpus`/`memory` the running engine uses (`system property list`); nil fields while unknown.
+    private(set) var containerResourceDefaults = ContainerResourceDefaults.Values()
     private(set) var systemStatus: SystemStatusInfo?
     private(set) var diskUsage: SystemDiskUsage?
     private(set) var bundleSizes: [String: Int64] = [:]
@@ -866,7 +868,8 @@ struct SlowRefreshScope: OptionSet {
 
     var commandContext: SwitchboardCommandParser.Context {
         SwitchboardCommandParser.Context(containers: containers, clusters: clusters, machines: machines,
-                                         buildFolder: buildDraftFolder, recentBuilds: recentBuilds)
+                                         buildFolder: buildDraftFolder, recentBuilds: recentBuilds,
+                                         pullPlatform: PullPolicy.appPlatform(defaults: CLIDefaults.load(), environment: ProcessInfo.processInfo.environment))
     }
 
     var parsedCommand: SwitchboardCommandParser.Parsed? {
@@ -2179,6 +2182,8 @@ struct SlowRefreshScope: OptionSet {
             if dnsDefaults != parsed { dnsDefaults = parsed }
             let debug = BuilderDebugDefault.inUse(properties: propJSON)
             if builderDebugDefault != debug { builderDebugDefault = debug }
+            let resources = ContainerResourceDefaults.inUse(properties: propJSON)
+            if containerResourceDefaults != resources { containerResourceDefaults = resources }
         }
         if let vmJSON, let parsed = try? MachineRecord.parseJSON(vmJSON) {
             pass.machines = Set(parsed.map(\.name))
@@ -2583,7 +2588,9 @@ struct SlowRefreshScope: OptionSet {
     }
 
     func pull(_ reference: String) {
-        perform("Pull \(reference)", command: config.nativeCommand(["image", "pull", reference]), subject: "image " + reference, timeout: 1800, target: .image(reference))
+        // Only this Mac's platform unless Settings → Terminal says otherwise: an unqualified pull fetches every one.
+        let args = PullPolicy.appArguments(reference: reference, defaults: CLIDefaults.load(), environment: ProcessInfo.processInfo.environment)
+        perform("Pull \(reference)", command: config.nativeCommand(args), subject: "image " + reference, timeout: 1800, target: .image(reference))
     }
     func delete(_ image: ImageRow) {
         perform("Delete \(image.reference)", command: config.nativeCommand(["image", "delete", image.reference]), subject: "image " + image.reference)
