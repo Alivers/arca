@@ -1190,7 +1190,6 @@ struct SlowRefreshScope: OptionSet {
 
         if let netJSON, let parsed = try? NetworkRecord.parseJSON(netJSON), networks != parsed {
             networks = parsed
-            rebuildTopology()
         }
         if let volJSON, let parsed = try? VolumeRecord.parseJSON(volJSON) {
             let withUsage = await Task.detached(priority: .utility) {
@@ -1287,7 +1286,7 @@ struct SlowRefreshScope: OptionSet {
         var nextMetrics = liveMetrics
         for stat in rows {
             let cpu = stat.cpuPercent
-            let mem = stat.memoryUsageBytes ?? 0
+            let mem = stat.memoryUsageBytes ?? nextMetrics[stat.id]?.memoryBytes ?? 0
             var hist = nextMetrics[stat.id]?.history ?? []
             if let cpu {
                 hist.append(cpu)
@@ -1504,11 +1503,8 @@ struct SlowRefreshScope: OptionSet {
     }
 
     private func rebuildTopology() {
-        var subnets: [String: String] = [:]
-        for net in networks where !net.subnet.isEmpty { subnets[net.name] = net.subnet }
         let next = TopologyGraph.build(
             containers: containers,
-            networkSubnets: subnets,
             markedAgentIDs: markedAgentIDs,
             takenOverIDs: takenOverIDs,
             snapshots: takeoverSnapshots
@@ -1974,8 +1970,6 @@ struct SlowRefreshScope: OptionSet {
     /// Runs a fault's fix from the header's `N issues` menu.
     func runFaultAction(_ action: SwitchboardFault.FixAction) {
         switch action {
-        case .startEngine:
-            startEngine()
         case .openEngineModal:
             present(.engine)
         case .focusLogs(let target):
@@ -1984,8 +1978,6 @@ struct SlowRefreshScope: OptionSet {
             focus(target, subTab: .inspect, forceTrace: true)
         case .writeKubeconfig(let cluster):
             writeKubeconfig(cluster: cluster)
-        case .restartContainer(let id):
-            if let ctr = containers.first(where: { $0.id == id }) { restart(ctr) }
         case .refresh:
             Task { await refresh(slowScope: .all) }
         }
