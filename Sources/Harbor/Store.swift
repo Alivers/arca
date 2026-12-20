@@ -196,7 +196,11 @@ enum Preference {
     static let lastVisit = "lastVisitDate"
     static let buildFolder = "buildFolder"
     static let recentBuilds = "recentBuilds"
+    static let statsRetention = "statsRetention"
     static func enabled(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+    static var currentStatsRetention: StatsRetention {
+        UserDefaults.standard.string(forKey: statsRetention).flatMap(StatsRetention.init(rawValue:)) ?? .sevenDays
+    }
 }
 
 /// One user-triggered command (or short sequence of commands) and its output.
@@ -250,6 +254,8 @@ struct SlowRefreshScope: OptionSet {
     private(set) var systemStatus: SystemStatusInfo?
     private(set) var diskUsage: SystemDiskUsage?
     private(set) var liveMetrics: [String: ContainerMetricSample] = [:]
+    private(set) var statsHistoryRevision = 0
+    var statsRetention: StatsRetention = Preference.currentStatsRetention
 
     private(set) var imageError: String?
     private(set) var imageWarning: String?
@@ -375,12 +381,18 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored var lastUpdateCheck = UserDefaults.standard.object(forKey: Preference.lastUpdateCheck) as? Date ?? .distantPast
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var toastToken = 0
+    @ObservationIgnored private let statsDatabase: StatsDatabase?
 
     init() {
         config = UserDefaults.standard.data(forKey: "runtime").flatMap { try? JSONDecoder().decode(RuntimeConfig.self, from: $0) } ?? RuntimeConfig()
+        statsDatabase = SnapshotMode.isSampleMode ? nil : StatsDatabase()
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.jobs.forEach { $0.cancel() } }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.jobs.forEach { $0.cancel() }
+                self.statsDatabase?.flushSynchronouslyForTermination(retention: self.statsRetention)
+            }
         })
         observers.append(center.addObserver(forName: NSApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -910,10 +922,20 @@ struct SlowRefreshScope: OptionSet {
         var rows = containers, listFailure: String?
         do { rows = try NativeParser.containers(output) } catch { listFailure = error.localizedDescription }
 
-        // Background menu-bar polling reads ONLY engine state and the container list; all other reads resume on window activation.
+        // Background menu-bar polling reads engine state, the container list, and one batched stats sample for history;
+        // all other auxiliary reads resume immediately on window activation.
         if !tier.readsAuxiliaryResources {
             skippedAuxiliaryInBackground = true
             apply(.running, snapshot, containers: rows, containerError: listFailure, preserveImages: true)
+            if statsRetention.isEnabled {
+                let runningIDs = rows.filter(\.running).map(\.id)
+                if !runningIDs.isEmpty,
+                   let statsJSON = try? await Runner.checked(snapshot.nativeCommand(["stats", "--format", "json", "--no-stream"] + runningIDs), timeout: 12),
+                   config == snapshot,
+                   let statRows = try? NativeParser.stats(statsJSON) {
+                    await recordStatsRows(statRows, at: Date())
+                }
+            }
             return
         }
 
@@ -1050,8 +1072,18 @@ struct SlowRefreshScope: OptionSet {
         async let volOut = try? Runner.checked(snapshot.nativeCommand(["volume", "list", "--format", "json"]), timeout: 10)
         async let cluOut = try? Runner.checked(snapshot.nativeCommand(["cluster", "list", "--format", "json"]), timeout: 10)
 
-        let runningIDs = containers.filter(\.running).map(\.id)
-        async let statsOut: String? = runningIDs.isEmpty ? nil : (try? Runner.checked(snapshot.nativeCommand(["stats", "--format", "json", "--no-stream"] + runningIDs), timeout: 12))
+        var seenIDs = Set<String>()
+        var runningIDs: [String] = []
+        for c in containers where c.running && seenIDs.insert(c.id).inserted {
+            runningIDs.append(c.id)
+        }
+        for clu in clusters {
+            for node in clu.nodes where node.running && seenIDs.insert(node.name).inserted {
+                runningIDs.append(node.name)
+            }
+        }
+        let statsTargetIDs = runningIDs
+        async let statsOut: String? = statsTargetIDs.isEmpty ? nil : (try? Runner.checked(snapshot.nativeCommand(["stats", "--format", "json", "--no-stream"] + statsTargetIDs), timeout: 12))
 
         let (netJSON, volJSON, cluJSON, statsJSON) = await (netOut, volOut, cluOut, statsOut)
         guard config == snapshot else { return }
@@ -1067,17 +1099,102 @@ struct SlowRefreshScope: OptionSet {
             clusters = parsed
         }
         if let statsJSON, let rows = try? NativeParser.stats(statsJSON) {
-            var nextMetrics = liveMetrics
-            for stat in rows {
-                let cpu = stat.cpuPercent ?? 0
-                let mem = stat.memoryUsageBytes ?? 0
-                var hist = nextMetrics[stat.id]?.history ?? []
-                hist.append(cpu)
-                if hist.count > 12 { hist.removeFirst(hist.count - 12) }
-                nextMetrics[stat.id] = ContainerMetricSample(cpuPercent: cpu, memoryBytes: mem, history: hist)
-            }
-            if liveMetrics != nextMetrics { liveMetrics = nextMetrics }
+            await recordStatsRows(rows, at: Date())
         }
+    }
+
+    private func recordStatsRows(_ rows: [ContainerStats], at timestamp: Date) async {
+        guard !rows.isEmpty else { return }
+        var nextMetrics = liveMetrics
+        for stat in rows {
+            let cpu = stat.cpuPercent ?? 0
+            let mem = stat.memoryUsageBytes ?? 0
+            var hist = nextMetrics[stat.id]?.history ?? []
+            hist.append(cpu)
+            if hist.count > 12 { hist.removeFirst(hist.count - 12) }
+            nextMetrics[stat.id] = ContainerMetricSample(cpuPercent: cpu, memoryBytes: mem, history: hist)
+        }
+        if liveMetrics != nextMetrics { liveMetrics = nextMetrics }
+
+        if statsRetention.isEnabled, let statsDatabase {
+            let samples = rows.map { StatsSample(from: $0, at: timestamp) }
+            await statsDatabase.record(samples, retention: statsRetention, now: timestamp)
+            statsHistoryRevision += 1
+        }
+    }
+
+    // MARK: Persistent Stats History API
+
+    func setStatsRetention(_ retention: StatsRetention) {
+        statsRetention = retention
+        UserDefaults.standard.set(retention.rawValue, forKey: Preference.statsRetention)
+        guard let statsDatabase else { return }
+        Task {
+            await statsDatabase.applyRetention(retention)
+            statsHistoryRevision += 1
+        }
+    }
+
+    func clearStatsHistory() async {
+        guard let statsDatabase else { return }
+        await statsDatabase.clearAll()
+        statsHistoryRevision += 1
+        showToast("Cleared stats history")
+    }
+
+    func statsDatabaseSizeBytes() async -> Int64 {
+        guard let statsDatabase else { return 0 }
+        return await statsDatabase.databaseSizeBytes()
+    }
+
+    func queryStatsHistory(
+        containerID: String,
+        range: StatsTimeRange,
+        cpuCores: Int? = nil,
+        memoryLimitBytes: UInt64? = nil
+    ) async -> StatsSeries {
+        if SnapshotMode.isSampleMode {
+            return SnapshotSampleData.statsSeries(
+                containerID: containerID,
+                range: range,
+                cpuCores: cpuCores,
+                memoryLimitBytes: memoryLimitBytes
+            )
+        }
+        guard let statsDatabase else { return .empty(range: range) }
+        return await statsDatabase.query(containerID: containerID, range: range)
+    }
+
+    func latestStatsTimestamp(containerID: String) async -> Date? {
+        if SnapshotMode.isSampleMode {
+            return SnapshotSampleData.latestStatsTimestamp(containerID: containerID)
+        }
+        guard let statsDatabase else { return nil }
+        return await statsDatabase.latestTimestamp(containerID: containerID)
+    }
+
+    func recentRawStatsSamples(containerID: String, seconds: TimeInterval = StatsTimeRange.live.duration) async -> [StatsSample] {
+        guard !SnapshotMode.isSampleMode, let statsDatabase else { return [] }
+        return await statsDatabase.recentRawSamples(containerID: containerID, within: seconds)
+    }
+
+    func configuredCPUs(for target: SwitchboardResourceID) -> Int? {
+        switch target {
+        case .container(let id):
+            guard let c = containers.first(where: { $0.id == id }) else { return nil }
+            return c.details?.cpus ?? StatsHistory.parseCPUs(from: c.status)
+        case .clusterNode(_, let nodeName):
+            return clusterNodeSpecs[nodeName].flatMap(StatsHistory.parseCPUs(from:))
+        default:
+            return nil
+        }
+    }
+
+    func configuredMemoryLimitBytes(for target: SwitchboardResourceID) -> UInt64? {
+        if case .container(let id) = target {
+            return containers.first(where: { $0.id == id })?.details?.memoryLimitBytes
+        }
+        return nil
     }
 
     /// Slow 45 s / on-demand reads: `system df`, `system status`, registries, DNS, properties, builder, Linux machines,

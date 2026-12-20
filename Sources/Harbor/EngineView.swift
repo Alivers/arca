@@ -601,6 +601,8 @@ struct SettingsView: View {
                 }
             }
 
+            StatsHistorySection()
+
             DockerHelperSection()
 
             SBFormSection(
@@ -686,6 +688,71 @@ private struct PathField: View {
         let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
         if FileManager.default.fileExists(atPath: parent.path) { panel.directoryURL = parent }
         if panel.runModal() == .OK, let url = panel.url { path = url.path }
+    }
+}
+
+/// Settings → Stats history: retention period (Off / 1 day / 7 days / 30 days) and Clear stats history.
+private struct StatsHistorySection: View {
+    @Environment(Store.self) private var store
+    @AppStorage(Preference.statsRetention) private var retentionRaw = StatsRetention.sevenDays.rawValue
+    @ViewState<Int64> private var storedBytes: Int64 = 0
+    @ViewState<Bool> private var confirmClear = false
+    @ViewState<Bool> private var clearing = false
+
+    private var retention: StatsRetention {
+        StatsRetention(rawValue: retentionRaw) ?? .sevenDays
+    }
+
+    var body: some View {
+        SBFormSection(
+            title: "Stats history",
+            footer: "Recorded during Harbor's normal polling while running (every 6 s when active, every 30 s in the background when the menu bar extra is shown). Raw samples keep 1 hour; older data is rolled up into 1-minute buckets."
+        ) {
+            HStack {
+                Text("Keep stats history").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                Spacer()
+                SBSegmentedGroup(spacing: 1) {
+                    ForEach(StatsRetention.allCases) { option in
+                        SBSegmentButton(label: option.label, active: retention == option) {
+                            retentionRaw = option.rawValue
+                            store.setStatsRetention(option)
+                        }
+                    }
+                }
+            }
+            Rectangle().fill(Color.sbHairline).frame(height: 1)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Stored history").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Text(storedBytes > 0 ? "\(SystemDiskUsage.formatCompact(storedBytes)) on disk" : "No stored history")
+                        .font(SBFont.secondary)
+                        .foregroundStyle(Color.sbInk2)
+                }
+                Spacer()
+                Button(clearing ? "Clearing…" : "Clear stats history") {
+                    confirmClear = true
+                }
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .disabled(clearing)
+            }
+        }
+        .task(id: store.statsHistoryRevision) {
+            storedBytes = await store.statsDatabaseSizeBytes()
+        }
+        .alert("Clear stats history?", isPresented: $confirmClear) {
+            Button("Cancel", role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
+            Button("Clear history") {
+                clearing = true
+                Task {
+                    await store.clearStatsHistory()
+                    storedBytes = await store.statsDatabaseSizeBytes()
+                    clearing = false
+                }
+            }
+        } message: {
+            Text("Deletes all saved CPU, memory, network, and process history for all containers and cluster nodes.")
+        }
     }
 }
 
