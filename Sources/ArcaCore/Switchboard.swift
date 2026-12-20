@@ -595,6 +595,8 @@ public enum SwitchboardResourceID: Hashable, Sendable, Identifiable {
     case volume(String)
     case image(String)
     case unusedImages
+    /// A compose project (`arca up`), by its project name.
+    case stack(String)
 
     public var id: String {
         switch self {
@@ -610,6 +612,7 @@ public enum SwitchboardResourceID: Hashable, Sendable, Identifiable {
         case .volume(let name): "vol:\(name)"
         case .image(let ref): "img:\(ImageReference.canonical(ref))"
         case .unusedImages: "img:unused-group"
+        case .stack(let name): "stk:\(name)"
         }
     }
 
@@ -626,6 +629,7 @@ public enum SwitchboardResourceID: Hashable, Sendable, Identifiable {
         case .machine: "VM"
         case .volume: "VOL"
         case .image, .unusedImages: "IMG"
+        case .stack: "STK"
         }
     }
 
@@ -645,13 +649,14 @@ public enum SwitchboardResourceID: Hashable, Sendable, Identifiable {
             let p = ImageReference.displayParts(ref, digest: "")
             return p.badge.isEmpty ? p.name : (p.isDigestBadge ? p.name : "\(p.name):\(p.badge)")
         case .unusedImages: return "unused images"
+        case .stack(let name): return name
         }
     }
 
     public var hasLiveLogs: Bool {
         switch self {
         case .container, .clusterNode, .machine, .engine, .builder, .cluster: true
-        case .dns, .registry, .network, .volume, .image, .unusedImages: false
+        case .dns, .registry, .network, .volume, .image, .unusedImages, .stack: false
         }
     }
 
@@ -675,6 +680,9 @@ public enum SwitchboardResourceID: Hashable, Sendable, Identifiable {
             return [.logsExec, .overview, .inspect]
         case .volume, .image, .unusedImages, .network, .dns, .registry:
             return [.overview, .inspect]
+        case .stack:
+            // Shown as Topology, Logs (all services merged) and compose.yaml.
+            return [.overview, .logsExec, .inspect]
         }
     }
 }
@@ -1056,6 +1064,24 @@ public enum SwitchboardTrace {
                     }
                 }
             }
+        }
+
+        // Compose stacks: the services, networks and volumes `arca up` labelled with the project.
+        for ctr in containers {
+            guard let labels = ctr.details?.labels, let project = labels[ComposeLabels.project], !project.isEmpty else { continue }
+            names[.stack(project)] = project
+            let service = labels[ComposeLabels.service] ?? ctr.name
+            edges.append(Edge(from: .stack(project), to: .container(ctr.id), forward: "service \(service)", reverse: "stack \(project)"))
+        }
+        for net in networks {
+            guard let project = net.labels[ComposeLabels.project], !project.isEmpty else { continue }
+            names[.stack(project)] = project
+            edges.append(Edge(from: .stack(project), to: .network(net.name), forward: "network", reverse: "stack \(project)"))
+        }
+        for vol in volumes {
+            guard let project = vol.labels[ComposeLabels.project], !project.isEmpty else { continue }
+            names[.stack(project)] = project
+            edges.append(Edge(from: .stack(project), to: .volume(vol.name), forward: "volume", reverse: "stack \(project)"))
         }
 
         // Shared volume peer links
@@ -2522,7 +2548,15 @@ public struct SwitchboardVisualContext: Equatable, Sendable {
     }
 
     public func networkState(name: String, memberContainerIDs: [String]) -> SwitchboardNetworkVisualState {
-        let netID = SwitchboardResourceID.network(name)
+        groupState(.network(name), memberContainerIDs: memberContainerIDs)
+    }
+
+    /// A compose stack's header in Column 01: same rules as a network header.
+    public func stackState(name: String, memberContainerIDs: [String]) -> SwitchboardNetworkVisualState {
+        groupState(.stack(name), memberContainerIDs: memberContainerIDs)
+    }
+
+    private func groupState(_ netID: SwitchboardResourceID, memberContainerIDs: [String]) -> SwitchboardNetworkVisualState {
         let netTraced = trace?.origin == netID || trace?.relations[netID] != nil
         let netSelected = focusedTarget == netID
         let childTraced = memberContainerIDs.contains { cid in

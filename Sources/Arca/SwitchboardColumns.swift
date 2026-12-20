@@ -266,6 +266,11 @@ private struct NetworksContainersColumn: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
+                    // Compose stacks first: their services and networks show here instead of in the network groups.
+                    ForEach(visibleStacks) { stack in
+                        StackRailSection(stack: stack, filter: store.containerFilter)
+                    }
+
                     ForEach(visibleNetworks) { net in
                         NetworkRailSection(network: net)
                     }
@@ -275,6 +280,9 @@ private struct NetworksContainersColumn: View {
                             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                         Button("+ New network") { store.present(.createNetwork) }
                             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        Button("+ Compose file") { store.chooseComposeFile() }
+                            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                            .help("Show a compose file as a stack; Up runs arca up -d")
                         Spacer()
                     }
                     .padding(.top, 4)
@@ -288,14 +296,21 @@ private struct NetworksContainersColumn: View {
     }
 
     private var visibleNetworks: [NetworkRecord] {
-        let all = store.effectiveNetworks
+        let all = store.plainNetworks
         if store.containerFilter == .all { return all }
         let filtered = all.filter { !filteredContainers(on: $0.name).isEmpty }
-        return filtered.isEmpty ? all : filtered
+        // Keep the groups when nothing matches anywhere, so the column never goes blank.
+        return filtered.isEmpty && visibleStacks.isEmpty ? all : filtered
+    }
+
+    private var visibleStacks: [ComposeStack] {
+        let all = store.engine.isRunning ? store.composeStacks : []
+        if store.containerFilter == .all { return all }
+        return all.filter { stack in stack.containers.contains { StackRailSection.matches($0, filter: store.containerFilter) } }
     }
 
     private func filteredContainers(on networkName: String) -> [ContainerRow] {
-        store.containers(on: networkName).filter { matchesFilter($0) }
+        store.plainContainers(on: networkName).filter { matchesFilter($0) }
     }
 
     private func matchesFilter(_ c: ContainerRow) -> Bool {
@@ -313,7 +328,7 @@ private struct NetworkRailSection: View {
     let network: NetworkRecord
 
     var body: some View {
-        let allMembers = store.containers(on: network.name)
+        let allMembers = store.plainContainers(on: network.name)
         let members = allMembers.filter(matchesFilter)
         let upInNet = allMembers.filter(\.running).count
         let folded = store.foldedNetworks.contains(network.name)
