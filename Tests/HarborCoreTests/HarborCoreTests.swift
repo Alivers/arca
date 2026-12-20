@@ -1059,11 +1059,14 @@ final class HarborCoreTests {
         XCTAssertNil(offline.builderStatus)
         XCTAssertNil(offline.systemStatus)
 
-        // 3) 30 s background menu-bar poll reads ONLY the container list (engine state + containers).
+        // 3) 30 s background menu-bar poll reads ONLY the container list; 10 s stats run on their own decoupled tier.
         XCTAssertEqual(SwitchboardPollTier.backgroundMenuBar.commandPaths, [["list", "--all", "--format", "json"]])
         XCTAssertFalse(SwitchboardPollTier.backgroundMenuBar.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFast.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFast.commandPaths.contains(["image", "list", "--format", "json"]))
+        XCTAssertFalse(SwitchboardPollTier.activeFast.commandPaths.contains(["stats", "--format", "json", "--no-stream"]))
+        XCTAssertEqual(SwitchboardPollTier.stats.commandPaths, [["stats", "--format", "json", "--no-stream"]])
+        XCTAssertFalse(SwitchboardPollTier.stats.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFull.commandPaths.contains(["system", "df", "--format", "json"]))
         XCTAssertTrue(SwitchboardPollTier.activeFull.commandPaths.contains(["cluster", "list", "--nodes"]))
 
@@ -1497,6 +1500,663 @@ final class HarborCoreTests {
         XCTAssertNil(JSONPath.at(utf16Offset: 2, in: "Engine is not running."))
     }
 
+    func testStatsHistoryCoreLogic() throws {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+
+        // 1) Retention cutoffs, 10 s sampling cadence & collection policy
+        XCTAssertEqual(StatsHistory.sampleIntervalSeconds, 10)
+        XCTAssertEqual(StatsTimeRange.oneHour.bucketStrideSeconds, 10)
+        XCTAssertEqual(StatsTimeRange.oneHour.gapThresholdSeconds, 45)
+        XCTAssertFalse(StatsRetention.off.isEnabled)
+        XCTAssertTrue(StatsRetention.sevenDays.isEnabled)
+        XCTAssertEqual(StatsRetention.oneDay.days, 1)
+        XCTAssertEqual(StatsRetention.sevenDays.days, 7)
+        XCTAssertEqual(StatsRetention.thirtyDays.days, 30)
+        XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rawCutoff(now: now)), 3_600)
+        XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rollupCutoff(now: now)), 7 * 86_400)
+        XCTAssertEqual(StatsRetention.pruneIntervalSeconds, 3_600)
+        XCTAssertFalse(StatsHistory.shouldSample(engineRunning: false, isActive: true, menuBarExtraEnabled: true, retention: .sevenDays))
+        XCTAssertTrue(StatsHistory.shouldSample(engineRunning: true, isActive: true, menuBarExtraEnabled: false, retention: .off))
+        XCTAssertTrue(StatsHistory.shouldSample(engineRunning: true, isActive: false, menuBarExtraEnabled: true, retention: .sevenDays))
+        XCTAssertFalse(StatsHistory.shouldSample(engineRunning: true, isActive: false, menuBarExtraEnabled: true, retention: .off))
+        XCTAssertFalse(StatsHistory.shouldSample(engineRunning: true, isActive: false, menuBarExtraEnabled: false, retention: .sevenDays))
+
+        let runningCtr = ContainerRow(id: "web", name: "web", image: "nginx", state: "running", status: "", ports: "")
+        let stoppedCtr = ContainerRow(id: "job", name: "job", image: "alpine", state: "stopped", status: "", ports: "")
+        let sampleCluster = ClusterRecord(name: "dev", kubernetesVersion: "v1.32.2", state: .degraded, nodes: [
+            .init(name: "dev", roles: ["control-plane"], state: "running"),
+            .init(name: "dev-worker-1", roles: ["worker"], state: "stopped")
+        ])
+        XCTAssertEqual(StatsHistory.targetIDs(containers: [runningCtr, stoppedCtr], clusters: [sampleCluster], includeClusterNodes: true), ["web", "dev"])
+        XCTAssertEqual(StatsHistory.targetIDs(containers: [runningCtr, stoppedCtr], clusters: [sampleCluster], includeClusterNodes: false), ["web"])
+
+        // 2) Rate derivation: normal delta, idle -> 0, counter reset (restart) -> nil, across gap -> nil
+        XCTAssertEqual(StatsHistory.deriveRate(earlier: 1_000, later: 11_000, interval: 10), 1_000)
+        XCTAssertEqual(StatsHistory.deriveRate(earlier: 1_000, later: 1_000, interval: 10), 0)
+        XCTAssertNil(StatsHistory.deriveRate(earlier: 9_000, later: 500, interval: 10))
+        XCTAssertNil(StatsHistory.deriveRate(earlier: 1_000, later: 7_000, interval: 90, maxGap: 60))
+        XCTAssertNil(StatsHistory.deriveRate(earlier: 1_000, later: 7_000, interval: 0))
+        XCTAssertNil(StatsHistory.deriveRate(earlier: nil, later: 7_000, interval: 10))
+
+        // 3) 1-minute rollup with context sample across minute boundary (including block I/O & PIDs)
+        let m0: Int64 = 1_759_999_920 // aligned to 60 s
+        let rawSamples: [StatsSample] = [
+            StatsSample(containerID: "web", timestamp: Date(timeIntervalSince1970: Double(m0) - 6),
+                        cpuPercent: 10, memoryUsageBytes: 100_000_000, memoryLimitBytes: 512_000_000,
+                        networkRxBytes: 10_000, networkTxBytes: 5_000, blockReadBytes: 2_000, blockWriteBytes: 1_000, numProcesses: 10),
+            StatsSample(containerID: "web", timestamp: Date(timeIntervalSince1970: Double(m0)),
+                        cpuPercent: 20, memoryUsageBytes: 120_000_000, memoryLimitBytes: 512_000_000,
+                        networkRxBytes: 16_000, networkTxBytes: 8_000, blockReadBytes: 5_000, blockWriteBytes: 4_000, numProcesses: 12),
+            StatsSample(containerID: "web", timestamp: Date(timeIntervalSince1970: Double(m0) + 6),
+                        cpuPercent: 40, memoryUsageBytes: 160_000_000, memoryLimitBytes: 512_000_000,
+                        networkRxBytes: 28_000, networkTxBytes: 11_000, blockReadBytes: 11_000, blockWriteBytes: 7_000, numProcesses: 16)
+        ]
+        let bucket = try XCTUnwrap(StatsHistory.rollupMinute(containerID: "web", bucketStart: m0, samplesIncludingContext: rawSamples))
+        XCTAssertEqual(bucket.bucketStart, m0)
+        XCTAssertEqual(bucket.sampleCount, 2)
+        XCTAssertEqual(bucket.cpuAvg, 30)
+        XCTAssertEqual(bucket.cpuMax, 40)
+        XCTAssertEqual(bucket.memoryAvgBytes, 140_000_000)
+        XCTAssertEqual(bucket.memoryMaxBytes, 160_000_000)
+        XCTAssertEqual(bucket.memoryLimitBytes, 512_000_000)
+        // First rate: (16000-10000)/6 = 1000, second rate: (28000-16000)/6 = 2000 -> avg 1500, max 2000
+        XCTAssertEqual(bucket.netRxRateAvg, 1_500)
+        XCTAssertEqual(bucket.netRxRateMax, 2_000)
+        XCTAssertEqual(bucket.netTxRateAvg, 500)
+        XCTAssertEqual(bucket.blockReadRateAvg, 750)
+        XCTAssertEqual(bucket.blockWriteRateAvg, 500)
+        XCTAssertEqual(bucket.pidsAvg, 14)
+        XCTAssertEqual(bucket.pidsMax, 16)
+
+        // 4) Downsampling caps output at <= maxPoints while preserving peaks & weighted averages
+        let hourStart = now.addingTimeInterval(-3_600)
+        let denseRaw = (0..<360).map { (i: Int) -> StatsSample in
+            let cpu: Double = i == 180 ? 185 : 25
+            let offset = TimeInterval(i * 10)
+            return StatsSample(
+                containerID: "web",
+                timestamp: hourStart.addingTimeInterval(offset),
+                cpuPercent: cpu,
+                memoryUsageBytes: 128_000_000,
+                memoryLimitBytes: 512_000_000,
+                networkRxBytes: UInt64(i) * 10_000,
+                networkTxBytes: UInt64(i) * 5_000,
+                numProcesses: 12
+            )
+        }
+        let oneHourSeries = StatsHistory.buildSeries(fromRaw: denseRaw, range: .oneHour, startDate: hourStart, endDate: now)
+        XCTAssertTrue(oneHourSeries.points.count <= StatsTimeRange.oneHour.maxPoints)
+        XCTAssertEqual(oneHourSeries.points.count, 360)
+        XCTAssertEqual(oneHourSeries.cpuPeak, 185)
+        XCTAssertFalse(oneHourSeries.hasGaps)
+
+        // 7D minute buckets (10,080 minutes) downsample cleanly to <= 360 points and preserve max peak
+        let weekStartEpoch = Int64(floor(now.addingTimeInterval(-604_800).timeIntervalSince1970 / 60.0)) * 60
+        let weekBuckets = (0..<10_080).map { (i: Int) -> StatsMinuteBucket in
+            let cpuMax: Double = i == 5_000 ? 192 : 30
+            let start: Int64 = weekStartEpoch + Int64(i * 60)
+            return StatsMinuteBucket(
+                containerID: "web",
+                bucketStart: start,
+                sampleCount: 10,
+                cpuAvg: 20,
+                cpuMax: cpuMax,
+                memoryAvgBytes: 200_000_000,
+                memoryMaxBytes: 240_000_000,
+                memoryLimitBytes: 512_000_000,
+                netRxRateAvg: 12_000,
+                netTxRateAvg: 4_000,
+                pidsAvg: 14,
+                pidsMax: 18
+            )
+        }
+        let weekSeries = StatsHistory.buildSeries(
+            fromBuckets: weekBuckets,
+            range: .sevenDays,
+            startDate: now.addingTimeInterval(-604_800),
+            endDate: now
+        )
+        XCTAssertTrue(weekSeries.points.count <= StatsTimeRange.sevenDays.maxPoints)
+        XCTAssertEqual(weekSeries.cpuPeak, 192)
+        XCTAssertFalse(weekSeries.hasGaps)
+
+        // 5) Gap detection: 10 s cadence stays contiguous; >= 1 min outage breaks into segments; leading edge before first sample is NOT a gap.
+        let youngContainer = [
+            StatsSample(containerID: "new", timestamp: now.addingTimeInterval(-30), cpuPercent: 15, memoryUsageBytes: 100),
+            StatsSample(containerID: "new", timestamp: now.addingTimeInterval(-20), cpuPercent: 18, memoryUsageBytes: 100),
+            StatsSample(containerID: "new", timestamp: now.addingTimeInterval(-10), cpuPercent: 21, memoryUsageBytes: 100)
+        ]
+        let youngOn7D = StatsHistory.buildSeries(fromRaw: youngContainer, range: .sevenDays, startDate: now.addingTimeInterval(-604_800), endDate: now)
+        XCTAssertFalse(youngOn7D.hasGaps)
+        XCTAssertEqual(youngOn7D.cpuAvg, 18)
+
+        // Optional CPU: nil CPU samples are skipped rather than recorded as 0%.
+        let nilCPUMinute: Int64 = m0 + 60
+        let mixedCPU = [
+            StatsSample(containerID: "web", timestamp: Date(timeIntervalSince1970: Double(nilCPUMinute)), cpuPercent: nil, memoryUsageBytes: 100_000_000),
+            StatsSample(containerID: "web", timestamp: Date(timeIntervalSince1970: Double(nilCPUMinute) + 10), cpuPercent: 40, memoryUsageBytes: 120_000_000)
+        ]
+        let mixedBucket = try XCTUnwrap(StatsHistory.rollupMinute(containerID: "web", bucketStart: nilCPUMinute, samplesIncludingContext: mixedCPU))
+        XCTAssertEqual(mixedBucket.cpuAvg, 40)
+        XCTAssertEqual(mixedBucket.cpuMax, 40)
+        let onlyNilBucket = try XCTUnwrap(StatsHistory.rollupMinute(containerID: "web", bucketStart: nilCPUMinute, samplesIncludingContext: [mixedCPU[0]]))
+        XCTAssertNil(onlyNilBucket.cpuAvg)
+        XCTAssertNil(onlyNilBucket.cpuMax)
+
+        // Round x-axis ticks and binary-round memory y-axis ticks
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let tickEnd = Date(timeIntervalSince1970: 1_760_000_280) // odd minute (:18)
+        let oneHourTicks = StatsHistory.xAxisTicks(from: tickEnd.addingTimeInterval(-3_600), to: tickEnd, range: .oneHour, compact: false, calendar: utcCal)
+        XCTAssertEqual(oneHourTicks.count, 4)
+        XCTAssertTrue(oneHourTicks.allSatisfy { utcCal.component(.minute, from: $0) % 15 == 0 })
+
+        let sixHourTicks = StatsHistory.xAxisTicks(from: tickEnd.addingTimeInterval(-21_600), to: tickEnd, range: .sixHours, compact: false, calendar: utcCal)
+        XCTAssertTrue(sixHourTicks.count >= 2 && sixHourTicks.count <= 4)
+        XCTAssertTrue(sixHourTicks.allSatisfy { utcCal.component(.minute, from: $0) == 0 && utcCal.component(.hour, from: $0) % 2 == 0 })
+
+        let dayTicks = StatsHistory.xAxisTicks(from: tickEnd.addingTimeInterval(-86_400), to: tickEnd, range: .twentyFourHours, compact: false, calendar: utcCal)
+        XCTAssertEqual(dayTicks.count, 4)
+        XCTAssertTrue(dayTicks.allSatisfy { utcCal.component(.minute, from: $0) == 0 && utcCal.component(.hour, from: $0) % 6 == 0 })
+
+        let weekTicks = StatsHistory.xAxisTicks(from: tickEnd.addingTimeInterval(-604_800), to: tickEnd, range: .sevenDays, compact: false, calendar: utcCal)
+        XCTAssertEqual(weekTicks.count, 7)
+        XCTAssertTrue(weekTicks.allSatisfy { utcCal.component(.hour, from: $0) == 0 && utcCal.component(.minute, from: $0) == 0 })
+
+        let mem512 = StatsHistory.memoryAxisScale(peakBytes: 180 * 1_048_576, limitBytes: 512 * 1_048_576)
+        XCTAssertEqual(mem512.ticks.map(StatsHistory.formatBytesCompact), ["0", "256M", "512M"])
+        let mem1G = StatsHistory.memoryAxisScale(peakBytes: 310 * 1_048_576, limitBytes: 1_024 * 1_048_576)
+        XCTAssertEqual(mem1G.ticks.map(StatsHistory.formatBytesCompact), ["0", "512M", "1.0G"])
+        let mem256 = StatsHistory.memoryAxisScale(peakBytes: 110 * 1_048_576, limitBytes: 256 * 1_048_576)
+        XCTAssertEqual(mem256.ticks.map(StatsHistory.formatBytesCompact), ["0", "128M", "256M"])
+
+        let gappedSamples: [StatsSample] = [
+            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(60), cpuPercent: 10, memoryUsageBytes: 100),
+            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(80), cpuPercent: 12, memoryUsageBytes: 100),
+            // 5-minute gap (300 s > 45 s threshold)
+            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(380), cpuPercent: 20, memoryUsageBytes: 100),
+            // Another 5-minute gap leaving a lone point at the end
+            StatsSample(containerID: "web", timestamp: hourStart.addingTimeInterval(680), cpuPercent: 25, memoryUsageBytes: 100)
+        ]
+        let gapped = StatsHistory.buildSeries(fromRaw: gappedSamples, range: .oneHour, startDate: hourStart, endDate: now)
+        XCTAssertTrue(gapped.hasGaps)
+        XCTAssertEqual(gapped.points.map(\.segmentID), [0, 0, 1, 2])
+        XCTAssertEqual(gapped.singlePointSegments, [1, 2])
+
+        // 6) Nearest point hover snapping refuses to snap across a wide gap
+        let nearFirst = StatsHistory.nearestPoint(to: hourStart.addingTimeInterval(65), in: gapped.points, maxDistance: 30)
+        XCTAssertEqual(nearFirst?.cpuPercent, 10)
+        let inGap = StatsHistory.nearestPoint(to: hourStart.addingTimeInterval(240), in: gapped.points, maxDistance: 30)
+        XCTAssertNil(inGap)
+
+        // 7) CPU core parsing, recommended range, and compact formatting
+        XCTAssertEqual(StatsHistory.parseCPUs(from: "2 CPU · 512 MB · 192.168.64.4"), 2)
+        XCTAssertEqual(StatsHistory.parseCPUs(from: "4 CPU · 4 GB"), 4)
+        XCTAssertNil(StatsHistory.parseCPUs(from: "? CPU · 512 MB"))
+        XCTAssertEqual(StatsTimeRange.recommendedHistoryRange(for: now.addingTimeInterval(-600), now: now), .oneHour)
+        XCTAssertEqual(StatsTimeRange.recommendedHistoryRange(for: now.addingTimeInterval(-7_200), now: now), .sixHours)
+        XCTAssertEqual(StatsTimeRange.recommendedHistoryRange(for: now.addingTimeInterval(-40_000), now: now), .twentyFourHours)
+        XCTAssertEqual(StatsTimeRange.recommendedHistoryRange(for: now.addingTimeInterval(-200_000), now: now), .sevenDays)
+        XCTAssertEqual(StatsHistory.formatBytesCompact(512 * 1_048_576), "512M")
+        XCTAssertEqual(StatsHistory.formatRate(24_000), "24K/s")
+        XCTAssertEqual(StatsHistory.formatCPU(27.4), "27.4%")
+        XCTAssertEqual(StatsHistory.formatCPU(184.2), "184%")
+        XCTAssertEqual(StatsStorageSummary(sizeBytes: 1_258_291, containerCount: 9).label, "Stats history: 1.2 MB, 9 containers")
+        XCTAssertEqual(StatsStorageSummary(sizeBytes: 253_952, containerCount: 1).label, "Stats history: 248 KB, 1 container")
+        XCTAssertEqual(StatsStorageSummary(sizeBytes: 0, containerCount: 0).label, "No stored history")
+
+        // 8) NativeParser.containers populates numeric cpus and memoryLimitBytes on ContainerDetails
+        let ctrJSON = #"[{"configuration":{"id":"api","image":{"reference":"api:dev"},"resources":{"cpus":4,"memoryInBytes":1073741824}},"status":{"state":"running"}}]"#
+        let parsedCtr = try XCTUnwrap(try NativeParser.containers(ctrJSON).first)
+        XCTAssertEqual(parsedCtr.details?.cpus, 4)
+        XCTAssertEqual(parsedCtr.details?.memoryLimitBytes, 1_073_741_824)
+    }
+
+    func testStatsSourceAbstraction() async throws {
+        struct StubStatsSource: StatsSource {
+            let rows: [ContainerStats]
+            func readStats(ids: [String], consumer: StatsConsumer) async throws -> [ContainerStats] {
+                let wanted = Set(ids)
+                return rows.filter { wanted.contains($0.id) }
+            }
+        }
+        let sampleJSON = #"[{"id":"web","cpuUtilization":0.42,"memoryUsageBytes":104857600,"numProcesses":8},{"id":"db","cpuUtilization":0.15,"memoryUsageBytes":209715200,"numProcesses":16}]"#
+        let source: any StatsSource = StubStatsSource(rows: try NativeParser.stats(sampleJSON))
+        let fetched = try await source.readStats(ids: ["web"])
+        XCTAssertEqual(fetched.count, 1)
+        XCTAssertEqual(fetched[0].id, "web")
+        XCTAssertEqual(fetched[0].cpuPercent, 42)
+
+        // CLIStatsSource short-circuits empty ID lists without invoking any process.
+        let cliSource = CLIStatsSource(config: RuntimeConfig(container: "/nonexistent/container"))
+        XCTAssertTrue(try await cliSource.readStats(ids: []).isEmpty)
+    }
+
+    func testXPCStatsDecodingDeltaMathAndFallback() async throws {
+        // 1) Fixture JSON decoding of `ContainerResource.ContainerStats` from XPC `statistics` data key.
+        let fixture1 = Data(#"{"id":"web-api","memoryUsageBytes":188743680,"memoryLimitBytes":536870912,"cpuUsageUsec":10000000,"networkRxBytes":1200000,"networkTxBytes":450000,"blockReadBytes":81920,"blockWriteBytes":40960,"numProcesses":14}"#.utf8)
+        let decoded1 = try XPCStatsProtocol.decodeStatistics(fixture1, expectedID: "web-api")
+        XCTAssertEqual(decoded1.id, "web-api")
+        XCTAssertEqual(decoded1.memoryUsageBytes, 188_743_680)
+        XCTAssertEqual(decoded1.memoryLimitBytes, 536_870_912)
+        XCTAssertEqual(decoded1.cpuUsageUsec, 10_000_000)
+        XCTAssertEqual(decoded1.networkRxBytes, 1_200_000)
+        XCTAssertEqual(decoded1.networkTxBytes, 450_000)
+        XCTAssertEqual(decoded1.blockReadBytes, 81_920)
+        XCTAssertEqual(decoded1.blockWriteBytes, 40_960)
+        XCTAssertEqual(decoded1.numProcesses, 14)
+        XCTAssertNil(decoded1.cpuUtilization)
+
+        // Unknown / malformed shapes throw so FallbackStatsSource switches cleanly to CLI.
+        XCTAssertThrowsError(try XPCStatsProtocol.decodeStatistics(Data(), expectedID: "web-api"))
+        XCTAssertThrowsError(try XPCStatsProtocol.decodeStatistics(Data("[]".utf8), expectedID: "web-api"))
+        XCTAssertThrowsError(try XPCStatsProtocol.decodeStatistics(Data(#"{"id":"other","cpuUsageUsec":10}"#.utf8), expectedID: "web-api"))
+        XCTAssertThrowsError(try XPCStatsProtocol.decodeStatistics(Data(#"{"id":"web-api","unexpectedField":42}"#.utf8), expectedID: "web-api"))
+        XCTAssertThrowsError(try XPCStatsProtocol.decodeStatistics(Data(#"{"id":"web-api","cpuUsageUsec":"not-a-number"}"#.utf8), expectedID: "web-api"))
+
+        // 2) CPU % delta math from consecutive cumulative `cpuUsageUsec` readings (100% = 1 core).
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+        var tracker = XPCStatsDeltaTracker()
+
+        // First sample has no prior baseline -> cpuUtilization stays nil.
+        let s0 = tracker.apply(to: decoded1, at: t0)
+        XCTAssertNil(s0.cpuUtilization)
+
+        // 10 s later: +15,000,000 usec across 10 s wall clock = 1.5 cores = 150%.
+        let fixture2 = Data(#"{"id":"web-api","memoryUsageBytes":190000000,"memoryLimitBytes":536870912,"cpuUsageUsec":25000000,"networkRxBytes":1320000,"networkTxBytes":510000,"numProcesses":15}"#.utf8)
+        let s1 = tracker.apply(to: try XPCStatsProtocol.decodeStatistics(fixture2), at: t0.addingTimeInterval(10))
+        XCTAssertEqual(s1.cpuUtilization, 1.5)
+        XCTAssertEqual(s1.cpuPercent, 150)
+
+        // Near-simultaneous read (50 ms later, e.g. Live + 10 s poll overlap) reuses last CPU without jittering or shifting baseline.
+        let sOverlap = tracker.apply(to: try XPCStatsProtocol.decodeStatistics(fixture2), at: t0.addingTimeInterval(10.05))
+        XCTAssertEqual(sOverlap.cpuUtilization, 1.5)
+
+        // Counter reset after container restart (currUsec < prevUsec) -> nil (a gap, not a fake 0%), never negative;
+        // the reset reading becomes the new baseline, so the next tick has CPU again.
+        let fixtureReset = Data(#"{"id":"web-api","memoryUsageBytes":64000000,"cpuUsageUsec":200000,"numProcesses":4}"#.utf8)
+        let sReset = tracker.apply(to: try XPCStatsProtocol.decodeStatistics(fixtureReset), at: t0.addingTimeInterval(20))
+        XCTAssertNil(sReset.cpuUtilization)
+        XCTAssertNil(sReset.cpuPercent)
+        let fixtureAfterReset = Data(#"{"id":"web-api","memoryUsageBytes":64000000,"cpuUsageUsec":5200000,"numProcesses":4}"#.utf8)
+        let sAfterReset = tracker.apply(to: try XPCStatsProtocol.decodeStatistics(fixtureAfterReset), at: t0.addingTimeInterval(30))
+        XCTAssertEqual(sAfterReset.cpuUtilization, 0.5)
+
+        // Gap > maxInterval -> nil instead of smearing CPU across downtime.
+        XCTAssertNil(XPCStatsDeltaTracker.cpuUtilization(earlierUsec: 1_000_000, laterUsec: 5_000_000, interval: 300, maxInterval: 120))
+
+        // 3) FallbackStatsSource: latches ONLY on transport/schema failure (not per-ID serverError or single timeout), logs ONCE, retries XPC after 5 min.
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _logs: [String] = []
+            private var _primaryCalls = 0
+            private var _fallbackCalls = 0
+            private var _now = Date(timeIntervalSince1970: 1_760_000_000)
+            private var _failPrimary = true
+            func log(_ s: String) { lock.lock(); _logs.append(s); lock.unlock() }
+            func incPrimary() { lock.lock(); _primaryCalls += 1; lock.unlock() }
+            func incFallback() { lock.lock(); _fallbackCalls += 1; lock.unlock() }
+            func advance(_ seconds: TimeInterval) { lock.lock(); _now = _now.addingTimeInterval(seconds); lock.unlock() }
+            func setFailPrimary(_ value: Bool) { lock.lock(); _failPrimary = value; lock.unlock() }
+            var now: Date { lock.lock(); defer { lock.unlock() }; return _now }
+            var failPrimary: Bool { lock.lock(); defer { lock.unlock() }; return _failPrimary }
+            var logs: [String] { lock.lock(); defer { lock.unlock() }; return _logs }
+            var primaryCalls: Int { lock.lock(); defer { lock.unlock() }; return _primaryCalls }
+            var fallbackCalls: Int { lock.lock(); defer { lock.unlock() }; return _fallbackCalls }
+        }
+        struct FlakyPrimary: StatsSource {
+            let counter: Counter
+            let error: Error
+            let successRow: ContainerStats
+            func readStats(ids: [String], consumer: StatsConsumer) async throws -> [ContainerStats] {
+                counter.incPrimary()
+                if counter.failPrimary { throw error }
+                return [successRow]
+            }
+        }
+        struct WorkingFallback: StatsSource {
+            let counter: Counter
+            let row: ContainerStats
+            func readStats(ids: [String], consumer: StatsConsumer) async throws -> [ContainerStats] {
+                counter.incFallback()
+                return [row]
+            }
+        }
+
+        // Transport failure latches fallback, logs once, and un-latches after the 5-minute retry interval.
+        let c1 = Counter()
+        let fallbackSource = FallbackStatsSource(
+            primary: FlakyPrimary(counter: c1, error: XPCStatsError.serviceUnavailable("connection invalid"), successRow: s1),
+            fallback: { WorkingFallback(counter: c1, row: s1) },
+            retryInterval: 300,
+            now: { c1.now },
+            onFallback: { c1.log($0) }
+        )
+        let r1 = try await fallbackSource.readStats(ids: ["web-api"])
+        XCTAssertEqual(r1.first?.id, "web-api")
+        XCTAssertTrue(fallbackSource.isUsingFallback)
+        XCTAssertEqual(c1.primaryCalls, 1)
+        XCTAssertEqual(c1.fallbackCalls, 1)
+        XCTAssertEqual(c1.logs.count, 1)
+
+        // Within 5 minutes, calls go straight to CLI without retrying failed XPC or logging again.
+        c1.advance(120)
+        _ = try await fallbackSource.readStats(ids: ["web-api"])
+        XCTAssertEqual(c1.primaryCalls, 1)
+        XCTAssertEqual(c1.fallbackCalls, 2)
+        XCTAssertEqual(c1.logs.count, 1)
+
+        // After 5 minutes (300 s), FallbackStatsSource un-latches and recovers XPC when apiserver is back.
+        c1.setFailPrimary(false)
+        c1.advance(200)
+        let recovered = try await fallbackSource.readStats(ids: ["web-api"])
+        XCTAssertEqual(recovered.first?.id, "web-api")
+        XCTAssertFalse(fallbackSource.isUsingFallback)
+        XCTAssertEqual(c1.primaryCalls, 2)
+        XCTAssertEqual(c1.fallbackCalls, 2)
+
+        // Single timeout uses CLI for that tick without latching permanent fallback.
+        let cTimeout = Counter()
+        let timeoutSource = FallbackStatsSource(
+            primary: FlakyPrimary(counter: cTimeout, error: XPCStatsError.timeout("web-api"), successRow: s1),
+            fallback: { WorkingFallback(counter: cTimeout, row: s1) },
+            now: { cTimeout.now },
+            onFallback: { cTimeout.log($0) }
+        )
+        _ = try await timeoutSource.readStats(ids: ["web-api"])
+        XCTAssertFalse(timeoutSource.isUsingFallback)
+        XCTAssertEqual(cTimeout.primaryCalls, 1)
+        XCTAssertEqual(cTimeout.fallbackCalls, 1)
+        cTimeout.setFailPrimary(false)
+        _ = try await timeoutSource.readStats(ids: ["web-api"])
+        XCTAssertEqual(cTimeout.primaryCalls, 2)
+        XCTAssertEqual(cTimeout.fallbackCalls, 1)
+
+        // Repeated all-timeout reads (the apiserver never replies to an unknown route) latch fallback on the third in a row,
+        // so a renamed route costs three request timeouts rather than one per tick; a success in between resets the count.
+        let cRoute = Counter()
+        let routeSource = FallbackStatsSource(
+            primary: FlakyPrimary(counter: cRoute, error: XPCStatsError.timeout("web-api"), successRow: s1),
+            fallback: { WorkingFallback(counter: cRoute, row: s1) },
+            now: { cRoute.now },
+            onFallback: { cRoute.log($0) }
+        )
+        _ = try await routeSource.readStats(ids: ["web-api"])
+        cRoute.setFailPrimary(false)
+        _ = try await routeSource.readStats(ids: ["web-api"])
+        cRoute.setFailPrimary(true)
+        _ = try await routeSource.readStats(ids: ["web-api"])
+        _ = try await routeSource.readStats(ids: ["web-api"])
+        XCTAssertFalse(routeSource.isUsingFallback)
+        _ = try await routeSource.readStats(ids: ["web-api"])
+        XCTAssertTrue(routeSource.isUsingFallback)
+        XCTAssertEqual(cRoute.primaryCalls, 5)
+        _ = try await routeSource.readStats(ids: ["web-api"])
+        XCTAssertEqual(cRoute.primaryCalls, 5)
+        XCTAssertEqual(cRoute.fallbackCalls, 5)
+
+        // Per-ID serverError does NOT latch fallback or call CLI fallback.
+        let cServerErr = Counter()
+        let serverErrSource = FallbackStatsSource(
+            primary: FlakyPrimary(counter: cServerErr, error: XPCStatsError.serverError("not found"), successRow: s1),
+            fallback: { WorkingFallback(counter: cServerErr, row: s1) },
+            now: { cServerErr.now },
+            onFallback: { cServerErr.log($0) }
+        )
+        var sawServerError = false
+        do { _ = try await serverErrSource.readStats(ids: ["gone"]) } catch { sawServerError = true }
+        XCTAssertTrue(sawServerError)
+        XCTAssertFalse(serverErrSource.isUsingFallback)
+        XCTAssertEqual(cServerErr.fallbackCalls, 0)
+
+        // Undecodable reply shape triggers CLI fallback and logs once.
+        let c2 = Counter()
+        let decodeFallback = FallbackStatsSource(
+            primary: FlakyPrimary(counter: c2, error: XPCStatsError.unknownShape("missing statistics data"), successRow: s1),
+            fallback: { WorkingFallback(counter: c2, row: s1) },
+            now: { c2.now },
+            onFallback: { c2.log($0) }
+        )
+        _ = try await decodeFallback.readStats(ids: ["web-api"])
+        _ = try await decodeFallback.readStats(ids: ["web-api"])
+        XCTAssertEqual(c2.primaryCalls, 1)
+        XCTAssertEqual(c2.fallbackCalls, 2)
+        XCTAssertEqual(c2.logs.count, 1)
+
+        #if canImport(XPC)
+        // 4) Real C XPC transport against a nonexistent Mach service cleanly fails and triggers single-logged fallback.
+        let c3 = Counter()
+        let missingXPC = XPCStatsSource(serviceName: "dev.local.harbor.missing.\(UUID().uuidString)", requestTimeout: 1)
+        let realFallback = FallbackStatsSource(
+            primary: missingXPC,
+            fallback: { WorkingFallback(counter: c3, row: s1) },
+            onPrimaryReset: { missingXPC.reset() },
+            onFallback: { c3.log($0) }
+        )
+        let r3 = try await realFallback.readStats(ids: ["web-api"])
+        XCTAssertEqual(r3.first?.id, "web-api")
+        XCTAssertTrue(realFallback.isUsingFallback)
+        XCTAssertEqual(c3.fallbackCalls, 1)
+        XCTAssertEqual(c3.logs.count, 1)
+        missingXPC.invalidate()
+        #endif
+    }
+
+    func testStatsDatabasePersistence() async throws {
+        #if canImport(SQLite3)
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("harbor-stats-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let dbURL = tempDir.appendingPathComponent("stats.sqlite")
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+
+        let db = StatsDatabase(url: dbURL, flushInterval: 60)
+
+        // 1) Record samples across two containers (one container, one cluster node) — buffered before flush
+        let baseMinute = now.addingTimeInterval(-120)
+        var initialBatch: [StatsSample] = []
+        for i in 0..<10 {
+            let ts = baseMinute.addingTimeInterval(Double(i) * 6)
+            initialBatch.append(StatsSample(
+                containerID: "web-api",
+                timestamp: ts,
+                cpuPercent: 20 + Double(i) * 2,
+                memoryUsageBytes: 180_000_000 + UInt64(i) * 1_000_000,
+                memoryLimitBytes: 512_000_000,
+                networkRxBytes: UInt64(i) * 60_000,
+                networkTxBytes: UInt64(i) * 24_000,
+                blockReadBytes: UInt64(i) * 12_000,
+                blockWriteBytes: UInt64(i) * 6_000,
+                numProcesses: 14
+            ))
+        }
+        initialBatch.append(StatsSample(
+            containerID: "cluster-dev-worker-1",
+            timestamp: baseMinute.addingTimeInterval(30),
+            cpuPercent: 55,
+            memoryUsageBytes: 900_000_000,
+            memoryLimitBytes: 2_000_000_000,
+            numProcesses: 42
+        ))
+
+        await db.record(initialBatch, retention: .sevenDays, now: now)
+        // Buffered samples are immediately visible to 1H and 6H queries even before flushing to disk.
+        let preFlush1H = await db.query(containerID: "web-api", range: .oneHour, now: now)
+        XCTAssertEqual(preFlush1H.points.count, 10)
+        let preFlush6H = await db.query(containerID: "web-api", range: .sixHours, now: now)
+        XCTAssertFalse(preFlush6H.isEmpty)
+
+        // 2) Flush and verify persistence by reopening the SQLite file from a new StatsDatabase instance.
+        await db.flush(retention: .sevenDays, now: now)
+        XCTAssertEqual(await db.autoVacuumMode(), 2) // PRAGMA auto_vacuum = INCREMENTAL
+        let counts = await db.tierRowCounts()
+        XCTAssertEqual(counts.raw, 11)
+        XCTAssertGreaterThan(counts.m1, 0)
+        XCTAssertEqual(counts.containers, 2)
+        let summary = await db.storageSummary()
+        XCTAssertGreaterThan(summary.sizeBytes, 0)
+        XCTAssertEqual(summary.containerCount, 2)
+
+        let reopened = StatsDatabase(url: dbURL, flushInterval: 60)
+        let reopened1H = await reopened.query(containerID: "web-api", range: .oneHour, now: now)
+        XCTAssertEqual(reopened1H.points.count, 10)
+        XCTAssertEqual(reopened1H.memoryLimitBytes, 512_000_000)
+        XCTAssertEqual(reopened1H.pidsPeak, 14)
+
+        let nodeSeries = await reopened.query(containerID: "cluster-dev-worker-1", range: .oneHour, now: now)
+        XCTAssertEqual(nodeSeries.points.count, 1)
+        XCTAssertEqual(nodeSeries.cpuPeak, 55)
+
+        let latestWeb = await reopened.latestTimestamp(containerID: "web-api")
+        XCTAssertNotNil(latestWeb)
+
+        // 3) Partial-stride tail merge: buffered samples in minute 3 do NOT overwrite earlier persisted minutes in that stride,
+        //    even when context lookback reaches back into minute 2 (which had multiple samples).
+        let strideBase: Int64 = (Int64(now.timeIntervalSince1970) / 300) * 300
+        await reopened.record([
+            StatsSample(containerID: "tail-test", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 10), cpuPercent: 10, memoryUsageBytes: 100_000_000),
+            StatsSample(containerID: "tail-test", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 70), cpuPercent: 10, memoryUsageBytes: 100_000_000),
+            StatsSample(containerID: "tail-test", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 110), cpuPercent: 30, memoryUsageBytes: 100_000_000)
+        ], retention: .sevenDays, now: now)
+        await reopened.flush(retention: .sevenDays, now: now)
+        // Now buffer one more sample in minute 3 at +130 (context lookback pulls +110 from minute 2, but minute 2's complete avg=20 must stay intact!).
+        await reopened.record([
+            StatsSample(containerID: "tail-test", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 130), cpuPercent: 60, memoryUsageBytes: 100_000_000)
+        ], retention: .sevenDays, now: now)
+        let tail6H = await reopened.query(containerID: "tail-test", range: .sixHours, now: Date(timeIntervalSince1970: Double(strideBase) + 180))
+        XCTAssertEqual(tail6H.points.count, 3)
+        // Minute 1 = 10%, Minute 2 = 20% (NOT overwritten with partial 30%), Minute 3 = 60%
+        XCTAssertEqual(tail6H.points[0].cpuPercent, 10)
+        XCTAssertEqual(tail6H.points[1].cpuPercent, 20)
+        XCTAssertEqual(tail6H.points[2].cpuPercent, 60)
+
+        let recentRaw = await reopened.recentRawSamples(containerID: "tail-test", within: 300, now: Date(timeIntervalSince1970: Double(strideBase) + 180))
+        XCTAssertEqual(recentRaw.count, 4)
+
+        // Optional nil CPU in SQLite stays nil (no fake 0% written).
+        await reopened.record([
+            StatsSample(containerID: "nil-cpu", timestamp: Date(timeIntervalSince1970: Double(strideBase) + 10), cpuPercent: nil, memoryUsageBytes: 100_000_000)
+        ], retention: .sevenDays, now: now)
+        await reopened.flush(retention: .sevenDays, now: now)
+        let nilSeries = await reopened.query(containerID: "nil-cpu", range: .oneHour, now: Date(timeIntervalSince1970: Double(strideBase) + 60))
+        XCTAssertEqual(nilSeries.points.count, 1)
+        XCTAssertNil(nilSeries.points[0].cpuPercent)
+        XCTAssertNil(nilSeries.cpuPeak)
+
+        // 4) Old samples (2 days ago) roll up into the 5-minute tier on prune, survive 7D retention, and age out under 1D retention.
+        let twoDaysAgo = now.addingTimeInterval(-2 * 86_400)
+        await reopened.record([
+            StatsSample(containerID: "web-api", timestamp: twoDaysAgo, cpuPercent: 88, memoryUsageBytes: 210_000_000, numProcesses: 19)
+        ], retention: .sevenDays, now: now)
+        await reopened.applyRetention(.sevenDays, now: now)
+
+        let afterTierCounts = await reopened.tierRowCounts()
+        XCTAssertGreaterThan(afterTierCounts.m5, 0)
+        let weekSeries = await reopened.query(containerID: "web-api", range: .sevenDays, now: now)
+        XCTAssertEqual(weekSeries.cpuPeak, 88)
+        XCTAssertTrue(weekSeries.hasGaps) // 2-day gap between twoDaysAgo and baseMinute
+        XCTAssertTrue(weekSeries.points.count <= StatsTimeRange.sevenDays.maxPoints)
+
+        // Switching to 1-day retention prunes the 2-day-old 5m bucket while keeping recent data.
+        await reopened.applyRetention(.oneDay, now: now)
+        let afterPruneCounts = await reopened.tierRowCounts()
+        XCTAssertEqual(afterPruneCounts.m5, 0)
+        let afterPrune7D = await reopened.query(containerID: "web-api", range: .sevenDays, now: now)
+        XCTAssertLessThan(afterPrune7D.cpuPeak ?? 0, 80)
+        XCTAssertFalse(afterPrune7D.isEmpty)
+
+        // 5) Turning retention Off deletes all stored history across every tier and lookup table cleanly.
+        await reopened.applyRetention(.off, now: now)
+        let clearedCounts = await reopened.tierRowCounts()
+        XCTAssertEqual(clearedCounts.raw, 0)
+        XCTAssertEqual(clearedCounts.m1, 0)
+        XCTAssertEqual(clearedCounts.m5, 0)
+        XCTAssertEqual(clearedCounts.containers, 0)
+        XCTAssertTrue(await reopened.query(containerID: "web-api", range: .oneHour, now: now).isEmpty)
+        XCTAssertNil(await reopened.latestTimestamp(containerID: "web-api"))
+        #endif
+    }
+
+    func testStatsDatabaseSevenDaySizeProbe() async throws {
+        #if canImport(SQLite3)
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("harbor-stats-7d-probe-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let dbURL = tempDir.appendingPathComponent("stats.sqlite")
+        let db = StatsDatabase(url: dbURL, flushInterval: 60, maxBufferedSamples: 500)
+
+        // Simulate 7 full days (168 hours = 60,480 samples at 10 s cadence) for one container
+        // through the real batched flush + hourly 1m->5m rollup + prune + incremental_vacuum + WAL checkpoint path.
+        let startEpoch: Int64 = 1_760_000_000 - (1_760_000_000 % 300) // 5-minute aligned
+        let totalHours = 7 * 24
+        var netRx: UInt64 = 0
+        var netTx: UInt64 = 0
+        var blkRead: UInt64 = 0
+        var blkWrite: UInt64 = 0
+
+        for hour in 0..<totalHours {
+            // Flush in 10-minute (60-sample) batches, triggering hourly rollup+prune+incremental_vacuum each simulated hour.
+            for chunk in 0..<6 {
+                var batch: [StatsSample] = []
+                batch.reserveCapacity(60)
+                let baseSec = startEpoch + Int64(hour) * 3_600 + Int64(chunk) * 600
+                for step in 0..<60 {
+                    let sec = baseSec + Int64(step) * 10
+                    let idx = hour * 360 + chunk * 60 + step
+                    let cpu = 18.5 + Double((idx * 17) % 65) + Double(idx % 9) * 0.25
+                    let mem = UInt64(180_000_000 + ((idx * 131_071) % 90_000_000))
+                    netRx &+= UInt64(40_000 + (idx % 23) * 4_000)
+                    netTx &+= UInt64(15_000 + (idx % 19) * 2_000)
+                    blkRead &+= UInt64(8_192 + (idx % 7) * 4_096)
+                    blkWrite &+= UInt64(4_096 + (idx % 5) * 2_048)
+                    let pids = UInt64(12 + (idx % 11))
+                    batch.append(StatsSample(
+                        containerID: "web-api",
+                        timestamp: Date(timeIntervalSince1970: TimeInterval(sec)),
+                        cpuPercent: cpu,
+                        memoryUsageBytes: mem,
+                        memoryLimitBytes: 536_870_912,
+                        networkRxBytes: netRx,
+                        networkTxBytes: netTx,
+                        blockReadBytes: blkRead,
+                        blockWriteBytes: blkWrite,
+                        numProcesses: pids
+                    ))
+                }
+                let batchNow = Date(timeIntervalSince1970: TimeInterval(baseSec + 590))
+                await db.record(batch, retention: .sevenDays, now: batchNow)
+                await db.flush(retention: .sevenDays, now: batchNow)
+            }
+        }
+
+        let endDate = Date(timeIntervalSince1970: TimeInterval(startEpoch + Int64(totalHours) * 3_600))
+        await db.applyRetention(.sevenDays, now: endDate)
+
+        let counts = await db.tierRowCounts()
+        let summary = await db.storageSummary()
+        print("PROBE: 7d@10s (1 container, 60,480 samples) -> \(summary.label) (\(summary.sizeBytes) bytes; raw=\(counts.raw), 1m=\(counts.m1), 5m=\(counts.m5))")
+
+        XCTAssertEqual(counts.containers, 1)
+        XCTAssertTrue((350...370).contains(counts.raw))
+        XCTAssertTrue((1_420...1_450).contains(counts.m1))
+        XCTAssertTrue((1_720...1_740).contains(counts.m5))
+        // Target: well under 1 MB per container-week.
+        XCTAssertLessThan(summary.sizeBytes, 1_000_000)
+
+        // All four history ranges query cleanly across raw / 1m / 5m tiers with <= maxPoints and zero gaps.
+        for range in StatsTimeRange.historyRanges {
+            let series = await db.query(containerID: "web-api", range: range, now: endDate)
+            XCTAssertFalse(series.isEmpty)
+            XCTAssertTrue(series.points.count <= range.maxPoints)
+            XCTAssertFalse(series.hasGaps)
+        }
+        #endif
+    }
+
     func testVolumeUsageImageCatalogAndNetworkDetails() throws {
         // 1) Volume real allocated usage vs sparse capacity.
         let cap512GiB: Int64 = 512 * 1024 * 1024 * 1024
@@ -1759,7 +2419,7 @@ func XCTAssertFalse(_ value: Bool) { precondition(!value) }
 func XCTAssertNil<T>(_ value: T?) { precondition(value == nil) }
 func XCTAssertNotNil<T>(_ value: T?) { precondition(value != nil) }
 func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw HarborError.message("Unexpected nil") }; return value }
-func XCTAssertEqual<T: Equatable>(_ a: T, _ b: T) { precondition(a == b, "Values differ") }
+func XCTAssertEqual<T: Equatable>(_ a: T, _ b: T) { precondition(a == b, "Values differ: \(a) != \(b)") }
 func XCTAssertGreaterThan<T: Comparable>(_ a: T, _ b: T) { precondition(a > b) }
 func XCTAssertLessThan<T: Comparable>(_ a: T, _ b: T) { precondition(a < b) }
 func XCTAssertThrowsError<T>(_ expression: @autoclosure () throws -> T) {
@@ -1816,7 +2476,12 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testDockerBuildCommandLines()
         try suite.testDockerCommandRoutes()
         suite.testInspectSearchAndJSONPath()
+        try suite.testStatsHistoryCoreLogic()
+        try await suite.testStatsSourceAbstraction()
+        try await suite.testXPCStatsDecodingDeltaMathAndFallback()
+        try await suite.testStatsDatabasePersistence()
+        try await suite.testStatsDatabaseSevenDaySizeProbe()
         try suite.testVolumeUsageImageCatalogAndNetworkDetails()
-        print("PASS: 46 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math")
+        print("PASS: 51 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe")
     }
 }

@@ -325,6 +325,8 @@ public struct ContainerDetails: Hashable, Sendable {
     public var networks: [Network] = []
     public var labels: [String: String] = [:]
     public var platform = ""
+    public var cpus: Int? = nil
+    public var memoryLimitBytes: UInt64? = nil
     public init() {}
     /// Named volumes this container uses.
     public var volumeNames: [String] { mounts.filter { $0.kind == "volume" }.map(\.source) }
