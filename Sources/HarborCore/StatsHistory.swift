@@ -140,6 +140,27 @@ public enum StatsTimeRange: String, CaseIterable, Identifiable, Sendable {
         }
         return .sevenDays
     }
+
+    /// Resolves the active range for a stats target given the user's remembered preference,
+    /// running state, and most recent recorded sample. Explicit history picks (1H–7D) survive
+    /// target switches; Live falls back to the recommended history range on stopped targets with
+    /// stored history without overwriting the user's preference.
+    public static func resolve(
+        preferred: StatsTimeRange?,
+        running: Bool,
+        latestRecordedDate: Date?,
+        now: Date = Date()
+    ) -> StatsTimeRange {
+        guard let preferred else {
+            if running { return .live }
+            if let latestRecordedDate { return recommendedHistoryRange(for: latestRecordedDate, now: now) }
+            return .oneHour
+        }
+        if !running && preferred == .live, let latestRecordedDate {
+            return recommendedHistoryRange(for: latestRecordedDate, now: now)
+        }
+        return preferred
+    }
 }
 
 /// Identifies independent stats consumers so delta trackers (e.g. 10 s history vs ~1.5 s Live) never disturb each other's baselines.
