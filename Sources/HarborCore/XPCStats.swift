@@ -159,11 +159,6 @@ public struct XPCStatsDeltaTracker: Equatable, Sendable {
     public mutating func prune(olderThan cutoff: Date) {
         baselines = baselines.filter { $0.value.timestamp >= cutoff }
     }
-
-    /// Clears all stored baselines (for example, after an engine restart).
-    public mutating func reset() {
-        baselines.removeAll(keepingCapacity: false)
-    }
 }
 
 /// Wraps the primary XPC `StatsSource` with a minimal fallback to `CLIStatsSource` when the XPC service

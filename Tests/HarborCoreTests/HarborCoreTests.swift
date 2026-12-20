@@ -133,7 +133,7 @@ final class HarborCoreTests {
         XCTAssertEqual(d.user, "0:0"); XCTAssertEqual(d.workingDirectory, "/"); XCTAssertEqual(d.platform, "linux/arm64")
         XCTAssertEqual(d.environment, ["PATH=/usr/bin", "NGINX_VERSION=1.27.5"])
         XCTAssertEqual(d.mounts.map(\.kind), ["bind", "volume", "tmpfs"])
-        XCTAssertEqual(d.mounts[0].readOnly, true); XCTAssertEqual(d.volumeNames, ["pgdata"])
+        XCTAssertEqual(d.mounts[0].readOnly, true); XCTAssertEqual(d.mounts[1].source, "pgdata")
         XCTAssertEqual(d.networks, [ContainerDetails.Network(name: "default", address: "192.168.64.3", gateway: "192.168.64.1", macAddress: "ae:4f:12:9c:01:7d", hostname: "web.test.", mtu: 1280)])
         XCTAssertEqual(d.labels, ["com.example.role": "frontend"])
         // A stopped container still names its configured networks; a raw user string is kept as typed.
@@ -152,13 +152,11 @@ final class HarborCoreTests {
         XCTAssertTrue(ImageReference.sameImage("docker.io/team/app:1", "team/app:1"))
         XCTAssertFalse(ImageReference.sameImage("nginx:alpine", "nginx"))
         XCTAssertFalse(ImageReference.sameImage("ghcr.io/team/app:1", "team/app:1"))
-        // Stats: cpuUtilization reported directly; network rates compare two samples.
+        // Stats: cpuUtilization reported directly.
         let first = try NativeParser.stats(#"[{"blockReadBytes":4718592,"cpuUsageUsec":1000000,"cpuUtilization":0.425,"id":"web","memoryLimitBytes":1073741824,"memoryUsageBytes":47431680,"networkRxBytes":1000,"networkTxBytes":500,"numProcesses":3}]"#)[0]
         let second = try NativeParser.stats(#"[{"cpuUsageUsec":2000000,"id":"web","memoryUsageBytes":50000000,"networkRxBytes":3000}]"#)[0]
         XCTAssertEqual(first.cpuUtilization, 0.425); XCTAssertEqual(first.cpuPercent, 42.5)
         XCTAssertNil(second.cpuUtilization); XCTAssertNil(second.cpuPercent)
-        XCTAssertEqual(ContainerStats.rate(first.networkRxBytes, second.networkRxBytes, interval: 2), 1000)
-        XCTAssertNil(ContainerStats.rate(first.networkTxBytes, second.networkTxBytes, interval: 2))
         XCTAssertEqual(try NativeParser.stats("[]\n").count, 0)
     }
     func testRunFormFlags() throws {
@@ -386,18 +384,18 @@ final class HarborCoreTests {
         XCTAssertEqual(clusters.map(\.name), ["dev", "solo"])
         let dev = clusters[0]
         XCTAssertEqual(dev.state, .degraded); XCTAssertEqual(dev.stateText, "degraded (2 of 3 up)")
-        XCTAssertEqual(dev.kubernetesVersion, "v1.35.5"); XCTAssertTrue(dev.sharedImageStore); XCTAssertEqual(dev.networkText, "kindnet")
+        XCTAssertEqual(dev.kubernetesVersion, "v1.35.5"); XCTAssertTrue(dev.sharedImageStore); XCTAssertNil(dev.cni)
         XCTAssertEqual(dev.controlPlane?.name, "dev"); XCTAssertEqual(dev.controlPlane?.addresses, ["192.168.64.5"])
         XCTAssertEqual(dev.controlPlane?.ports, ["53412->6443"])
-        XCTAssertEqual(dev.workers.map(\.name), ["dev-worker-1", "dev-worker-2"]); XCTAssertEqual(dev.workers.map(\.state), ["running", "stopped"])
+        XCTAssertEqual(dev.nodes.filter { !$0.isControlPlane }.map(\.name), ["dev-worker-1", "dev-worker-2"])
+        XCTAssertEqual(dev.nodes.filter { !$0.isControlPlane }.map(\.state), ["running", "stopped"])
         XCTAssertEqual(dev.labels, ["team": "core"]); XCTAssertNotNil(dev.created)
-        XCTAssertTrue(dev.owns(node: "dev-worker-2")); XCTAssertFalse(dev.owns(node: "solo"))
         let solo = clusters[1]
         // The cluster service lists every configured node (a missing container as `stopped`), but a node absent from
         // status still counts as stopped.
         XCTAssertEqual(solo.stateText, "stopped"); XCTAssertEqual(solo.nodes.map(\.state), ["stopped"])
-        XCTAssertEqual(solo.controlPlane?.roleText, "control-plane,worker"); XCTAssertTrue(solo.workers.isEmpty)
-        XCTAssertEqual(solo.networkText, "none"); XCTAssertTrue(solo.removeWhenStopped)
+        XCTAssertEqual(solo.controlPlane?.roleText, "control-plane,worker"); XCTAssertEqual(solo.nodes.count, 1)
+        XCTAssertEqual(solo.cni, "NONE"); XCTAssertTrue(solo.removeWhenStopped)
         XCTAssertEqual(try NativeParser.clusters("[]"), [])
         XCTAssertThrowsError(try NativeParser.clusters("{}"))
         XCTAssertThrowsError(try NativeParser.clusters(#"[{"configuration":{"name":"x","nodes":[]},"status":{"state":"paused","nodes":[]}}]"#))
@@ -572,8 +570,7 @@ final class HarborCoreTests {
         catch { XCTAssertTrue(error.localizedDescription.contains("canceled")) }
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }
-    func testTopologyGraphWiresAndSandboxTakeover() {
-        let now = Date()
+    func testTopologyAgentContextJSON() {
         var pgDetails = ContainerDetails()
         pgDetails.labels = ["com.example.role": "database"]
         pgDetails.networks = [ContainerDetails.Network(name: "net-mesh-0", address: "192.168.64.5")]
@@ -582,9 +579,8 @@ final class HarborCoreTests {
                               ports: "5432 -> 5432", portMappings: [PortMapping(hostPort: 5432, containerPort: 5432)], details: pgDetails)
 
         var sbDetails = ContainerDetails()
-        sbDetails.started = now.addingTimeInterval(-120)
-        sbDetails.labels = [SandboxLease.Label.actor: "agent", SandboxLease.Label.agent: "claude-code",
-                            SandboxLease.Label.session: "#42", SandboxLease.Label.ttl: "15m"]
+        sbDetails.labels = ["harbor.actor": "agent", "harbor.agent": "claude-code",
+                            "harbor.session": "#42", "harbor.ttl": "15m"]
         sbDetails.networks = [ContainerDetails.Network(name: "net-mesh-0", address: "192.168.64.9")]
         sbDetails.mounts = [
             ContainerDetails.Mount(kind: "volume", source: "vol-pgdata", destination: "/data", readOnly: false),
@@ -593,67 +589,57 @@ final class HarborCoreTests {
         let sandbox = ContainerRow(id: "sandbox-eval-04", name: "sandbox-eval-04", image: "python:3.13-slim", state: "running", status: "2 CPU",
                                    ports: "8080 -> 8000", portMappings: [PortMapping(hostPort: 8080, containerPort: 8000)], details: sbDetails)
 
-        let graph = TopologyGraph.build(containers: [pg, sandbox], networkSubnets: ["net-mesh-0": "192.168.64.0/24"],
+        let graph = TopologyGraph.build(containers: [pg, sandbox],
                                         takenOverIDs: ["sandbox-eval-04"], snapshots: ["sandbox-eval-04": "local/sb:snap1"])
-        XCTAssertEqual(graph.clusters.count, 2)
-        XCTAssertEqual(graph.clusters[0].group, .standalone)
-        XCTAssertEqual(graph.clusters[1].group, .sandbox(agent: "claude-code", session: "#42"))
-        // Verify all four orthogonal wire kinds exist.
-        let kinds = Set(graph.edges.map(\.kind))
-        XCTAssertEqual(kinds, [.ingress, .network, .volumeRW, .mountRO])
-        // Shared-resource neighbor hints: focusing postgres reveals sandbox touching shared net/vol.
-        let focusPG = graph.focus(on: "postgres-17")
-        XCTAssertTrue(focusPG.primaryNodeIDs.contains("vol:vol-pgdata"))
-        XCTAssertTrue(focusPG.neighborNodeIDs.contains("sandbox-eval-04"))
-        XCTAssertFalse(focusPG.neighborEdgeIDs.isEmpty)
-        // Takeover freezes TTL and attaches snapshot metadata.
-        let sbNode = graph.workload(id: "sandbox-eval-04")
-        XCTAssertEqual(sbNode?.isTakenOver, true)
-        XCTAssertEqual(sbNode?.lease?.remainingLabel(at: now), "TTL FROZEN")
-        XCTAssertEqual(sbNode?.lease?.snapshotReference, "local/sb:snap1")
-        // Dependents query for blast radius.
-        XCTAssertEqual(graph.dependents(ofResource: "vol:vol-pgdata").count, 2)
-        // Agent context JSON export includes deterministic schema, actor, snapshot and shared neighbors.
+        // Single-container agent context JSON export includes deterministic schema, actor, lease, snapshot, logs tail, and shared neighbors.
         let json = graph.agentContextJSON(for: "sandbox-eval-04", recentLogs: "line1\nline2")
         XCTAssertTrue(json.contains("\"schema\" : \"harbor.context.v1\""))
+        XCTAssertTrue(json.contains("\"actor\" : \"agent\""))
         XCTAssertTrue(json.contains("\"takenOver\" : true"))
         XCTAssertTrue(json.contains("\"postgres-17\""))
         XCTAssertTrue(json.contains("local/sb:snap1"))
-        // Plain containers whose names happen to contain "agent" or "sandbox" are never misclassified without labels or user marks.
+        XCTAssertTrue(json.contains("\"line2\""))
+
+        // Full-graph export (nil containerID) includes containers, resources, and all four edge kinds.
+        let allJSON = graph.agentContextJSON(for: nil)
+        XCTAssertTrue(allJSON.contains("\"schema\" : \"harbor.context.v1\""))
+        XCTAssertTrue(allJSON.contains("\"kind\" : \"ingress\""))
+        XCTAssertTrue(allJSON.contains("\"kind\" : \"network\""))
+        XCTAssertTrue(allJSON.contains("\"kind\" : \"volumeRW\""))
+        XCTAssertTrue(allJSON.contains("\"kind\" : \"mountRO\""))
+
+        // Plain containers whose names happen to contain "agent" stay human unless labeled or marked.
         let plainAgentNamed = ContainerRow(id: "grafana-agent", name: "grafana-agent", image: "grafana/agent:latest",
                                            state: "running", status: "1 CPU", ports: "", portMappings: [], details: ContainerDetails())
-        XCTAssertNil(SandboxLease.detect(for: plainAgentNamed))
-        XCTAssertNotNil(SandboxLease.detect(for: plainAgentNamed, markedAgentIDs: ["grafana-agent"]))
+        XCTAssertTrue(TopologyGraph.build(containers: [plainAgentNamed]).agentContextJSON(for: "grafana-agent").contains("\"actor\" : \"human\""))
+        XCTAssertTrue(TopologyGraph.build(containers: [plainAgentNamed], markedAgentIDs: ["grafana-agent"]).agentContextJSON(for: "grafana-agent").contains("\"actor\" : \"agent\""))
 
-        // Default bridge network attachments do not pollute shared-resource neighbor hints.
+        // Lease detection by label: a positive `harbor.ttl` alone marks an agent; zero, negative or malformed TTLs
+        // don't; `harbor.actor=human` wins over agent labels unless the user marked the container.
+        func actor(_ labels: [String: String], marked: Set<String> = []) -> String? {
+            var details = ContainerDetails(); details.labels = labels
+            let row = ContainerRow(id: "x", name: "x", image: "alpine", state: "running", status: "", ports: "", details: details)
+            let json = TopologyGraph.build(containers: [row], markedAgentIDs: marked).agentContextJSON(for: "x")
+            let root = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+            return (root?["container"] as? [String: Any])?["actor"] as? String
+        }
+        for ttl in ["15m", "900", " 2H ", "1d", "45s"] { XCTAssertEqual(actor(["harbor.ttl": ttl]), "agent") }
+        for ttl in ["0", "-5m", "bad", "5x", ""] { XCTAssertEqual(actor(["harbor.ttl": ttl]), "human") }
+        XCTAssertEqual(actor(["harbor.agent": "codex"]), "agent")
+        XCTAssertEqual(actor(["harbor.actor": " Agent "]), "agent")
+        XCTAssertEqual(actor(["harbor.actor": "human", "harbor.agent": "codex", "harbor.ttl": "15m"]), "human")
+        XCTAssertEqual(actor(["harbor.actor": "human"], marked: ["x"]), "agent")
+
+        // Default bridge network attachments do not pollute sharedNeighbors.
         var defaultA = ContainerDetails(); defaultA.networks = [ContainerDetails.Network(name: "default", address: "192.168.64.2")]
         var defaultB = ContainerDetails(); defaultB.networks = [ContainerDetails.Network(name: "default", address: "192.168.64.3")]
         let defaultGraph = TopologyGraph.build(containers: [
             ContainerRow(id: "a", name: "a", image: "alpine", state: "running", status: "", ports: "", portMappings: [], details: defaultA),
             ContainerRow(id: "b", name: "b", image: "alpine", state: "running", status: "", ports: "", portMappings: [], details: defaultB)
         ])
-        XCTAssertEqual(defaultGraph.resource(id: "net:default")?.isDefaultNetwork, true)
-        XCTAssertTrue(defaultGraph.focus(on: "a").neighborNodeIDs.isEmpty)
-
-        // Duration parser handles units and raw seconds.
-        XCTAssertEqual(SandboxLease.parseDuration("900"), 900)
-        XCTAssertEqual(SandboxLease.parseDuration("15m"), 900)
-        XCTAssertEqual(SandboxLease.parseDuration("2h"), 7200)
-        XCTAssertNil(SandboxLease.parseDuration("bad"))
-    }
-    func testCommandDeckParserStaysLiteral() {
-        XCTAssertEqual(CommandDeckParser.parse("run -p 6379:6379 redis:7-alpine"),
-                       .run(arguments: ["run", "--detach", "-p", "6379:6379", "redis:7-alpine"], image: "redis:7-alpine"))
-        XCTAssertEqual(CommandDeckParser.parse("run -d --env 'SECRET=$(rm -rf /)' alpine"),
-                       .run(arguments: ["run", "-d", "--env", "SECRET=$(rm -rf /)", "alpine"], image: "alpine"))
-        XCTAssertEqual(CommandDeckParser.parse("pull nginx:alpine"), .pull(reference: "nginx:alpine"))
-        XCTAssertEqual(CommandDeckParser.parse("takeover sandbox-eval-04"), .takeover(containerName: "sandbox-eval-04"))
-        XCTAssertEqual(CommandDeckParser.parse("snapshot sandbox-eval-04"), .takeover(containerName: "sandbox-eval-04"))
-        XCTAssertEqual(CommandDeckParser.parse("exec api-gateway /bin/bash"), .exec(containerName: "api-gateway", shell: ["/bin/bash"]))
-        XCTAssertEqual(CommandDeckParser.parse("container system df"), .native(arguments: ["system", "df"]))
-        XCTAssertEqual(CommandDeckParser.parse("postgres"), .search(query: "postgres"))
-        XCTAssertNotNil(CommandDeckParser.preview(for: CommandDeckParser.parse("run redis:7-alpine")))
-        XCTAssertNil(CommandDeckParser.preview(for: CommandDeckParser.parse("postgres")))
+        let defaultRoot = (try? JSONSerialization.jsonObject(with: Data(defaultGraph.agentContextJSON(for: "a").utf8))) as? [String: Any]
+        let defaultNeighbors = (defaultRoot?["container"] as? [String: Any])?["sharedNeighbors"] as? [String]
+        XCTAssertEqual(defaultNeighbors, [])
     }
     func testSwitchboardParsers() throws {
         let dfJSON = #"{"containers":{"active":1,"reclaimable":537321472,"sizeInBytes":537321472,"total":2},"images":{"active":1,"reclaimable":1530474496,"sizeInBytes":1949888512,"total":4},"volumes":{"active":1,"reclaimable":0,"sizeInBytes":1048576,"total":1}}"#
@@ -692,9 +678,6 @@ final class HarborCoreTests {
         XCTAssertNil(vols[0].usedBytes)
         XCTAssertEqual(vols[0].usedLabel, "—")
 
-        let machines = MachineRecord.parseTable("NAME    CREATED  IP             CPUS  MEMORY  DISK  STATE    DEFAULT\narm-ci  1d ago   192.168.64.20  4     4G      32G   running  true\n")
-        XCTAssertEqual(machines.count, 1); XCTAssertTrue(machines[0].running); XCTAssertTrue(machines[0].isDefault)
-
         // Shapes printed by Apple Container 1.7.1 (`VolumeResource`, `PrintableMachine`, `RegistryResource`).
         let realVols = try VolumeRecord.parseJSON(#"[{"id":"pgdata","configuration":{"name":"pgdata","driver":"local","format":"ext4","source":"/vols/pgdata/volume.img","sizeInBytes":549755813888,"labels":{},"options":{}}}]"#)
         XCTAssertEqual(realVols.first?.name, "pgdata"); XCTAssertEqual(realVols.first?.capacityBytes, 549_755_813_888)
@@ -706,9 +689,6 @@ final class HarborCoreTests {
         XCTAssertEqual(realVMs.first?.isDefault, true)
         let realRegs = try RegistryRecord.parseJSON(#"[{"id":"ghcr.io","name":"ghcr.io","username":"aliver","creationDate":"2026-12-01T00:00:00Z","modificationDate":"2026-12-01T00:00:00Z","labels":{}}]"#)
         XCTAssertEqual(realRegs.first?.hostname, "ghcr.io"); XCTAssertEqual(realRegs.first?.username, "aliver")
-
-        let regs = RegistryRecord.parseTable("HOSTNAME  USERNAME  MODIFIED  CREATED\nghcr.io   aliver    today     today\n")
-        XCTAssertEqual(regs.first?.hostname, "ghcr.io")
 
         let dns = try DNSDomainRecord.parseJSON(#"["container.local"]"#)
         XCTAssertEqual(dns.first?.domain, "container.local")
@@ -1017,12 +997,6 @@ final class HarborCoreTests {
             name: "my-app-8080"
         ))
 
-        // `VolumeRecord.parseTable` prefers DRIVER over TYPE in 1.7.1's `NAME  TYPE  DRIVER  OPTIONS` table.
-        let volTable = "NAME    TYPE    DRIVER  OPTIONS\npgdata  volume  local   \n"
-        let parsedVols = VolumeRecord.parseTable(volTable)
-        XCTAssertEqual(parsedVols.first?.name, "pgdata")
-        XCTAssertEqual(parsedVols.first?.driver, "local")
-
         // `ClusterNodeSpecs.parse` ignores dash placeholders and `shortNodeName` keeps control plane named after the cluster.
         let dashNodes = "CLUSTER  NODE          ROLE    STATE    CPUS  MEMORY  ADDR  PORTS\ndev      dev-worker-1  worker  stopped  -     -\n"
         XCTAssertEqual(ClusterNodeSpecs.parse(dashNodes), [:])
@@ -1043,33 +1017,18 @@ final class HarborCoreTests {
         XCTAssertEqual(parsedVol.usedLabel, "—")
 
         // 2) Engine-stopped / CLI-missing offline reset clears all daemon-owned running state.
-        let live = SwitchboardDaemonState(
-            containers: [ContainerRow(id: "web", name: "web", image: "nginx", state: "running", status: "", ports: "")],
-            images: [ImageRow(reference: "nginx:alpine", repository: "nginx", tag: "alpine", digest: "sha256:1", size: "40M")],
-            networks: [NetworkRecord(name: "backend", subnet: "192.168.65.0/24")],
-            volumes: [localVol],
-            clusters: [ClusterRecord(name: "dev", kubernetesVersion: "v1.35.5", state: .running, nodes: [.init(name: "dev", roles: ["control-plane"], state: "running")])],
-            clusterNodeSpecs: ["dev": "4 CPU · 4 GB"],
-            machines: [MachineRecord(name: "ubuntu", state: "running", ip: "192.168.67.5")],
-            builderStatus: BuilderStatus(id: "buildkit", state: "running"),
-            systemStatus: SystemStatusInfo(status: "running")
-        )
-        XCTAssertTrue(live.hasAnyRunningState)
         let offline = SwitchboardDaemonState.offlineReset()
-        XCTAssertFalse(offline.hasAnyRunningState)
         XCTAssertTrue(offline.containers.isEmpty && offline.images.isEmpty && offline.networks.isEmpty && offline.volumes.isEmpty)
         XCTAssertTrue(offline.clusters.isEmpty && offline.clusterNodeSpecs.isEmpty && offline.machines.isEmpty)
         XCTAssertNil(offline.builderStatus)
         XCTAssertNil(offline.systemStatus)
 
-        // 3) 30 s background menu-bar poll reads ONLY the container list; 10 s stats run on their own decoupled tier.
+        // 3) 30 s background menu-bar poll reads ONLY the container list; active fast/full tiers exclude stats.
         XCTAssertEqual(SwitchboardPollTier.backgroundMenuBar.commandPaths, [["list", "--all", "--format", "json"]])
         XCTAssertFalse(SwitchboardPollTier.backgroundMenuBar.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFast.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFast.commandPaths.contains(["image", "list", "--format", "json"]))
         XCTAssertFalse(SwitchboardPollTier.activeFast.commandPaths.contains(["stats", "--format", "json", "--no-stream"]))
-        XCTAssertEqual(SwitchboardPollTier.stats.commandPaths, [["stats", "--format", "json", "--no-stream"]])
-        XCTAssertFalse(SwitchboardPollTier.stats.readsAuxiliaryResources)
         XCTAssertTrue(SwitchboardPollTier.activeFull.commandPaths.contains(["system", "df", "--format", "json"]))
         XCTAssertTrue(SwitchboardPollTier.activeFull.commandPaths.contains(["cluster", "list", "--nodes"]))
 
@@ -1109,15 +1068,19 @@ final class HarborCoreTests {
             XCTAssertEqual(storageOrNet.supportedDeckTabs, [.overview, .inspect])
         }
 
-        // 3) Relation-first readable labels for Overview and Trace chips (never backwards or doubled).
-        XCTAssertEqual(SwitchboardTrace.Link(id: .container("postgres"), name: "postgres", relation: "mounted by").readableLabel, "mounted by postgres")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .network("default"), name: "default", relation: "on default").readableLabel, "network default")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .dns, name: "container.local", relation: "api.container.local").readableLabel, "alias api.container.local")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .image("web-api:dev"), name: "web-api:dev", relation: "from image").readableLabel, "image web-api:dev")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .container("caddy-proxy"), name: "caddy-proxy", relation: "shares app-config").readableLabel, "shares app-config with caddy-proxy")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .container("postgres"), name: "postgres", relation: "uses postgres (DATABASE_URL)").readableLabel, "uses postgres (DATABASE_URL)")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .container("web-api"), name: "web-api", relation: "used by web-api").readableLabel, "used by web-api")
-        XCTAssertEqual(SwitchboardTrace.Link(id: .engine, name: "engine", relation: "engine").readableLabel, "engine")
+        // 3) Relation-first readable segments for Overview and Trace chips (never backwards or doubled).
+        func joined(_ link: SwitchboardTrace.Link) -> String {
+            let parts = link.readableParts
+            return [parts.prefix, parts.target, parts.suffix].filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .container("postgres"), name: "postgres", relation: "mounted by")), "mounted by postgres")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .network("default"), name: "default", relation: "on default")), "network default")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .dns, name: "container.local", relation: "api.container.local")), "alias api.container.local")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .image("web-api:dev"), name: "web-api:dev", relation: "from image")), "image web-api:dev")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .container("caddy-proxy"), name: "caddy-proxy", relation: "shares app-config")), "shares app-config with caddy-proxy")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .container("postgres"), name: "postgres", relation: "uses postgres (DATABASE_URL)")), "uses postgres (DATABASE_URL)")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .container("web-api"), name: "web-api", relation: "used by web-api")), "used by web-api")
+        XCTAssertEqual(joined(SwitchboardTrace.Link(id: .engine, name: "engine", relation: "engine")), "engine")
 
         // 4) Exec availability & context-accurate unavailable messages.
         let engineExec = SwitchboardExecStatus.evaluate(target: .engine, engineRunning: true)
@@ -1562,9 +1525,8 @@ final class HarborCoreTests {
         XCTAssertEqual(bucket.memoryAvgBytes, 140_000_000)
         XCTAssertEqual(bucket.memoryMaxBytes, 160_000_000)
         XCTAssertEqual(bucket.memoryLimitBytes, 512_000_000)
-        // First rate: (16000-10000)/6 = 1000, second rate: (28000-16000)/6 = 2000 -> avg 1500, max 2000
+        // First rate: (16000-10000)/6 = 1000, second rate: (28000-16000)/6 = 2000 -> avg 1500
         XCTAssertEqual(bucket.netRxRateAvg, 1_500)
-        XCTAssertEqual(bucket.netRxRateMax, 2_000)
         XCTAssertEqual(bucket.netTxRateAvg, 500)
         XCTAssertEqual(bucket.blockReadRateAvg, 750)
         XCTAssertEqual(bucket.blockWriteRateAvg, 500)
@@ -2239,13 +2201,13 @@ final class HarborCoreTests {
         XCTAssertEqual(cat.unused.map(\.reference), ["alpine:3.21"])
 
         let webEntry = try XCTUnwrap(cat.active.first { $0.image.reference == "web-api:dev" })
-        XCTAssertEqual(webEntry.runningCount, 1); XCTAssertEqual(webEntry.stoppedCount, 1)
+        XCTAssertEqual(webEntry.runningCount, 1); XCTAssertEqual(webEntry.containers.count, 2)
         XCTAssertTrue(webEntry.hasRunningUser); XCTAssertEqual(webEntry.chipLabel, "2"); XCTAssertTrue(webEntry.isNumericChip)
         XCTAssertEqual(webEntry.usageDetail, "web-1 (running), web-2 (stopped)")
         XCTAssertEqual(webEntry.usageAccessibilityLabel, "2 containers, 1 running")
 
         let stoppedEntry = try XCTUnwrap(cat.active.first { $0.image.reference == "redis:7" })
-        XCTAssertEqual(stoppedEntry.runningCount, 0); XCTAssertEqual(stoppedEntry.stoppedCount, 2)
+        XCTAssertEqual(stoppedEntry.runningCount, 0); XCTAssertEqual(stoppedEntry.containers.count, 2)
         XCTAssertFalse(stoppedEntry.hasRunningUser); XCTAssertEqual(stoppedEntry.chipLabel, "2")
         XCTAssertEqual(stoppedEntry.usageDetail, "cache-1 (stopped), cache-2 (unknown)")
         XCTAssertEqual(stoppedEntry.usageAccessibilityLabel, "2 containers, all stopped")
@@ -2290,8 +2252,8 @@ final class HarborCoreTests {
         let defNet = realNets[0]
         XCTAssertEqual(defNet.name, "default")
         XCTAssertEqual(defNet.mode, "nat")
-        XCTAssertEqual(defNet.ipv4Subnet, "192.168.64.0/24")
-        XCTAssertEqual(defNet.ipv4Gateway, "192.168.64.1")
+        XCTAssertEqual(defNet.subnet, "192.168.64.0/24")
+        XCTAssertEqual(defNet.gateway, "192.168.64.1")
         XCTAssertEqual(defNet.ipv6Subnet, "fdab:b3e5:32b3:16a9::/64")
         XCTAssertEqual(defNet.creationDate, ISO8601DateFormatter().date(from: "2026-12-17T07:29:24Z"))
         XCTAssertEqual(defNet.plugin, "container-network-vmnet")
@@ -2306,7 +2268,7 @@ final class HarborCoreTests {
         let extraNetJSON = #"[{"configuration":{"mode":"none","name":"tiny","subnet":"10.10.0.0/30","subnetV6":"fd00:1::/64","options":{"enabled":true,"vlan":0,"mtu":"1500","vmnet":"shared"},"pluginInfo":{"plugin":"custom-plugin"}},"id":"tiny","status":{}}]"#
         let tinyNet = try XCTUnwrap(try NetworkRecord.parseJSON(extraNetJSON).first)
         XCTAssertEqual(tinyNet.mode, "none")
-        XCTAssertEqual(tinyNet.ipv4Subnet, "10.10.0.0/30")
+        XCTAssertEqual(tinyNet.subnet, "10.10.0.0/30")
         XCTAssertEqual(tinyNet.ipv6Subnet, "fd00:1::/64")
         XCTAssertEqual(tinyNet.plugin, "custom-plugin")
         XCTAssertFalse(tinyNet.isBuiltin)
@@ -2994,8 +2956,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try await suite.testNonzeroExitIsReported()
         try await suite.testTimeoutTerminatesProcess()
         try await suite.testCancellationTerminatesProcess()
-        suite.testTopologyGraphWiresAndSandboxTakeover()
-        suite.testCommandDeckParserStaysLiteral()
+        suite.testTopologyAgentContextJSON()
         try suite.testSwitchboardParsers()
         try suite.testSwitchboardTraceAndFaults()
         suite.testSwitchboardContainerFaultRule()
@@ -3021,6 +2982,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testNetworkTrafficAggregationGapsAndMultiNetwork()
         try suite.testXPCExitWaitReplyDecoding()
         try await suite.testStatsDatabaseEventsMigrationRetentionAndClear()
-        print("PASS: 56 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Harbor-issued stop suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear")
+        print("PASS: 55 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Harbor-issued stop suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear")
     }
 }

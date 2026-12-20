@@ -131,11 +131,6 @@ public enum StatsTimeRange: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Whether x-axis labels should include the weekday (`EEE HH:mm` or `EEE`) instead of `HH:mm`.
-    public var showsWeekdayOnAxis: Bool {
-        self == .twentyFourHours || self == .sevenDays
-    }
-
     /// Narrowest history range that contains `timestamp`, or `.oneHour` if out of range.
     public static func recommendedHistoryRange(for timestamp: Date, now: Date = Date()) -> StatsTimeRange {
         let age = now.timeIntervalSince(timestamp)
@@ -219,9 +214,7 @@ public struct StatsMinuteBucket: Equatable, Sendable {
     public var memoryMaxBytes: UInt64
     public var memoryLimitBytes: UInt64?
     public var netRxRateAvg: Double?
-    public var netRxRateMax: Double?
     public var netTxRateAvg: Double?
-    public var netTxRateMax: Double?
     public var blockReadRateAvg: Double?
     public var blockWriteRateAvg: Double?
     public var pidsAvg: Double?
@@ -237,9 +230,7 @@ public struct StatsMinuteBucket: Equatable, Sendable {
         memoryMaxBytes: UInt64,
         memoryLimitBytes: UInt64? = nil,
         netRxRateAvg: Double? = nil,
-        netRxRateMax: Double? = nil,
         netTxRateAvg: Double? = nil,
-        netTxRateMax: Double? = nil,
         blockReadRateAvg: Double? = nil,
         blockWriteRateAvg: Double? = nil,
         pidsAvg: Double? = nil,
@@ -254,9 +245,7 @@ public struct StatsMinuteBucket: Equatable, Sendable {
         self.memoryMaxBytes = memoryMaxBytes
         self.memoryLimitBytes = memoryLimitBytes.flatMap { $0 > 0 ? $0 : nil }
         self.netRxRateAvg = netRxRateAvg
-        self.netRxRateMax = netRxRateMax
         self.netTxRateAvg = netTxRateAvg
-        self.netTxRateMax = netTxRateMax
         self.blockReadRateAvg = blockReadRateAvg
         self.blockWriteRateAvg = blockWriteRateAvg
         self.pidsAvg = pidsAvg
@@ -651,9 +640,7 @@ public enum StatsHistory {
             memoryMaxBytes: memMax,
             memoryLimitBytes: memLimit,
             netRxRateAvg: rxRates.isEmpty ? nil : rxRates.reduce(0, +) / Double(rxRates.count),
-            netRxRateMax: rxRates.max(),
             netTxRateAvg: txRates.isEmpty ? nil : txRates.reduce(0, +) / Double(txRates.count),
-            netTxRateMax: txRates.max(),
             blockReadRateAvg: blkRead.isEmpty ? nil : blkRead.reduce(0, +) / Double(blkRead.count),
             blockWriteRateAvg: blkWrite.isEmpty ? nil : blkWrite.reduce(0, +) / Double(blkWrite.count),
             pidsAvg: pids.isEmpty ? nil : pids.reduce(0, +) / Double(pids.count),
@@ -776,9 +763,7 @@ public enum StatsHistory {
                 memoryMaxBytes: memMax,
                 memoryLimitBytes: memLimit,
                 netRxRateAvg: weightedOptional(\.netRxRateAvg),
-                netRxRateMax: items.compactMap(\.netRxRateMax).max(),
                 netTxRateAvg: weightedOptional(\.netTxRateAvg),
-                netTxRateMax: items.compactMap(\.netTxRateMax).max(),
                 blockReadRateAvg: weightedOptional(\.blockReadRateAvg),
                 blockWriteRateAvg: weightedOptional(\.blockWriteRateAvg),
                 pidsAvg: weightedOptional(\.pidsAvg),
