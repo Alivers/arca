@@ -532,15 +532,16 @@ public enum StatsHistory {
         Int64(floor(timestamp.timeIntervalSince1970 / 60.0)) * 60
     }
 
-    /// Derives bytes/sec from two consecutive cumulative counter readings, returning `nil` across gaps and `0` on counter reset.
+    /// Derives bytes/sec from two consecutive cumulative counter readings, returning `nil` across gaps and on a counter reset
+    /// (container restart), so a restart shows as a gap rather than a fake 0 B/s reading.
     public static func deriveRate(
         earlier: UInt64?,
         later: UInt64?,
         interval: TimeInterval,
         maxGap: TimeInterval = defaultMaxRateGap
     ) -> Double? {
-        guard let a = earlier, let b = later, interval > 0, interval <= maxGap else { return nil }
-        return b > a ? Double(b - a) / interval : 0
+        guard let a = earlier, let b = later, interval > 0, interval <= maxGap, b >= a else { return nil }
+        return Double(b - a) / interval
     }
 
     /// Converts sorted raw samples into `StatsChartPoint`s with cumulative network and block I/O rates derived.

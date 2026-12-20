@@ -1275,7 +1275,9 @@ struct SlowRefreshScope: OptionSet {
         if liveMetrics != nextMetrics { liveMetrics = nextMetrics }
 
         if statsRetention.isEnabled, let statsDatabase {
-            let samples = rows.map { StatsSample(from: $0, at: timestamp) }
+            // A reply without memory (e.g. a container mid-shutdown) is left out so charts show a gap, not a dip to 0.
+            let samples = rows.filter { $0.memoryUsageBytes != nil }.map { StatsSample(from: $0, at: timestamp) }
+            guard !samples.isEmpty else { return }
             await statsDatabase.record(samples, retention: statsRetention, now: timestamp)
             statsHistoryRevision += 1
         }

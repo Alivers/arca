@@ -98,7 +98,8 @@ public struct XPCStatsDeltaTracker: Equatable, Sendable {
     public static let defaultMinInterval: TimeInterval = 0.25
 
     /// Derives fractional core utilization (`1.0` = 100% = 1 fully busy core) from two cumulative microsecond readings.
-    /// Returns `nil` when the interval is non-positive or exceeds `maxInterval`, and `0` on counter reset (container restart).
+    /// Returns `nil` when the interval is non-positive or exceeds `maxInterval`, and on a counter reset (container restart),
+    /// because the CPU used across a restart is unknown; the reading becomes the new baseline, so the next tick has a value again.
     public static func cpuUtilization(
         earlierUsec: UInt64,
         laterUsec: UInt64,
@@ -106,7 +107,7 @@ public struct XPCStatsDeltaTracker: Equatable, Sendable {
         maxInterval: TimeInterval = 120
     ) -> Double? {
         guard interval > 0, interval <= maxInterval else { return nil }
-        guard laterUsec >= earlierUsec else { return 0 }
+        guard laterUsec >= earlierUsec else { return nil }
         let deltaUsec = Double(laterUsec - earlierUsec)
         let elapsedUsec = interval * 1_000_000.0
         guard elapsedUsec > 0 else { return nil }
@@ -233,7 +234,7 @@ public final class FallbackStatsSource: StatsSource, @unchecked Sendable {
 
         do {
             let rows = try await primary.readStats(ids: ids, consumer: consumer)
-            lock.lock(); consecutiveTimeouts = 0; lock.unlock()
+            clearTimeoutCount()
             return rows
         } catch {
             if Task.isCancelled { throw error }
@@ -243,14 +244,8 @@ public final class FallbackStatsSource: StatsSource, @unchecked Sendable {
                 throw error
             }
             var shouldLatch = xpcError?.shouldLatchFallback ?? true
-            if case .timeout = xpcError {
-                lock.lock()
-                consecutiveTimeouts += 1
-                if consecutiveTimeouts >= Self.timeoutLatchThreshold {
-                    consecutiveTimeouts = 0
-                    shouldLatch = true
-                }
-                lock.unlock()
+            if case .timeout = xpcError, countTimeoutReachesThreshold() {
+                shouldLatch = true
             }
             recordFallback(latch: shouldLatch, at: now(), message: "Harbor stats: falling back to CLI source (\(error.localizedDescription)).")
             return try await fallback().readStats(ids: ids, consumer: consumer)
@@ -264,6 +259,22 @@ public final class FallbackStatsSource: StatsSource, @unchecked Sendable {
         consecutiveTimeouts = 0
         lock.unlock()
         onPrimaryReset?()
+    }
+
+    private func clearTimeoutCount() {
+        lock.lock()
+        consecutiveTimeouts = 0
+        lock.unlock()
+    }
+
+    /// Counts one all-timeout read; returns true (and restarts the count) once `timeoutLatchThreshold` is reached.
+    private func countTimeoutReachesThreshold() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        consecutiveTimeouts += 1
+        guard consecutiveTimeouts >= Self.timeoutLatchThreshold else { return false }
+        consecutiveTimeouts = 0
+        return true
     }
 
     private func recordFallback(latch: Bool, at timestamp: Date, message: String) {

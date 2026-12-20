@@ -1530,9 +1530,10 @@ final class HarborCoreTests {
         XCTAssertEqual(StatsHistory.targetIDs(containers: [runningCtr, stoppedCtr], clusters: [sampleCluster], includeClusterNodes: true), ["web", "dev"])
         XCTAssertEqual(StatsHistory.targetIDs(containers: [runningCtr, stoppedCtr], clusters: [sampleCluster], includeClusterNodes: false), ["web"])
 
-        // 2) Rate derivation: normal delta, counter reset (restart) -> 0, across gap -> nil
+        // 2) Rate derivation: normal delta, idle -> 0, counter reset (restart) -> nil, across gap -> nil
         XCTAssertEqual(StatsHistory.deriveRate(earlier: 1_000, later: 11_000, interval: 10), 1_000)
-        XCTAssertEqual(StatsHistory.deriveRate(earlier: 9_000, later: 500, interval: 10), 0)
+        XCTAssertEqual(StatsHistory.deriveRate(earlier: 1_000, later: 1_000, interval: 10), 0)
+        XCTAssertNil(StatsHistory.deriveRate(earlier: 9_000, later: 500, interval: 10))
         XCTAssertNil(StatsHistory.deriveRate(earlier: 1_000, later: 7_000, interval: 90, maxGap: 60))
         XCTAssertNil(StatsHistory.deriveRate(earlier: 1_000, later: 7_000, interval: 0))
         XCTAssertNil(StatsHistory.deriveRate(earlier: nil, later: 7_000, interval: 10))
@@ -1771,11 +1772,15 @@ final class HarborCoreTests {
         let sOverlap = tracker.apply(to: try XPCStatsProtocol.decodeStatistics(fixture2), at: t0.addingTimeInterval(10.05))
         XCTAssertEqual(sOverlap.cpuUtilization, 1.5)
 
-        // Counter reset after container restart (currUsec < prevUsec) -> 0%, never negative.
+        // Counter reset after container restart (currUsec < prevUsec) -> nil (a gap, not a fake 0%), never negative;
+        // the reset reading becomes the new baseline, so the next tick has CPU again.
         let fixtureReset = Data(#"{"id":"web-api","memoryUsageBytes":64000000,"cpuUsageUsec":200000,"numProcesses":4}"#.utf8)
         let sReset = tracker.apply(to: try XPCStatsProtocol.decodeStatistics(fixtureReset), at: t0.addingTimeInterval(20))
-        XCTAssertEqual(sReset.cpuUtilization, 0)
-        XCTAssertEqual(sReset.cpuPercent, 0)
+        XCTAssertNil(sReset.cpuUtilization)
+        XCTAssertNil(sReset.cpuPercent)
+        let fixtureAfterReset = Data(#"{"id":"web-api","memoryUsageBytes":64000000,"cpuUsageUsec":5200000,"numProcesses":4}"#.utf8)
+        let sAfterReset = tracker.apply(to: try XPCStatsProtocol.decodeStatistics(fixtureAfterReset), at: t0.addingTimeInterval(30))
+        XCTAssertEqual(sAfterReset.cpuUtilization, 0.5)
 
         // Gap > maxInterval -> nil instead of smearing CPU across downtime.
         XCTAssertNil(XPCStatsDeltaTracker.cpuUtilization(earlierUsec: 1_000_000, laterUsec: 5_000_000, interval: 300, maxInterval: 120))

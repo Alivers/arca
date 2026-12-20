@@ -200,11 +200,13 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
         // Both the reply handler, cancellation handler, and timeout work item execute on the same serial `queue`,
         // so `finished` guarantees single-shot completion without extra locks.
         var finished = false
-        let timeoutWork = DispatchWorkItem { [weak self] in
+        // A timeout fails only this request: cancelling the shared connection would also abort every sibling request
+        // in flight. A dead connection is still dropped by its event handler, and repeated all-timeout reads latch the
+        // CLI fallback in `FallbackStatsSource`.
+        let timeoutWork = DispatchWorkItem {
             guard !finished else { return }
             finished = true
             cancelBox.cancelAction = nil
-            self?.dropConnectionLocked(matching: conn)
             completion(.failure(XPCStatsError.timeout(id)))
         }
         cancelBox.cancelAction = {

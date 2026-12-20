@@ -316,10 +316,16 @@ struct ContainerStatsView: View {
 
     private func inlineNetworkReadout(rx: String, tx: String, prefixAvg: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(prefixAvg ? "NET AVG" : "NET")
+            Text("NET")
                 .font(SBFont.microLabel)
                 .tracking(0.55)
                 .foregroundStyle(Color.sbInk3)
+            if prefixAvg {
+                Text("avg")
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+            }
             Text("↓\(rx)")
                 .font(SBFont.monoSmallMedium)
                 .foregroundStyle(Color.sbAccent)
@@ -962,7 +968,9 @@ struct ContainerStatsView: View {
                 if Task.isCancelled { return }
                 let now = Date()
                 let cutoff = now.addingTimeInterval(-StatsTimeRange.live.duration)
-                localSamples.append(StatsSample(from: current, at: now))
+                if current.memoryUsageBytes != nil {
+                    localSamples.append(StatsSample(from: current, at: now))
+                }
                 localSamples.removeAll { $0.timestamp < cutoff.addingTimeInterval(-15) }
                 liveSeries = StatsHistory.buildSeries(
                     fromRaw: localSamples,
