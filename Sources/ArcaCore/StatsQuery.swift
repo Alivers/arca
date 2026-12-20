@@ -687,9 +687,16 @@ public enum StatsFormatter {
         var object: [String: Any] = ["container": container, "time": timestamp(row.start, timeZone: timeZone),
                                      "seconds": row.seconds, "samples": row.samples]
         for (key, value) in zip(columns(fields), values(row, fields)) where !value.isEmpty {
-            object[key] = Double(value).map { $0.rounded() == $0 && abs($0) < 1e15 ? Int64($0) as Any : $0 as Any } ?? value
+            object[key] = Double(value).map { jsonNumber($0) } ?? value
         }
         return object
+    }
+
+    /// A whole number as an integer, anything else with two decimals (a plain `Double` prints as 26.710000000000001).
+    public static func jsonNumber(_ value: Double) -> Any {
+        guard value.isFinite else { return NSNull() }
+        if value.rounded() == value, abs(value) < 1e15 { return Int64(value) }
+        return NSDecimalNumber(string: String(format: "%.2f", value))
     }
 
     public static func json(_ value: Any) -> String {
@@ -805,7 +812,8 @@ public enum StatsFormatter {
     public static func summaryJSON(_ summary: StatsSummary, peak: CgroupPeaks?, timeZone: TimeZone = .current) -> [String: Any] {
         var metrics: [String: Any] = [:]
         for line in summary.lines {
-            metrics[line.metric.rawValue] = ["min": line.min, "avg": line.avg, "max": line.max, "p95": line.p95]
+            metrics[line.metric.rawValue] = ["min": jsonNumber(line.min), "avg": jsonNumber(line.avg), "max": jsonNumber(line.max),
+                                             "p95": jsonNumber(line.p95)]
         }
         var object: [String: Any] = ["container": summary.containerID, "samples": summary.samples,
                                      "resolution": summary.tier.label, "metrics": metrics]
@@ -843,9 +851,14 @@ public enum MemoryAdvice {
     /// the running container) takes precedence over the peak when known.
     public static func advise(peakBytes: UInt64, limitBytes: UInt64?, workingSetBytes: UInt64? = nil) -> (bytes: UInt64, nearLimit: Bool) {
         let near = isNearLimit(peakBytes: peakBytes, limitBytes: limitBytes)
-        if let workingSetBytes { return (suggest(peakBytes: workingSetBytes), near) }
-        if near, let limitBytes { return (limitBytes, true) }
-        return (suggest(peakBytes: peakBytes), false)
+        let basis = workingSetBytes ?? peakBytes
+        if workingSetBytes == nil, near, let limitBytes { return (limitBytes, true) }
+        let bytes = suggest(peakBytes: basis)
+        // A limit set below the 512 MiB floor on purpose isn't raised just to reach the floor.
+        if let limitBytes, limitBytes < minimum, bytes == minimum, Double(basis) * headroom <= Double(limitBytes) {
+            return (limitBytes, near)
+        }
+        return (bytes, near)
     }
 
     public static func suggest(peakBytes: UInt64) -> UInt64 {
@@ -971,7 +984,7 @@ public enum UsageReport {
                                          "resolution": line.tier.label]
             if let limit = line.limitBytes { object["limit_bytes"] = limit }
             if let saving = line.savingBytes { object["saving_bytes"] = saving }
-            if let cpu = line.cpuP95 { object["cpu_p95"] = cpu }
+            if let cpu = line.cpuP95 { object["cpu_p95"] = StatsFormatter.jsonNumber(cpu) }
             if let workingSet = line.workingSetBytes { object["without_cache_bytes"] = workingSet }
             object["near_limit"] = line.nearLimit
             return object
@@ -986,13 +999,14 @@ public struct StatsWatchState: Sendable {
     private var previous: [String: StatsSample] = [:]
     public init() {}
 
-    public mutating func ingest(_ stats: [ContainerStats], at time: Date) -> [(String, StatsRow)] {
+    /// `interval` is the row width (the time between reads).
+    public mutating func ingest(_ stats: [ContainerStats], at time: Date, interval: TimeInterval = 0) -> [(String, StatsRow)] {
         stats.map { stat in
             let sample = StatsSample(from: stat, at: time)
             let rows = StatsRow.rows(fromRaw: [previous[stat.id], sample].compactMap { $0 })
             previous[stat.id] = sample
             var row = rows.last!
-            row.seconds = 0
+            row.seconds = Int(interval.rounded())
             return (stat.id, row)
         }
     }

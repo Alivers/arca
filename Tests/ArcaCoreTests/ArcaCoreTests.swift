@@ -1660,6 +1660,12 @@ final class ArcaCoreTests {
         XCTAssertEqual(StatsFormatter.csvLine(container: "a,b", row: rows[3], fields: [.cpu, .net], timeZone: utcZone),
                        "\"a,b\",2025-12-20T03:15:10Z,10,1,10,10,1000,")
         let object = StatsFormatter.jsonObject(container: "web", row: rows[3], fields: [.mem], timeZone: utcZone)
+        XCTAssertEqual(StatsFormatter.jsonLine(["cpu": StatsFormatter.jsonNumber(26.71), "n": StatsFormatter.jsonNumber(3)]), #"{"cpu":26.71,"n":3}"#)
+        XCTAssertEqual(MemoryAdvice.advise(peakBytes: 2 << 20, limitBytes: 200 << 20).bytes, 200 << 20)
+        XCTAssertEqual(MemoryAdvice.advise(peakBytes: 2 << 20, limitBytes: 4 << 30).bytes, 512 << 20)
+        XCTAssertEqual(try ArcaCLI.route(["pull", "amd64/busybox"], defaults: CLIDefaults(), environment: [:], hostArchitecture: "arm64").hintOnFailure?
+            .contains("arca pull --platform linux/amd64 amd64/busybox"), true)
+        XCTAssertNil(try ArcaCLI.route(["pull", "--platform", "linux/amd64", "x"], defaults: CLIDefaults(), environment: [:], hostArchitecture: "arm64").hintOnFailure)
         XCTAssertEqual(object["mem_max"] as? Int64, Int64(101 << 20)); XCTAssertTrue(object["cpu_avg"] == nil)
         XCTAssertTrue(StatsFormatter.summaryTable([rawSummary], peaks: ["web": CgroupPeaks(memoryBytes: 200 << 20, pids: 9)]).contains("exact peak 200M"))
         XCTAssertEqual(StatsFormatter.table(["A", "B"], [["x", "1"], ["yy", "22"]]), "A    B\nx    1\nyy  22")
@@ -1683,8 +1689,9 @@ final class ArcaCoreTests {
         var watchState = StatsWatchState()
         let first = watchState.ingest(try NativeParser.stats(#"[{"id":"web","memoryUsageBytes":1,"networkRxBytes":100}]"#), at: Date(timeIntervalSince1970: 100))
         XCTAssertNil(first[0].1.netRx)
-        let second = watchState.ingest(try NativeParser.stats(#"[{"id":"web","memoryUsageBytes":1,"networkRxBytes":300}]"#), at: Date(timeIntervalSince1970: 102))
-        XCTAssertEqual(second[0].1.netRx, 100)
+        let second = watchState.ingest(try NativeParser.stats(#"[{"id":"web","memoryUsageBytes":1,"networkRxBytes":300}]"#),
+                                       at: Date(timeIntervalSince1970: 102), interval: 2)
+        XCTAssertEqual(second[0].1.netRx, 100); XCTAssertEqual(second[0].1.seconds, 2)
     }
 
     func testPrunePlanAndContainerResourceDefaults() throws {
@@ -2555,6 +2562,26 @@ final class ArcaCoreTests {
         await db.record(batch(120, memBase: 100 << 20), runs: ["web": newRun], retention: .sevenDays, now: now.addingTimeInterval(200))
         await db.flush(retention: .sevenDays, now: now.addingTimeInterval(200))
         XCTAssertEqual(StatsHistoryReader(url: dbURL)?.history(containerID: "web", from: now, until: now.addingTimeInterval(300))?.runs, [newRun])
+
+        // Once the app has closed the database (no -wal/-shm left), or for a copied file, a read-only connection
+        // can't build the WAL index; the reader then opens it immutable instead of failing every statement.
+        let closedURL = tempDir.appendingPathComponent("closed.sqlite"), copyURL = tempDir.appendingPathComponent("copy.sqlite")
+        do {
+            let closed = StatsDatabase(url: closedURL, flushInterval: 60)
+            await closed.record(batch(0, memBase: 100 << 20), runs: ["web": newRun], retention: .sevenDays, now: now.addingTimeInterval(60))
+            await closed.flush(retention: .sevenDays, now: now.addingTimeInterval(60))
+            closed.flushSynchronouslyForTermination(retention: .sevenDays, now: now.addingTimeInterval(60))
+        }
+        try fm.copyItem(at: closedURL, to: copyURL)
+        XCTAssertFalse(fm.fileExists(atPath: copyURL.path + "-shm"))
+        let copied = try XCTUnwrap(try StatsHistoryReader.open(url: copyURL))
+        XCTAssertEqual(copied.containerIDs(), ["web"])
+        XCTAssertEqual(copied.history(containerID: "web", from: now.addingTimeInterval(-60), until: now.addingTimeInterval(120))?.raw.count, 6)
+        XCTAssertEqual(StatsDatabase.lastActivity(url: copyURL).keys.sorted(), ["web"])
+        XCTAssertNil(try StatsHistoryReader.open(url: tempDir.appendingPathComponent("none.sqlite")))
+        let garbage = tempDir.appendingPathComponent("garbage.sqlite")
+        try Data(repeating: 7, count: 4096).write(to: garbage)
+        XCTAssertThrowsError(try StatsHistoryReader.open(url: garbage))
         #endif
     }
 

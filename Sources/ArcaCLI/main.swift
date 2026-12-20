@@ -205,10 +205,22 @@ func cgroupPeaks(_ ids: [String]) async -> [String: CgroupPeaks] {
 
 #if canImport(SQLite3)
 func openHistory() -> StatsHistoryReader {
-    guard let reader = StatsHistoryReader(url: statsURL) else {
+    let opened: StatsHistoryReader?
+    do { opened = try StatsHistoryReader.open(url: statsURL) } catch { fail(error.localizedDescription) }
+    guard let reader = opened else {
         fail("there is no stats history at \(statsURL.path). Arca records it while it runs (Settings → Stats history).")
     }
     return reader
+}
+
+/// Where averaged rows end and 10-second samples begin, for the notes under the output.
+func averagesNote(_ rows: [StatsRow]) -> String? {
+    guard let coarse = rows.filter({ $0.tier != .raw }).map(\.tier).max() else { return nil }
+    let label = coarse == .fiveMinute ? "1-minute and 5-minute averages" : "1-minute averages"
+    if let firstRaw = rows.filter({ $0.tier == .raw }).map(\.start).min() {
+        return "before \(localTime(firstRaw)) the history holds only \(label)"
+    }
+    return "this window holds only \(label)"
 }
 
 /// The window's rows for each container asked for (or every container with rows in it).
@@ -235,6 +247,12 @@ func historyRows(_ reader: StatsHistoryReader, ids asked: [String], from: Date, 
 }
 #endif
 
+func peakNote(_ id: String, _ peak: CgroupPeaks) -> String {
+    let memory = peak.memoryBytes.map { StatsHistory.formatBytesCompact(Double($0)) } ?? "-"
+    let noCache = peak.workingSetBytes.map { ", without page cache now \(StatsHistory.formatBytesCompact(Double($0)))" } ?? ""
+    return "\(id): exact peak since start: memory \(memory) (incl. page cache)\(noCache), processes \(peak.pids.map(String.init) ?? "-")."
+}
+
 func statsHistory(_ options: StatsOptions) async -> Never {
     #if canImport(SQLite3)
     let reader = openHistory()
@@ -245,6 +263,12 @@ func statsHistory(_ options: StatsOptions) async -> Never {
     let found = historyRows(reader, ids: options.containers, from: from, until: until, run: options.run)
     guard !found.isEmpty else {
         if options.containers.isEmpty { fail("no container has stats history between \(localTime(from)) and \(localTime(until)).") }
+        // Without history, --peak can still read what the kernel of a running container keeps.
+        if options.peak {
+            let peaks = await cgroupPeaks(options.containers)
+            for (id, peak) in peaks.sorted(by: { $0.key < $1.key }) { say(peakNote(id, peak)) }
+            if !peaks.isEmpty { exit(0) }
+        }
         exit(1)
     }
     let peaks = options.peak ? await cgroupPeaks(found.map(\.id)) : [:]
@@ -255,8 +279,8 @@ func statsHistory(_ options: StatsOptions) async -> Never {
         switch options.format {
         case .table:
             write(StatsFormatter.summaryTable(summaries, peaks: peaks))
-            for summary in summaries where summary.tier != .raw {
-                say("\(summary.containerID): min and p95 are of \(summary.tier.label) (older than 24 hours, Arca keeps averages).")
+            for item in found {
+                if let note = averagesNote(item.rows) { say("\(item.id): \(note), so min and p95 there are figures of averages.") }
             }
         case .json:
             write(StatsFormatter.json(summaries.map { StatsFormatter.summaryJSON($0, peak: peaks[$0.containerID]) }))
@@ -287,14 +311,10 @@ func statsHistory(_ options: StatsOptions) async -> Never {
             item.rows.map { StatsFormatter.jsonObject(container: item.id, row: $0, fields: options.fields) }
         }))
     }
-    if output.flatMap(\.rows).contains(where: { $0.tier != .raw }) {
-        say("rows older than 24 hours are 1-minute or 5-minute averages; CPU MAX and MEM MAX are still the largest sample.")
+    if let note = averagesNote(found.flatMap(\.rows)) {
+        say("\(note); CPU MAX, MEM MAX and PIDS MAX are still the largest sample.")
     }
-    for (id, peak) in peaks.sorted(by: { $0.key < $1.key }) {
-        let memory = peak.memoryBytes.map { StatsHistory.formatBytesCompact(Double($0)) } ?? "-"
-        let noCache = peak.workingSetBytes.map { ", without page cache now \(StatsHistory.formatBytesCompact(Double($0)))" } ?? ""
-        say("\(id): exact peak since start: memory \(memory) (incl. page cache)\(noCache), processes \(peak.pids.map(String.init) ?? "-").")
-    }
+    for (id, peak) in peaks.sorted(by: { $0.key < $1.key }) { say(peakNote(id, peak)) }
     exit(0)
     #else
     fail("stats history is only kept on macOS.")
@@ -328,7 +348,7 @@ func watchStats(_ options: StatsOptions) async -> Never {
         do {
             let stats = try await source.readStats(ids: options.containers, consumer: .live)
             failures = stats.isEmpty ? failures + 1 : 0
-            for (id, row) in state.ingest(stats, at: tick) {
+            for (id, row) in state.ingest(stats, at: tick, interval: options.interval) {
                 switch options.format {
                 case .table:
                     write(StatsFormatter.row(StatsFormatter.tableCells(row, fields: fields, container: id, timeFormat: "HH:mm:ss"),
@@ -388,6 +408,13 @@ case .container(let args):
         exit(0)
     }
     if invocation.translated && !globals.quiet { show(args) }
+    if let hint = invocation.hintOnFailure {
+        // Run as a child so a failure can be explained; Ctrl-C still reaches it (same process group).
+        signal(SIGINT) { _ in }
+        let status = run(container, ["container"] + args)
+        if status != 0 && !globals.quiet { say(hint) }
+        exit(status)
+    }
     exec(container, ["container"] + args)
 case .prune(let options):
     await prune(options)

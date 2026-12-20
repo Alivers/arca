@@ -1264,13 +1264,8 @@ extension StatsDatabase {
     /// keyed by container id. Opens the file read-only and never creates or migrates it, so the `arca` command
     /// can read the app's history while the app writes. Empty when there is no readable history.
     public static func lastActivity(url: URL = defaultURL()) -> [String: Date] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db = handle else {
-            sqlite3_close(handle); return [:]
-        }
+        guard let db = try? StatsHistoryReader.openReadOnly(url) else { return [:] }
         defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 2000)
         let sql = """
             SELECT c.container_id, MAX(a.t) FROM stats_containers c JOIN (
                 SELECT container_key AS k, MAX(t) AS t FROM stats_raw GROUP BY container_key

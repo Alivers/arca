@@ -8,15 +8,50 @@ public final class StatsHistoryReader {
     private let db: OpaquePointer
 
     /// Nil when there is no history file or it can't be read.
-    public init?(url: URL = StatsDatabase.defaultURL()) {
+    public convenience init?(url: URL = StatsDatabase.defaultURL()) {
+        guard let handle = try? Self.openReadOnly(url) else { return nil }
+        self.init(handle: handle)
+    }
+
+    private init(handle: OpaquePointer) {
+        db = handle
+    }
+
+    /// Nil when there is no history file; throws when there is one that can't be read.
+    public static func open(url: URL = StatsDatabase.defaultURL()) throws -> StatsHistoryReader? {
+        guard let handle = try openReadOnly(url) else { return nil }
+        return StatsHistoryReader(handle: handle)
+    }
+
+    /// Opens a stats database read-only. The database is in WAL mode, and a read-only connection can't create the
+    /// `-shm` index the WAL needs: while Arca runs it exists, but after Arca quits (the last connection removes
+    /// `-wal` and `-shm`) or for a copied file, every statement would fail. Then nothing writes the file, so it is
+    /// opened as immutable instead. Nil when the file doesn't exist.
+    static func openReadOnly(_ url: URL) throws -> OpaquePointer? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let handle else {
+        var lastError = "unknown error"
+        func attempt(_ name: String, _ flags: Int32) -> OpaquePointer? {
+            var handle: OpaquePointer?
+            let opened = sqlite3_open_v2(name, &handle, flags, nil)
+            guard opened == SQLITE_OK, let handle else {
+                if let handle { lastError = String(cString: sqlite3_errmsg(handle)) }
+                sqlite3_close(handle)
+                return nil
+            }
+            sqlite3_busy_timeout(handle, 2000)
+            var stmt: OpaquePointer?
+            let readable = sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM sqlite_master;", -1, &stmt, nil) == SQLITE_OK
+                && sqlite3_step(stmt) == SQLITE_ROW
+            if !readable { lastError = String(cString: sqlite3_errmsg(handle)) }
+            sqlite3_finalize(stmt)
+            if readable { return handle }
             sqlite3_close(handle)
             return nil
         }
-        db = handle
-        sqlite3_busy_timeout(db, 2000)
+        if let handle = attempt(url.path, SQLITE_OPEN_READONLY) { return handle }
+        let encoded = url.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? url.path
+        if let handle = attempt("file:" + encoded + "?immutable=1", SQLITE_OPEN_READONLY | SQLITE_OPEN_URI) { return handle }
+        throw ArcaError.message("could not read the stats history at \(url.path): \(lastError).")
     }
 
     deinit { sqlite3_close(db) }

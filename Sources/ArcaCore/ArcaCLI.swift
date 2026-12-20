@@ -41,6 +41,16 @@ public enum ArcaCLI {
         public var notes: [String]
         /// Whether the arguments differ from what the user typed (so the translation is worth printing).
         public var translated: Bool
+        /// Printed when the command fails (e.g. a pull Arca narrowed to this Mac's platform).
+        public var hintOnFailure: String? = nil
+    }
+
+    /// When a pull that Arca narrowed to `platform` fails: the image may not have that platform.
+    public static func pullFailureHint(platform: String, reference: String?) -> String {
+        let ref = reference ?? "IMAGE"
+        return "If \(ref) has no \(platform) variant (\"unsupported platform\"), pull the one it has, e.g. "
+            + "arca pull --platform linux/amd64 \(ref) (runs under Rosetta), or --all-platforms. "
+            + "A failed pull can leave an empty entry in container image list; container image delete \(ref) removes it."
     }
 
     /// Reads one command line. `arguments` excludes the program name. `memoryAdvisor` answers `--memory auto`
@@ -74,12 +84,13 @@ public enum ArcaCLI {
             let pulled = PullPolicy.arguments(Array(args.dropFirst()), defaults: defaults, environment: environment,
                                               hostArchitecture: hostArchitecture)
             return Invocation(globals: globals, route: .container(["image", "pull"] + pulled.arguments), notes: pulled.notes,
-                              translated: true)
+                              translated: true, hintOnFailure: PullPolicy.hint(pulled, original: Array(args.dropFirst())))
         case "image" where args.count > 1 && args[1] == "pull", "i" where args.count > 1 && args[1] == "pull":
             let pulled = PullPolicy.arguments(Array(args.dropFirst(2)), defaults: defaults, environment: environment,
                                               hostArchitecture: hostArchitecture)
             return Invocation(globals: globals, route: .container([verb, "pull"] + pulled.arguments), notes: pulled.notes,
-                              translated: pulled.arguments != Array(args.dropFirst(2)))
+                              translated: pulled.arguments != Array(args.dropFirst(2)),
+                              hintOnFailure: PullPolicy.hint(pulled, original: Array(args.dropFirst(2))))
         case "prune":
             if args.contains("-h") || args.contains("--help") { return plain(.help) }
             // `arca prune -n` reads as naturally as `arca -n prune`.
@@ -415,6 +426,13 @@ public enum PullPolicy {
         let platform = "linux/" + hostArchitecture
         return Result(arguments: ["--platform", platform] + args,
                       notes: ["Pulling only \(platform); pass --all-platforms for every platform."])
+    }
+
+    /// The failure hint for a pull whose platform Arca added, else nil.
+    static func hint(_ result: Result, original: [String]) -> String? {
+        guard result.arguments.first == "--platform", original.first != "--platform", result.arguments.count > 1 else { return nil }
+        let reference = original.last(where: { !$0.hasPrefix("-") })
+        return ArcaCLI.pullFailureHint(platform: result.arguments[1], reference: reference)
     }
 
     /// The platform the app's Pull adds, or nil when it pulls every platform.
