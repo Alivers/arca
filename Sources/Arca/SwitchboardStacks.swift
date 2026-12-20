@@ -4,7 +4,7 @@ import ArcaCore
 
 // MARK: - Column 01: Compose stacks
 
-/// One compose stack in Column 01: a header (status beads, changed count, Up) over compact one-line service rows on
+/// One compose stack in Column 01: a header (status beads, pending Up changes, Up) over compact one-line service rows on
 /// the same 1 pt rail as a network. Selecting the stack opens its topology in the Deck.
 struct StackRailSection: View {
     @Environment(Store.self) private var store
@@ -30,7 +30,7 @@ struct StackRailSection: View {
                 visualState: groupVis,
                 beads: stack.services.map { beadStatus($0, engineRunning: engineRunning) },
                 countText: stack.isDown ? "down" : store.stackCountText(stack),
-                changed: plan?.changedServices.count ?? 0,
+                changes: stack.isDown ? [] : plan?.changes ?? [],
                 needsUp: stack.isDown || !(plan?.isUpToDate ?? true) || store.stackStatusKind(stack) != .ok,
                 busy: store.isBusy("stack " + stack.name)
             )
@@ -126,7 +126,8 @@ private struct StackHeaderRow: View {
     let visualState: SwitchboardNetworkVisualState
     let beads: [SBStatusKind]
     let countText: String
-    let changed: Int
+    /// What Up would do besides keeping services (the same count as the Deck's `Up · N` and its plan).
+    let changes: [ComposeStackPlan.Item]
     let needsUp: Bool
     let busy: Bool
     @ViewState<Bool> private var hovering = false
@@ -185,8 +186,8 @@ private struct StackHeaderRow: View {
                     }
                     .fixedSize()
                     .accessibilityHidden(true)
-                    if changed > 0 {
-                        Text("\(changed) changed")
+                    if !changes.isEmpty {
+                        Text("\(changes.count) pending")
                             .font(SBFont.chartAxis)
                             .foregroundStyle(Color.sbAccent)
                             .lineLimit(1)
@@ -194,7 +195,7 @@ private struct StackHeaderRow: View {
                             .frame(height: 16)
                             .background(Color.sbAccentSoft, in: Capsule())
                             .fixedSize()
-                            .help("Up recreates \(changed) service\(changed == 1 ? "" : "s") whose configuration changed")
+                            .help("Up would " + changes.map { "\($0.action.rawValue) \($0.service)" }.joined(separator: ", "))
                     }
                     Text(countText)
                         .font(SBFont.secondary.monospacedDigit())
@@ -222,7 +223,7 @@ private struct StackHeaderRow: View {
             }
             if needsUp {
                 Button(busy ? "…" : "Up") { store.stackUp(stack) }
-                    .buttonStyle(SBButtonStyle(tone: stack.isDown ? .primary : .normal, compact: true))
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     .disabled(busy || stack.project == nil || !store.engine.isRunning)
                     .accessibilityLabel(busy ? "Working" : "Up \(stack.name)")
                     .help(stack.project == nil ? (stack.fileProblem ?? "No compose file") : "arca up -d")

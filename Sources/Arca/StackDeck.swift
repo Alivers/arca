@@ -81,11 +81,15 @@ private struct StackTopologyPane: View {
     var body: some View {
         let layout = ComposeStackLayout.compute(stack)
         HStack(spacing: 0) {
-            ScrollView([.horizontal, .vertical]) {
-                StackTopologyGraph(stack: stack, layout: layout)
-                    .padding(.horizontal, 14).padding(.vertical, 10)
+            // The graph stretches to the pane (wider stages, taller rows in Tall) and scrolls once it no longer fits.
+            GeometryReader { proxy in
+                ScrollView([.horizontal, .vertical]) {
+                    StackTopologyGraph(stack: stack, layout: layout,
+                                       available: CGSize(width: proxy.size.width - 28, height: proxy.size.height - 20))
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                }
+                .scrollIndicators(.automatic)
             }
-            .scrollIndicators(.automatic)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             Rectangle().fill(Color.sbHairline).frame(width: 1)
@@ -103,19 +107,29 @@ private struct StackTopologyGraph: View {
     let layout: ComposeStackLayout
     @ViewState<String?> private var hovered: String? = nil
 
+    /// The pane's size; the graph never draws smaller than its minimum stage width and row height.
+    var available: CGSize = .zero
+
     static let gutter: CGFloat = 128
-    static let columnWidth: CGFloat = 206
-    static let nodeWidth: CGFloat = 176
     static let nodeHeight: CGFloat = 28
-    static let rowHeight: CGFloat = 38
     static let headerHeight: CGFloat = 22
 
-    private var width: CGFloat { Self.gutter + CGFloat(max(1, layout.stageCount)) * Self.columnWidth }
-    private var height: CGFloat { Self.headerHeight + CGFloat(max(1, layout.rowCount)) * Self.rowHeight + 4 }
+    private var columnWidth: CGFloat {
+        let stages = CGFloat(max(1, layout.stageCount))
+        return min(320, max(206, (available.width - Self.gutter) / stages))
+    }
+    private var nodeWidth: CGFloat { min(250, columnWidth - 30) }
+    private var rowHeight: CGFloat {
+        let rows = CGFloat(max(1, layout.rowCount))
+        return min(64, max(38, (available.height - Self.headerHeight - 4) / rows))
+    }
+
+    private var width: CGFloat { Self.gutter + CGFloat(max(1, layout.stageCount)) * columnWidth }
+    private var height: CGFloat { Self.headerHeight + CGFloat(max(1, layout.rowCount)) * rowHeight + 4 }
 
     private func origin(_ node: ComposeStackLayout.Node) -> CGPoint {
-        CGPoint(x: Self.gutter + CGFloat(node.stage) * Self.columnWidth,
-                y: Self.headerHeight + CGFloat(node.row) * Self.rowHeight + (Self.rowHeight - Self.nodeHeight) / 2)
+        CGPoint(x: Self.gutter + CGFloat(node.stage) * columnWidth,
+                y: Self.headerHeight + CGFloat(node.row) * rowHeight + (rowHeight - Self.nodeHeight) / 2)
     }
 
     /// The service whose wires are drawn in the accent: the hovered node, else the selected container's service.
@@ -130,11 +144,14 @@ private struct StackTopologyGraph: View {
         ZStack(alignment: .topLeading) {
             // Band backgrounds and labels.
             ForEach(Array(layout.bands.enumerated()), id: \.element.id) { index, band in
-                let top = Self.headerHeight + CGFloat(band.firstRow) * Self.rowHeight
+                let top = Self.headerHeight + CGFloat(band.firstRow) * rowHeight
                 Rectangle()
                     .fill(index.isMultiple(of: 2) ? Color.sbWell : Color.clear)
-                    .frame(width: width, height: CGFloat(band.rowCount) * Self.rowHeight)
+                    .frame(width: width, height: CGFloat(band.rowCount) * rowHeight)
                     .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+                    .overlay(alignment: .bottom) {
+                        if index == layout.bands.count - 1 { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+                    }
                     .offset(y: top)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
@@ -164,8 +181,8 @@ private struct StackTopologyGraph: View {
                     .foregroundStyle(Color.sbInk2)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(width: Self.columnWidth - 12, alignment: .leading)
-                    .offset(x: Self.gutter + CGFloat(index) * Self.columnWidth, y: 3)
+                    .frame(width: columnWidth - 12, alignment: .leading)
+                    .offset(x: Self.gutter + CGFloat(index) * columnWidth, y: 3)
                     .help(title)
             }
 
@@ -174,7 +191,7 @@ private struct StackTopologyGraph: View {
                 for edge in layout.edges {
                     guard let from = layout.node(edge.from), let to = layout.node(edge.to) else { continue }
                     let a = origin(from), b = origin(to)
-                    let start = CGPoint(x: a.x + Self.nodeWidth, y: a.y + Self.nodeHeight / 2)
+                    let start = CGPoint(x: a.x + nodeWidth, y: a.y + Self.nodeHeight / 2)
                     let end = CGPoint(x: b.x, y: b.y + Self.nodeHeight / 2)
                     var path = Path()
                     path.move(to: start)
@@ -206,7 +223,7 @@ private struct StackTopologyGraph: View {
                         lit: focus == service.name,
                         waitsFor: service.dependsOn
                     )
-                    .frame(width: Self.nodeWidth, height: Self.nodeHeight)
+                    .frame(width: nodeWidth, height: Self.nodeHeight)
                     .offset(x: origin(node).x, y: origin(node).y)
                     .onHover { inside in
                         if inside { hovered = service.name } else if hovered == service.name { hovered = nil }
