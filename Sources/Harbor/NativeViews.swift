@@ -29,6 +29,8 @@ struct OperationTile: View {
     @Environment(Store.self) private var store
     let operation: NativeOperation
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         Button { store.present(.operation(NativeRequest(operation))) } label: {
@@ -71,11 +73,14 @@ struct OperationTile: View {
             .background(hovering ? Color.sbHover : Color.sbSurface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(hovering ? Color.sbBorder : Color.sbHairline, lineWidth: 1)
+                    .strokeBorder(contrast == .increased ? Color.sbWire : (hovering ? Color.sbBorder : Color.sbHairline), lineWidth: 1)
             }
+            .sbFocusRing(isFocused, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
     }
 }
@@ -85,6 +90,8 @@ struct CatalogModalView: View {
     @Environment(Store.self) private var store
     @ViewState<String> private var search = ""
     @ViewState<String> private var custom = ""
+    @FocusState private var searchFocused: Bool
+    @FocusState private var customFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -96,16 +103,22 @@ struct CatalogModalView: View {
                         .textFieldStyle(.plain)
                         .font(SBFont.body)
                         .foregroundStyle(Color.sbInk)
+                        .focused($searchFocused)
                     if !search.isEmpty {
-                        Button("×") { search = "" }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.sbInk2)
-                            .accessibilityLabel("Clear search")
+                        Button { search = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .symbolRenderingMode(.hierarchical)
+                                .foregroundStyle(Color.sbInk2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
                     }
                 }
                 .padding(.horizontal, 9).frame(height: 28)
                 .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.sbWire, lineWidth: 1) }
+                .sbFocusRing(searchFocused, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
 
                 HStack(spacing: 6) {
                     Text("container")
@@ -115,6 +128,7 @@ struct CatalogModalView: View {
                         .textFieldStyle(.plain)
                         .font(SBFont.mono)
                         .foregroundStyle(Color.sbInk)
+                        .focused($customFocused)
                         .onSubmit(openCustom)
                     Button("Open", action: openCustom)
                         .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
@@ -123,6 +137,7 @@ struct CatalogModalView: View {
                 .padding(.horizontal, 9).frame(height: 28)
                 .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.sbWire, lineWidth: 1) }
+                .sbFocusRing(customFocused, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
             .padding(12)
             .background(Color.sbSurface)
@@ -162,6 +177,7 @@ private struct CatalogRow: View {
     @Environment(Store.self) private var store
     let operation: NativeOperation
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         Button { store.present(.operation(NativeRequest(operation))) } label: {
@@ -188,9 +204,12 @@ private struct CatalogRow: View {
             }
             .padding(.horizontal, 8).frame(height: 29)
             .background(hovering ? Color.sbHover : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .sbFocusRing(isFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
     }
 }

@@ -23,7 +23,7 @@ struct NativeRequest: Identifiable {
 enum SheetRoute: Identifiable {
     case run(RunOptions), pull, operation(NativeRequest), output(Job)
     case build(BuildOptions), tag(ImageRow), createNetwork, createVolume
-    case commit(ContainerRow), createCluster, settings, catalog, engine
+    case commit(ContainerRow), createCluster, catalog, engine
 
     var id: String {
         switch self {
@@ -37,16 +37,15 @@ enum SheetRoute: Identifiable {
         case .createVolume: "volume"
         case .commit(let container): "commit " + container.id
         case .createCluster: "cluster"
-        case .settings: "settings"
         case .catalog: "catalog"
         case .engine: "engine"
         }
     }
 
-    /// Form modals with user input lock backdrop clicks so an accidental click outside never discards half-filled fields.
+    /// Form sheets with user input disable interactive dismissal so Escape or outside clicks never discard edits.
     var dismissesOnBackdropTap: Bool {
         switch self {
-        case .output, .settings, .catalog, .engine: true
+        case .output, .catalog, .engine: true
         case .run, .pull, .operation, .build, .tag, .createNetwork, .createVolume, .commit, .createCluster: false
         }
     }
@@ -180,7 +179,7 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     @MainActor
     func apply() {
         // Never override the snapshot hook while it forces light/dark captures.
-        guard SnapshotMode.outputDirectory == nil else { return }
+        guard !SnapshotMode.isCapturing else { return }
         NSApp.appearance = nsAppearance
     }
 }
@@ -370,8 +369,9 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var skippedAuxiliaryInBackground = false
     @ObservationIgnored private var refreshQueued = false
     @ObservationIgnored private var seededInitialSelection = false
-    @ObservationIgnored private weak var savedFirstResponder: NSResponder?
     @ObservationIgnored var versionPath = ""
+    /// The Switchboard window (set by `RootView`); Find only acts while it or one of its sheets is key.
+    @ObservationIgnored weak var mainWindow: NSWindow?
     @ObservationIgnored var lastUpdateCheck = UserDefaults.standard.object(forKey: Preference.lastUpdateCheck) as? Date ?? .distantPast
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var toastToken = 0
@@ -800,8 +800,9 @@ struct SlowRefreshScope: OptionSet {
     }
 
     /// ⌘F / ⌘G / ⇧⌘G go to the Deck's Inspect search or log filter while one shows, else to the system find bar of
-    /// a focused output text view (job output), else ⌘F focuses ⌘K.
+    /// a focused output text view (job output), else ⌘F focuses ⌘K. Ignored while another window (Settings) is key.
     func find(_ command: FindCommand) {
+        if let main = mainWindow, let key = NSApp.keyWindow, key !== main, key.sheetParent !== main { return }
         let tabs = activeTarget.supportedDeckTabs
         let subTab = tabs.contains(deckSubTab) ? deckSubTab : (tabs.first ?? .overview)
         if sheet == nil, deckMode == .resource, subTab == .inspect || subTab == .logsExec {
@@ -1352,31 +1353,7 @@ struct SlowRefreshScope: OptionSet {
 
     // MARK: Sheets & Confirmations
 
-    private func captureFirstResponderIfNeeded() {
-        guard sheet == nil && confirmation == nil else { return }
-        if let responder = NSApp.keyWindow?.firstResponder, responder !== NSApp.keyWindow {
-            savedFirstResponder = responder
-        }
-    }
-
-    private func restoreFirstResponderIfIdle() {
-        guard sheet == nil && confirmation == nil else { return }
-        let target = savedFirstResponder
-        savedFirstResponder = nil
-        Task { @MainActor in
-            guard self.sheet == nil && self.confirmation == nil, let window = NSApp.keyWindow else { return }
-            if let view = target as? NSView, view.window === window, view.acceptsFirstResponder {
-                window.makeFirstResponder(view)
-            } else if let target, !(target is NSView), target.acceptsFirstResponder {
-                window.makeFirstResponder(target)
-            } else {
-                window.makeFirstResponder(window.contentView)
-            }
-        }
-    }
-
     func present(_ route: SheetRoute) {
-        captureFirstResponderIfNeeded()
         hostPopoverOpen = false
         legendPopoverOpen = false
         commandStartersOpen = false
@@ -1390,11 +1367,9 @@ struct SlowRefreshScope: OptionSet {
 
     func dismissSheet() {
         sheet = nil
-        restoreFirstResponderIfIdle()
     }
 
     func confirm(title: String, message: String, confirmTitle: String, destructive: Bool = true, action: @escaping @MainActor () -> Void) {
-        captureFirstResponderIfNeeded()
         hostPopoverOpen = false
         legendPopoverOpen = false
         commandStartersOpen = false
@@ -1404,7 +1379,6 @@ struct SlowRefreshScope: OptionSet {
 
     func dismissConfirmation() {
         confirmation = nil
-        restoreFirstResponderIfIdle()
     }
 
     private func isShowing(_ job: Job) -> Bool {

@@ -6,6 +6,7 @@ import HarborCore
 
 struct SwitchboardColumnsView: View {
     @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let railWidth: CGFloat = 38
     private let columnGutter: CGFloat = 16
@@ -24,7 +25,7 @@ struct SwitchboardColumnsView: View {
                     if store.containersCollapsed {
                         CollapsedColumnRail(
                             label: "01 · Containers (\(store.containers.count))",
-                            expandGlyph: "»",
+                            expandSymbol: "chevron.right.2",
                             hasFault: store.containers.contains { SwitchboardFault.containerCauseText(state: $0.state) != nil }
                         ) { store.toggleColumn(.containers) }
                             .frame(width: railWidth)
@@ -36,7 +37,7 @@ struct SwitchboardColumnsView: View {
                     if store.storageCollapsed {
                         CollapsedColumnRail(
                             label: "02 · Volumes & Images",
-                            expandGlyph: "»",
+                            expandSymbol: "chevron.right.2",
                             hasFault: false
                         ) { store.toggleColumn(.storage) }
                             .frame(width: railWidth)
@@ -48,7 +49,7 @@ struct SwitchboardColumnsView: View {
                     if store.clustersCollapsed {
                         CollapsedColumnRail(
                             label: "03 · Clusters & VMs",
-                            expandGlyph: "«",
+                            expandSymbol: "chevron.left.2",
                             hasFault: store.clusters.contains { $0.state == .degraded }
                         ) { store.toggleColumn(.clusters) }
                             .frame(width: railWidth)
@@ -60,32 +61,33 @@ struct SwitchboardColumnsView: View {
                 .padding(.horizontal, outerPadding)
                 .frame(width: geo.size.width, height: geo.size.height)
                 .background(Color.sbCanvas)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: store.containersCollapsed)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: store.storageCollapsed)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: store.clustersCollapsed)
 
                 // Toast lives inside the columns container, structurally above the Trace bar / Deck.
                 if let toast = store.toastMessage {
-                    HStack(spacing: 8) {
-                        Circle().fill(Color.sbAccent).frame(width: 7, height: 7)
-                            .accessibilityHidden(true)
-                        Text(toast)
-                            .font(SBFont.button)
-                            .foregroundStyle(Color.sbInk)
-                            .lineLimit(1)
-                        Button {
-                            store.clearToast()
-                        } label: {
-                            Text("×")
-                                .font(SBFont.bodyMedium)
-                                .foregroundStyle(Color.sbInk2)
-                                .padding(.horizontal, 3)
+                    GlassEffectContainer {
+                        HStack(spacing: 8) {
+                            Circle().fill(Color.sbAccent).frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
+                            Text(toast)
+                                .font(SBFont.button)
+                                .foregroundStyle(Color.sbInk)
+                                .lineLimit(1)
+                            Button {
+                                store.clearToast()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(Color.sbInk2)
+                                    .padding(.horizontal, 2)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss status message")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Dismiss status message")
-                    }
-                    .padding(.horizontal, 11).padding(.vertical, 6)
-                    .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color.sbAccentLine, lineWidth: 1)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .sbGlassSurface(in: Capsule(), tint: .sbAccentSoft, fallbackFill: .sbSurface, fallbackStroke: .sbAccentLine)
                     }
                     .shadow(color: Color.sbShadow, radius: 14, y: 6)
                     .padding(.trailing, 14).padding(.bottom, 10)
@@ -101,13 +103,17 @@ struct SwitchboardColumnsView: View {
 
 private struct CollapsedColumnRail: View {
     let label: String
-    let expandGlyph: String
+    let expandSymbol: String
     let hasFault: Bool
     let onExpand: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
-            Button(expandGlyph, action: onExpand)
+            Button(action: onExpand) {
+                Image(systemName: expandSymbol)
+                    .font(.system(size: 10, weight: .semibold))
+                    .symbolRenderingMode(.hierarchical)
+            }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                 .help("Expand \(label)")
                 .accessibilityLabel(hasFault ? "Expand \(label), has active fault" : "Expand \(label)")
@@ -125,8 +131,13 @@ private struct CollapsedColumnRail: View {
         }
         .padding(.top, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .sbRowTap(cornerRadius: 6, onExpand)
+        .sbGlassSurface(
+            in: ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true),
+            interactive: true,
+            fallbackFill: .sbWell,
+            fallbackStroke: .sbHairline
+        )
+        .sbRowTap(cornerRadius: 10, onExpand)
         .padding(.vertical, 6)
     }
 }
@@ -153,11 +164,16 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
                 Text(meta)
                     .font(SBFont.secondary.monospacedDigit())
                     .foregroundStyle(Color.sbInk2)
+                    .contentTransition(.numericText())
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
 
-            Button("«", action: onCollapse)
+            Button(action: onCollapse) {
+                Image(systemName: "chevron.left.2")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .symbolRenderingMode(.hierarchical)
+            }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                 .help(collapseHelp)
                 .accessibilityLabel(collapseHelp)
@@ -227,14 +243,12 @@ private struct NetworksContainersColumn: View {
             ) {
                 store.toggleColumn(.containers)
             } leadingExtra: {
-                HStack(spacing: 2) {
+                SBSegmentedGroup {
                     SBSegmentButton(label: "All \(totalCount)", active: store.containerFilter == .all) { store.containerFilter = .all }
                     SBSegmentButton(label: "Up \(upCount)", active: store.containerFilter == .up) { store.containerFilter = .up }
                     SBSegmentButton(label: "Issues", active: store.containerFilter == .issues) { store.containerFilter = .issues }
                     SBSegmentButton(label: "Ports \(portsCount)", active: store.containerFilter == .ports) { store.containerFilter = .ports }
                 }
-                .sbSegmentedTrack()
-                .fixedSize()
             }
 
             ScrollView {
@@ -255,6 +269,7 @@ private struct NetworksContainersColumn: View {
                 .padding(.vertical, 8)
             }
             .scrollIndicators(.automatic)
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         }
         .accessibilityIdentifier("switchboard.col1")
     }
@@ -283,6 +298,7 @@ private struct NetworksContainersColumn: View {
 private struct NetworkRailSection: View {
     @Environment(Store.self) private var store
     let network: NetworkRecord
+    @FocusState private var headerFocused: Bool
 
     var body: some View {
         let allMembers = store.containers(on: network.name)
@@ -312,6 +328,7 @@ private struct NetworkRailSection: View {
                 } label: {
                     Image(systemName: folded ? "chevron.right" : "chevron.down")
                         .font(.system(size: 9.5, weight: .semibold))
+                        .contentTransition(.symbolEffect(.replace))
                         .frame(width: 10)
                 }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
@@ -348,6 +365,8 @@ private struct NetworkRailSection: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .focused($headerFocused)
+                .focusEffectDisabled()
 
                 Button("+ Run") {
                     store.openCreate(mode: .run, network: network.name)
@@ -358,6 +377,7 @@ private struct NetworkRailSection: View {
             .padding(.horizontal, 2)
             .frame(minHeight: 24)
             .background(netTraced ? Color.sbAccentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .sbFocusRing(headerFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .sbRowTap { store.traceNetwork(network.name) }
             .contextMenu {
                 Button("Trace network") { store.traceNetwork(network.name) }
@@ -483,6 +503,7 @@ private struct ContainerRowCard: View {
                 }
                 .buttonStyle(.plain)
                 .focused($rowFocused)
+                .focusEffectDisabled()
 
                 if container.running, let hist = store.liveMetrics[container.id]?.history, hist.count >= 2 {
                     SBSparkline(points: hist, color: .sbOk)
@@ -492,6 +513,7 @@ private struct ContainerRowCard: View {
                     Text(metricText)
                         .font(SBFont.monoSmall)
                         .foregroundStyle(Color.sbInk2)
+                        .contentTransition(.numericText())
                         .lineLimit(1)
                         .fixedSize()
                 }
@@ -555,7 +577,7 @@ private struct ContainerRowCard: View {
                 .padding(.leading, 14.5)
             }
         }
-        .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 6)
+        .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 6)
         .sbRowTap { store.focus(id) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
@@ -710,7 +732,8 @@ private struct ClustersMachinesColumn: View {
                                     .disabled(!store.engine.isRunning)
                             }
                             .padding(10)
-                            .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .background(Color.sbWell, in: ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true))
+                            .containerShape(.rect(cornerRadius: 8))
                         } else {
                             VStack(alignment: .leading, spacing: 12) {
                                 ForEach(store.clusters) { cluster in
@@ -759,7 +782,8 @@ private struct ClustersMachinesColumn: View {
                                 }
                             }
                             .padding(10)
-                            .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .background(Color.sbWell, in: ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true))
+                            .containerShape(.rect(cornerRadius: 8))
                         } else {
                             VStack(spacing: 2) {
                                 ForEach(Array(store.machines.enumerated()), id: \.element.id) { idx, vm in
@@ -777,6 +801,7 @@ private struct ClustersMachinesColumn: View {
                 .padding(.vertical, 8)
             }
             .scrollIndicators(.automatic)
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         }
         .accessibilityIdentifier("switchboard.col3")
     }
@@ -821,6 +846,7 @@ private struct ClusterCardView: View {
                     }
                     .buttonStyle(.plain)
                     .focused($rowFocused)
+                    .focusEffectDisabled()
 
                     if hovering || rowFocused || vis.isSelected {
                         Button("Delete") {
@@ -859,7 +885,7 @@ private struct ClusterCardView: View {
                         .padding(.leading, 14.5)
                 }
             }
-            .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
+            .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 5)
             .sbRowTap { store.focus(id) }
             .opacity(vis.opacity)
             .onHover { hovering = $0 }
@@ -942,6 +968,7 @@ private struct ClusterNodeRow: View {
                 }
                 .buttonStyle(.plain)
                 .focused($rowFocused)
+                .focusEffectDisabled()
 
                 if showSecondary && node.running {
                     Button("Shell") { store.openNodeShell(node.name) }
@@ -982,7 +1009,7 @@ private struct ClusterNodeRow: View {
                     .padding(.leading, 14.5)
             }
         }
-        .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
+        .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 5)
         .sbRowTap { store.focus(id) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
@@ -1029,6 +1056,7 @@ private struct MachineRowCard: View {
                 }
                 .buttonStyle(.plain)
                 .focused($rowFocused)
+                .focusEffectDisabled()
 
                 if showSecondary {
                     Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
@@ -1082,7 +1110,7 @@ private struct MachineRowCard: View {
                     .padding(.leading, 14.5)
             }
         }
-        .sbListRow(highlight: vis.highlight, hovering: hovering, verticalPadding: 5)
+        .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 5)
         .sbRowTap { store.focus(id) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
@@ -1138,6 +1166,7 @@ private struct VolumesImagesColumn: View {
                             } label: {
                                 Image(systemName: store.volumesFolded ? "chevron.right" : "chevron.down")
                                     .font(.system(size: 9.5, weight: .semibold))
+                                    .contentTransition(.symbolEffect(.replace))
                                     .frame(width: 10)
                             }
                             .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
@@ -1207,6 +1236,7 @@ private struct VolumesImagesColumn: View {
                             } label: {
                                 Image(systemName: store.imagesFolded ? "chevron.right" : "chevron.down")
                                     .font(.system(size: 9.5, weight: .semibold))
+                                    .contentTransition(.symbolEffect(.replace))
                                     .frame(width: 10)
                             }
                             .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
@@ -1290,6 +1320,7 @@ private struct VolumesImagesColumn: View {
                 .padding(.vertical, 8)
             }
             .scrollIndicators(.automatic)
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         }
         .accessibilityIdentifier("switchboard.col2")
     }
@@ -1343,6 +1374,7 @@ private struct VolumePillRow: View {
             }
             .buttonStyle(.plain)
             .focused($rowFocused)
+            .focusEffectDisabled()
 
             if !summary.isMounted {
                 Button(busy ? "…" : "Delete") {
@@ -1366,7 +1398,7 @@ private struct VolumePillRow: View {
             }
         }
         .frame(minHeight: 24)
-        .sbListRow(dashedUnused: !summary.isMounted, highlight: vis.highlight, hovering: hovering, verticalPadding: 4)
+        .sbListRow(dashedUnused: !summary.isMounted, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
         .sbRowTap { store.focus(id, subTab: .overview) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
@@ -1431,6 +1463,7 @@ private struct ImageCompactCard: View {
             }
             .buttonStyle(.plain)
             .focused($rowFocused)
+            .focusEffectDisabled()
 
             if showSecondary && !entry.usedByCluster {
                 Button("Run") { store.openCreate(mode: .run, image: img.reference) }
@@ -1438,7 +1471,7 @@ private struct ImageCompactCard: View {
             }
         }
         .frame(minHeight: 24)
-        .sbListRow(dashedUnused: false, highlight: vis.highlight, hovering: hovering, verticalPadding: 4)
+        .sbListRow(dashedUnused: false, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
         .sbRowTap { store.focus(id, subTab: .overview) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
@@ -1473,6 +1506,7 @@ private struct UnusedImagesGroupRow: View {
     let reclaimBytes: Int64
     let onPrune: () -> Void
     @ViewState<Bool> private var hovering = false
+    @FocusState private var rowFocused: Bool
 
     var body: some View {
         let vis = store.visualState(for: .unusedImages, searchableFields: unused.map(\.reference) + ["unused", "img"])
@@ -1487,6 +1521,7 @@ private struct UnusedImagesGroupRow: View {
                     HStack(spacing: 6) {
                         Image(systemName: store.unusedImagesExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
+                            .contentTransition(.symbolEffect(.replace))
                             .foregroundStyle(Color.sbInk2)
                             .frame(width: 10)
                         SBIcon(kind: .image, size: 11.5, color: .sbInk2)
@@ -1505,6 +1540,8 @@ private struct UnusedImagesGroupRow: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .focused($rowFocused)
+                .focusEffectDisabled()
 
                 let pruneBusy = store.isBusy("prune-images") || store.isBusy("prune-all")
                 Button("Prune", action: onPrune)
@@ -1512,7 +1549,7 @@ private struct UnusedImagesGroupRow: View {
                     .disabled(pruneBusy || !store.engine.isRunning)
             }
             .frame(minHeight: 24)
-            .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, verticalPadding: 4)
+            .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
             .sbRowTap {
                 store.unusedImagesExpanded.toggle()
                 store.focus(.unusedImages, subTab: .overview, noTrace: true)
@@ -1568,6 +1605,7 @@ private struct UnusedImageItemRow: View {
                 }
                 .buttonStyle(.plain)
                 .focused($rowFocused)
+                .focusEffectDisabled()
 
                 if showSecondary {
                     Button("Run") { store.openCreate(mode: .run, image: image.reference) }
@@ -1580,7 +1618,7 @@ private struct UnusedImageItemRow: View {
                 SBRelationTag(text: rel).padding(.leading, 17.5)
             }
         }
-        .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, verticalPadding: 4)
+        .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
         .sbRowTap { store.focus(id, subTab: .overview) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
@@ -1609,74 +1647,83 @@ struct SeamTraceBar: View {
 
     var body: some View {
         if let trace = store.activeTrace {
-            HStack(spacing: 8) {
-                Circle().fill(Color.sbAccent).frame(width: 6.5, height: 6.5)
-                    .accessibilityHidden(true)
-                SBSectionHeader("Signal Trace", color: .sbAccent)
-                    .fixedSize()
-                SBTag(text: trace.origin.code)
-                Text(trace.originName)
-                    .font(SBFont.rowName)
-                    .foregroundStyle(Color.sbInk)
-                    .lineLimit(1)
-                    .fixedSize()
-
-                if trace.links.isEmpty {
-                    Text("No linked neighbors on Switchboard")
-                        .font(SBFont.secondary)
-                        .foregroundStyle(Color.sbInk2)
+            GlassEffectContainer(spacing: 6) {
+                HStack(spacing: 8) {
+                    Circle().fill(Color.sbAccent).frame(width: 6.5, height: 6.5)
+                        .accessibilityHidden(true)
+                    SBSectionHeader("Signal Trace", color: .sbAccent)
+                        .fixedSize()
+                    SBTag(text: trace.origin.code)
+                    Text(trace.originName)
+                        .font(SBFont.rowName)
+                        .foregroundStyle(Color.sbInk)
                         .lineLimit(1)
-                    Spacer(minLength: 4)
-                } else {
-                    GeometryReader { proxy in
-                        let widths = trace.links.map { Double(chipWidth(for: $0)) }
-                        let moreW = Double(moreChipWidth(maxCount: trace.links.count))
-                        let visibleCount = SwitchboardTraceBarLayout.visibleCount(
-                            itemWidths: widths,
-                            availableWidth: Double(proxy.size.width),
-                            moreChipWidth: moreW,
-                            spacing: 5
-                        )
-                        let visibleLinks = Array(trace.links.prefix(visibleCount))
-                        let hiddenCount = max(0, trace.links.count - visibleCount)
+                        .fixedSize()
 
-                        HStack(spacing: 5) {
-                            ForEach(visibleLinks) { link in
-                                traceLinkChip(link)
-                            }
-                            if hiddenCount > 0 {
-                                SBMicroChip(kind: .plain) {
-                                    showAllLinks.toggle()
-                                } label: {
-                                    Text("+\(hiddenCount) more")
-                                        .font(SBFont.secondaryMedium)
-                                        .foregroundStyle(Color.sbAccent)
+                    if trace.links.isEmpty {
+                        Text("No linked neighbors on Switchboard")
+                            .font(SBFont.secondary)
+                            .foregroundStyle(Color.sbInk2)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                    } else {
+                        GeometryReader { proxy in
+                            let widths = trace.links.map { Double(chipWidth(for: $0)) }
+                            let moreW = Double(moreChipWidth(maxCount: trace.links.count))
+                            let visibleCount = SwitchboardTraceBarLayout.visibleCount(
+                                itemWidths: widths,
+                                availableWidth: Double(proxy.size.width),
+                                moreChipWidth: moreW,
+                                spacing: 5
+                            )
+                            let visibleLinks = Array(trace.links.prefix(visibleCount))
+                            let hiddenCount = max(0, trace.links.count - visibleCount)
+
+                            HStack(spacing: 5) {
+                                ForEach(visibleLinks) { link in
+                                    traceLinkChip(link)
                                 }
-                                .fixedSize()
-                                .popover(isPresented: $showAllLinks, arrowEdge: .top) {
-                                    allLinksPopover(trace: trace)
+                                if hiddenCount > 0 {
+                                    SBMicroChip(kind: .plain) {
+                                        showAllLinks.toggle()
+                                    } label: {
+                                        Text("+\(hiddenCount) more")
+                                            .font(SBFont.secondaryMedium)
+                                            .foregroundStyle(Color.sbAccent)
+                                    }
+                                    .fixedSize()
+                                    .popover(isPresented: $showAllLinks, arrowEdge: .top) {
+                                        allLinksPopover(trace: trace)
+                                    }
                                 }
+                                Spacer(minLength: 0)
                             }
-                            Spacer(minLength: 0)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .frame(height: 22)
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(height: 22)
-                    .frame(maxWidth: .infinity)
-                }
 
-                Button("Clear trace") {
-                    showAllLinks = false
-                    store.clearTrace()
+                    Button("Clear trace") {
+                        showAllLinks = false
+                        store.clearTrace()
+                    }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .fixedSize()
                 }
-                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                .fixedSize()
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .sbGlassSurface(
+                    in: Capsule(),
+                    tint: .sbAccentSoft,
+                    fallbackFill: .sbWell,
+                    fallbackStroke: .sbDivider
+                )
             }
             .padding(.horizontal, 12)
-            .frame(height: 29)
-            .background(Color.sbWell)
-            .overlay(alignment: .top) { Rectangle().fill(Color.sbDivider).frame(height: 1) }
-            .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+            .padding(.vertical, 4)
+            .frame(height: 38)
+            .background(Color.sbCanvas)
             .onChange(of: trace.origin) { _, _ in showAllLinks = false }
             .accessibilityIdentifier("switchboard.seamBar")
         }

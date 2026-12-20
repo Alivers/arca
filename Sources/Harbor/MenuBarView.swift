@@ -6,12 +6,15 @@ import HarborCore
 struct MenuBarContent: View {
     @Environment(Store.self) private var store
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
     var body: some View {
         Text(engineTitle)
         if store.engine.isRunning {
-            Button("Stop engine…") { confirmStop() }.disabled(store.isBusy("engine"))
+            Button { confirmStop() } label: { Label("Stop engine…", systemImage: "stop.circle") }
+                .disabled(store.isBusy("engine"))
         } else if store.engine.isInstalled {
-            Button("Start engine") { store.startEngine() }.disabled(store.isBusy("engine"))
+            Button { store.startEngine() } label: { Label("Start engine", systemImage: "play.circle") }
+                .disabled(store.isBusy("engine"))
         }
         if store.engine.isRunning {
             Divider()
@@ -19,29 +22,43 @@ struct MenuBarContent: View {
             let stopped = store.containers.filter { !$0.running }
             if running.isEmpty { Text("No running containers") }
             ForEach(running) { c in
-                Menu(c.name) {
+                Menu {
                     ForEach(c.portMappings.compactMap(\.url), id: \.self) { url in
-                        Button("Open \(url.host() ?? "localhost"):\(url.port ?? 0)") { NSWorkspace.shared.open(url) }
+                        Button { NSWorkspace.shared.open(url) } label: {
+                            Label("Open \(url.host() ?? "localhost"):\(url.port ?? 0)", systemImage: "arrow.up.right.square")
+                        }
                     }
-                    Button("Open shell in Terminal") { store.openShell(c) }
+                    Button { store.openShell(c) } label: { Label("Open shell in Terminal", systemImage: "terminal") }
                     Divider()
-                    Button("Restart") { store.restart(c) }.disabled(store.isBusy(c.id))
-                    Button("Stop") { store.stop(c) }.disabled(store.isBusy(c.id))
+                    Button { store.restart(c) } label: { Label("Restart", systemImage: "arrow.clockwise") }
+                        .disabled(store.isBusy(c.id))
+                    Button { store.stop(c) } label: { Label("Stop", systemImage: "stop.fill") }
+                        .disabled(store.isBusy(c.id))
+                } label: {
+                    Label(c.name, systemImage: "shippingbox.fill")
                 }
             }
             if !stopped.isEmpty {
-                Menu("Stopped (\(stopped.count))") {
-                    ForEach(stopped) { c in Button("Start \(c.name)") { store.start(c) }.disabled(store.isBusy(c.id)) }
+                Menu {
+                    ForEach(stopped) { c in
+                        Button { store.start(c) } label: { Label("Start \(c.name)", systemImage: "play.fill") }
+                            .disabled(store.isBusy(c.id))
+                    }
+                } label: {
+                    Label("Stopped (\(stopped.count))", systemImage: "shippingbox")
                 }
             }
             Divider()
-            Button("Run container…") { show(); store.present(.run(RunOptions())) }
+            Button { show(); store.present(.run(RunOptions())) } label: {
+                Label("Run container…", systemImage: "plus.circle")
+            }
         }
         Divider()
-        Button("Open Harbor") { show() }
-        Button("Settings…") { show(); store.present(.settings) }
+        Button { show() } label: { Label("Open Harbor", systemImage: "macwindow") }
+        Button { NSApplication.shared.activate(); openSettings() } label: { Label("Settings…", systemImage: "gearshape") }
         Divider()
-        Button("Quit Harbor") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
+        Button { NSApplication.shared.terminate(nil) } label: { Label("Quit Harbor", systemImage: "power") }
+            .keyboardShortcut("q")
     }
     /// The same confirmation as the Engine page: stopping the engine stops every container.
     private func confirmStop() {
