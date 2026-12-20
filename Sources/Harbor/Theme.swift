@@ -40,6 +40,7 @@ extension Color {
     static let sbInk = Color(light: 0x0A0C10, dark: 0xFFFFFF)
     static let sbInk2 = Color(light: 0x464E5A, dark: 0xB5BBC4)
     static let sbPlaceholder = Color(light: 0x5F6773, dark: 0x8A919C)
+    static let sbInk3 = sbPlaceholder
 
     // MARK: Crisp Blue Accent (primary actions, published ports, selection tint, active trace, exec prompt)
     static let sbAccent = Color(light: 0x005AD4, dark: 0x5CAFFF)
@@ -48,6 +49,9 @@ extension Color {
     static let sbAccentSoft = Color(light: 0x0062E6, lightAlpha: 0.06, dark: 0x3B9EFF, darkAlpha: 0.08)
     static let sbAccentSelected = Color(light: 0x0062E6, lightAlpha: 0.10, dark: 0x3B9EFF, darkAlpha: 0.15)
     static let sbAccentLine = Color(light: 0x0062E6, lightAlpha: 0.45, dark: 0x3B9EFF, darkAlpha: 0.55)
+    static let sbChartFillTop = Color(light: 0x0062E6, lightAlpha: 0.11, dark: 0x3B9EFF, darkAlpha: 0.16)
+    static let sbChartFillBottom = Color(light: 0x0062E6, lightAlpha: 0.0, dark: 0x3B9EFF, darkAlpha: 0.0)
+    static let sbChartFillContrastTop = Color(light: 0x005AD4, lightAlpha: 0.18, dark: 0x5CAFFF, darkAlpha: 0.24)
 
     // MARK: Runtime Status Colors (glyph + state text only for warn/bad; never decorative)
     static let sbOk = Color(light: 0x0B7538, dark: 0x22D37F)
@@ -121,6 +125,8 @@ enum SBFont {
     static let secondaryMedium = Font.system(.subheadline, weight: .medium)
     static let sectionTitle = Font.system(.subheadline, weight: .semibold)
     static let tag = Font.system(size: 10.5, weight: .semibold)
+    static let microLabel = Font.system(size: 10, weight: .semibold)
+    static let chartAxis = Font.system(size: 9.5, weight: .regular, design: .monospaced).monospacedDigit()
 }
 
 /// Unified uppercase sans style (11 pt semibold, 0.06em tracking) for every column and section header across Switchboard.

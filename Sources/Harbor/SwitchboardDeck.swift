@@ -1375,80 +1375,32 @@ private struct DeckStatsPane: View {
     let target: SwitchboardResourceID
 
     var body: some View {
-        if case .container(let id) = target, let c = store.containers.first(where: { $0.id == id }), c.running {
-            ContainerStatsView(container: c)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-        } else if case .clusterNode(let cluName, let nodeName) = target,
-                  let node = store.clusters.first(where: { $0.name == cluName })?.nodes.first(where: { $0.name == nodeName }) {
-            ContainerStatsView(id: node.name, name: node.name, running: node.running, isClusterNode: true)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-        } else {
-            ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
-                    ForEach(summaryCards(for: target), id: \.0) { card in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                SBSectionHeader(card.0)
-                                Spacer()
-                                Text(card.2).font(SBFont.secondary).foregroundStyle(Color.sbInk2)
-                            }
-                            Text(card.1).font(SBFont.deckTitle).foregroundStyle(Color.sbInk)
-                            GeometryReader { g in
-                                ZStack(alignment: .leading) {
-                                    RoundedRectangle(cornerRadius: 2).fill(Color.sbControlFill)
-                                    RoundedRectangle(cornerRadius: 2).fill(Color.sbAccent)
-                                        .frame(width: g.size.width * card.3)
-                                }
-                            }
-                            .frame(height: 4)
-                            .accessibilityHidden(true)
-                        }
-                        .padding(10)
-                        .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.sbHairline, lineWidth: 1)
-                        }
-                    }
-                }
-                .padding(.horizontal, 14).padding(.vertical, 12)
-            }
-        }
-    }
-
-    private func summaryCards(for target: SwitchboardResourceID) -> [(String, String, String, Double)] {
         switch target {
-        case .engine:
-            let df = store.diskUsage
-            return [
-                ("engine", store.installedVersion ?? ReleaseVersion.minimumSupported, store.engine.isRunning ? "running" : "stopped", store.engine.isRunning ? 1.0 : 0.0),
-                ("containers", "\(store.runningContainersCount) / \(store.containers.count)", "running", Double(store.runningContainersCount) / Double(max(1, store.containers.count))),
-                ("images", "\(df?.images.total ?? store.images.count)", SystemDiskUsage.formatCompact(df?.images.sizeInBytes ?? 0), df?.activeFraction ?? 0.5),
-                ("host cpus", "\(store.systemStatus?.hostCPUs ?? ProcessInfo.processInfo.activeProcessorCount)", store.systemStatus?.hostArch ?? "arm64", 1.0)
-            ]
         case .container(let id):
-            let c = store.containers.first { $0.id == id }
-            return [
-                ("state", c?.state ?? "stopped", "container", c?.running == true ? 1.0 : 0.0),
-                ("resources", c?.status ?? "—", "configured", 0.3),
-                ("ports", "\(c?.portMappings.count ?? 0)", "published", c?.portMappings.isEmpty == false ? 0.5 : 0.0),
-                ("mounts", "\(c?.details?.mounts.count ?? 0)", "attached", c?.details?.mounts.isEmpty == false ? 0.5 : 0.0)
-            ]
-        case .cluster(let name):
-            let clu = store.clusters.first { $0.name == name }
-            let frac = Double(clu?.runningNodes ?? 0) / Double(max(1, clu?.nodes.count ?? 1))
-            return [
-                ("nodes", "\(clu?.runningNodes ?? 0) / \(clu?.nodes.count ?? 0)", clu?.state.rawValue ?? "stopped", frac),
-                ("kubernetes", clu?.kubernetesVersion ?? "—", "version", 1.0),
-                ("image store", clu?.sharedImageStore == true ? "shared" : "isolated", "--shared-image-store", clu?.sharedImageStore == true ? 1.0 : 0.2),
-                ("pod network", clu?.networkText ?? "kindnet", "CNI", 1.0)
-            ]
+            let ctr = store.containers.first { $0.id == id }
+            ContainerStatsView(
+                id: id,
+                name: ctr?.name ?? id,
+                running: store.engine.isRunning && (ctr?.running == true),
+                cpuCores: store.configuredCPUs(for: target),
+                memoryLimitBytes: store.configuredMemoryLimitBytes(for: target),
+                isClusterNode: false
+            )
+        case .clusterNode(let cluName, let nodeName):
+            let node = store.clusters.first { $0.name == cluName }?.nodes.first { $0.name == nodeName }
+            ContainerStatsView(
+                id: nodeName,
+                name: nodeName,
+                running: store.engine.isRunning && (node?.running == true),
+                cpuCores: store.configuredCPUs(for: target),
+                memoryLimitBytes: nil,
+                isClusterNode: true
+            )
         default:
-            return [
-                ("resource", store.displayName(for: target), target.code, 1.0),
-                ("platform", "linux/arm64", "Apple Container", 1.0),
-                ("engine", store.installedVersion ?? ReleaseVersion.minimumSupported, store.engine.isRunning ? "running" : "stopped", store.engine.isRunning ? 1.0 : 0.0),
-                ("reclaimable", store.formattedReclaimableBytes(), "system df", store.diskUsage?.reclaimableFraction ?? 0)
-            ]
+            Text("Statistics are available for containers and Kubernetes cluster nodes.")
+                .font(SBFont.secondary)
+                .foregroundStyle(Color.sbInk2)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
