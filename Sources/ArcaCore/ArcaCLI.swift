@@ -19,6 +19,8 @@ public enum ArcaCLI {
         case stats(StatsOptions)
         /// `arca usage`.
         case usage(UsageOptions)
+        /// `arca up`, `arca down`, `arca compose …`.
+        case compose(ComposeCommand)
         /// Print this text (a subcommand's help).
         case text(String)
         /// Docker-syntax arguments for `DockerCommand` (`arca docker …`, or this binary linked as `docker`).
@@ -121,6 +123,13 @@ public enum ArcaCLI {
             // Without history options it is container's live view.
             guard StatsOptions.wantsHistory(rest) else { return plain(.container(args)) }
             return plain(.stats(try StatsOptions.parse(rest)))
+        case "up", "down", "compose":
+            let rest = Array(args.dropFirst())
+            if verb == "compose" && rest.isEmpty { return plain(.text(ComposeCommand.usage)) }
+            let command = try ComposeCommand.parse(rest, verb: ComposeCommand.Verb(rawValue: verb))
+            if command.help { return plain(.text(ComposeCommand.usage)) }
+            if command.dryRun { globals.dryRun = true }
+            return plain(.compose(command))
         case "usage":
             let rest = Array(args.dropFirst())
             if rest.contains("-h") || rest.contains("--help") { return plain(.text(UsageOptions.usage)) }
@@ -155,6 +164,10 @@ public enum ArcaCLI {
                                         read the stats history Arca records (arca stats --help);
                                         without history options, the same as container stats
           arca usage [CONTAINER…]      memory limit, peak, p95 and a suggested limit per container
+          arca up [-d] [SERVICE…]       start the compose project in this folder (compose.yaml)
+          arca down [-v]                stop and delete it (-v: its volumes too)
+          arca compose ps|logs|exec|start|stop|restart|config|build|pull …
+                                        the rest of the compose subset (arca compose --help)
           arca docker build|push|tag …  Docker syntax, run with Apple Container
           arca <anything else>         the same as `container <anything else>`
 

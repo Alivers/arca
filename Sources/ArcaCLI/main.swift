@@ -508,4 +508,6 @@ case .stats(let options):
     await statsHistory(options)
 case .usage(let options):
     await usage(options)
+case .compose(let command):
+    await Compose(command: command, container: container, globals: globals, environment: environment).main()
 }
