@@ -30,7 +30,15 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         MenuBarExtra(isInserted: $showMenuBarExtra) {
             MenuBarContent().environment(store)
         } label: {
-            Label("Harbor", systemImage: "shippingbox.fill")
+            if store.activeAlerts.isEmpty {
+                Label("Harbor", systemImage: "shippingbox.fill")
+            } else {
+                HStack(spacing: 3) {
+                    Image(systemName: "shippingbox.circle.fill")
+                    Text("\(store.activeAlerts.count)")
+                }
+                .accessibilityLabel("Harbor, \(store.activeAlerts.count) active alerts")
+            }
         }
     }
 }

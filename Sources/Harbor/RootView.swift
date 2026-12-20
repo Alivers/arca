@@ -7,6 +7,7 @@ import HarborCore
 struct RootView: View {
     @Environment(Store.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openWindow) private var openWindow
     @AppStorage(Preference.appearance) private var appearanceRaw = AppAppearance.system.rawValue
 
     private var commandDropdownVisible: Bool {
@@ -73,6 +74,7 @@ struct RootView: View {
             Task { await store.refresh(includeSlowDue: true) }
         }
         .onAppear {
+            store.onOpenMainWindow = { openWindow(id: "main") }
             (AppAppearance(rawValue: appearanceRaw) ?? .system).apply()
         }
         .onChange(of: appearanceRaw) { _, newValue in

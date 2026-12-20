@@ -1,5 +1,8 @@
 import Foundation
 import HarborCore
+#if canImport(SQLite3)
+import SQLite3
+#endif
 
 final class HarborCoreTests {
     func testNativeManagedContainerAndPorts() throws {
@@ -2366,6 +2369,561 @@ final class HarborCoreTests {
         XCTAssertNil(attNoMTU.mtu)
     }
 
+    func testResourceEventDetectorEpisodesAndLifecycle() throws {
+        var detector = ResourceEventDetector()
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+
+        func makeCtr(id: String, state: String, started: Date?, cpus: Int = 2, memLimit: UInt64 = 1_000_000_000) -> ContainerRow {
+            var d = ContainerDetails()
+            d.started = started
+            d.cpus = cpus
+            d.memoryLimitBytes = memLimit
+            return ContainerRow(id: id, name: id, image: "app:dev", state: state, status: "\(cpus) CPU", ports: "", details: d)
+        }
+
+        // 1) Initial seed does not emit spurious start for already-running containers.
+        let initialEvents = detector.ingestContainerList([makeCtr(id: "api", state: "running", started: t0)], at: t0)
+        XCTAssertTrue(initialEvents.isEmpty)
+
+        // 2) Restart detected via new `startedDate` while still running.
+        let t1 = t0.addingTimeInterval(60)
+        let restartedByDate = detector.ingestContainerList([makeCtr(id: "api", state: "running", started: t1)], at: t1)
+        XCTAssertEqual(restartedByDate.count, 1)
+        XCTAssertEqual(restartedByDate[0].kind, .restarted)
+        XCTAssertEqual(restartedByDate[0].timestamp, t1)
+
+        func makeStat(
+            id: String = "api",
+            mem: UInt64 = 300_000_000,
+            limit: UInt64 = 1_000_000_000,
+            cpuUsec: UInt64,
+            cpuUtil: Double,
+            rx: UInt64 = 2_000,
+            tx: UInt64 = 1_000,
+            pids: UInt64 = 4
+        ) throws -> ContainerStats {
+            let json = """
+            [{"id":"\(id)","memoryUsageBytes":\(mem),"memoryLimitBytes":\(limit),"cpuUsageUsec":\(cpuUsec),"cpuUtilization":\(cpuUtil),"networkRxBytes":\(rx),"networkTxBytes":\(tx),"numProcesses":\(pids)}]
+            """
+            return try NativeParser.stats(json)[0]
+        }
+
+        // 3) Restart detected via stats cumulative counter reset (cpuUsageUsec drops).
+        let t2 = t1.addingTimeInterval(40)
+        let stat1 = try makeStat(mem: 200_000_000, cpuUsec: 5_000_000, cpuUtil: 0.4, rx: 50_000, tx: 10_000)
+        let evS1 = detector.ingestStats([stat1], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], at: t2)
+        XCTAssertTrue(evS1.isEmpty)
+
+        let t3 = t2.addingTimeInterval(10)
+        let statReset = try makeStat(mem: 210_000_000, cpuUsec: 100_000, cpuUtil: 0.2, rx: 1_000, tx: 500)
+        let evReset = detector.ingestStats([statReset], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], at: t3)
+        XCTAssertEqual(evReset.count, 1)
+        XCTAssertEqual(evReset[0].kind, .restarted)
+
+        // Subsequent startedDate sync within 30 s deduplicates instead of double-emitting.
+        let dupRestart = detector.ingestContainerList([makeCtr(id: "api", state: "running", started: t3)], at: t3.addingTimeInterval(5))
+        XCTAssertTrue(dupRestart.isEmpty)
+
+        // 4) CPU spike episode: 2 cores => 90% normalized is 180% total (cpuUtilization = 1.80).
+        // Short 20 s spike must NOT emit (< 30 s).
+        let tSpike0 = t3.addingTimeInterval(60)
+        let hiCPU = try makeStat(cpuUsec: 200_000, cpuUtil: 1.90)
+        let loCPU = try makeStat(cpuUsec: 300_000, cpuUtil: 0.50, rx: 2_500, tx: 1_200)
+        XCTAssertTrue(detector.ingestStats([hiCPU], cpuCoresByID: ["api": 2], memoryLimitByID: [:], at: tSpike0).isEmpty)
+        XCTAssertTrue(detector.ingestStats([hiCPU], cpuCoresByID: ["api": 2], memoryLimitByID: [:], at: tSpike0.addingTimeInterval(20)).isEmpty)
+        XCTAssertTrue(detector.ingestStats([loCPU], cpuCoresByID: ["api": 2], memoryLimitByID: [:], at: tSpike0.addingTimeInterval(30)).isEmpty)
+
+        // Sustained >= 30 s spike emits at 30 s, stays active during hysteresis (84% >= 80%), ends at 75% (< 80%).
+        let tRealSpike = tSpike0.addingTimeInterval(50)
+        var sHi = loCPU; sHi.cpuUsageUsec = 400_000; sHi.cpuUtilization = 1.92 // 96% of 2 cores
+        XCTAssertTrue(detector.ingestStats([sHi], cpuCoresByID: ["api": 2], memoryLimitByID: [:], at: tRealSpike).isEmpty)
+        sHi.cpuUsageUsec = 500_000; sHi.cpuUtilization = 1.96 // 98% of 2 cores
+        XCTAssertTrue(detector.ingestStats([sHi], cpuCoresByID: ["api": 2], memoryLimitByID: [:], at: tRealSpike.addingTimeInterval(20)).isEmpty)
+        sHi.cpuUsageUsec = 600_000; sHi.cpuUtilization = 1.84 // 92% of 2 cores
+        let spikeEmit = detector.ingestStats([sHi], cpuCoresByID: ["api": 2], memoryLimitByID: [:], at: tRealSpike.addingTimeInterval(30))
+        XCTAssertEqual(spikeEmit.count, 1)
+        XCTAssertEqual(spikeEmit[0].kind, .cpuSpike)
+        XCTAssertEqual(spikeEmit[0].timestamp, tRealSpike)
+        XCTAssertEqual(spikeEmit[0].durationSeconds, 30)
+        XCTAssertEqual(spikeEmit[0].peakValue, 9800)
+
+        // Hysteresis: 84% normalized (1.68 on 2 cores) keeps episode open and extends duration to 40 s.
+        sHi.cpuUsageUsec = 700_000; sHi.cpuUtilization = 1.68
+        let spikeExtend = detector.ingestStats([sHi], cpuCoresByID: ["api": 2], memoryLimitByID: [:], at: tRealSpike.addingTimeInterval(40))
+        XCTAssertEqual(spikeExtend.count, 1)
+        XCTAssertEqual(spikeExtend[0].durationSeconds, 40)
+
+        // Drops to 75% normalized (1.50 on 2 cores): closes episode at 50 s; subsequent low tick emits nothing.
+        sHi.cpuUsageUsec = 800_000; sHi.cpuUtilization = 1.50
+        let spikeClose = detector.ingestStats([sHi], cpuCoresByID: ["api": 2], memoryLimitByID: [:], at: tRealSpike.addingTimeInterval(50))
+        XCTAssertEqual(spikeClose.count, 1)
+        XCTAssertEqual(spikeClose[0].durationSeconds, 50)
+        sHi.cpuUsageUsec = 900_000; sHi.cpuUtilization = 0.40
+        XCTAssertTrue(detector.ingestStats([sHi], cpuCoresByID: ["api": 2], memoryLimitByID: [:], at: tRealSpike.addingTimeInterval(60)).isEmpty)
+
+        // 5) Memory at limit episode (>= 95%, hysteresis clear < 90%).
+        let tMem0 = tRealSpike.addingTimeInterval(90)
+        var sMem = sHi; sMem.cpuUsageUsec = 1_000_000; sMem.memoryUsageBytes = 960_000_000
+        let memStart = detector.ingestStats([sMem], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], at: tMem0)
+        XCTAssertEqual(memStart.count, 1)
+        XCTAssertEqual(memStart[0].kind, .memoryAtLimit)
+        XCTAssertEqual(memStart[0].peakValue, 960_000_000)
+
+        // 92% stays inside episode (hysteresis) and tracks peak.
+        sMem.cpuUsageUsec = 1_100_000; sMem.memoryUsageBytes = 920_000_000
+        let memMid = detector.ingestStats([sMem], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], at: tMem0.addingTimeInterval(20))
+        XCTAssertEqual(memMid.count, 1)
+        XCTAssertEqual(memMid[0].durationSeconds, 20)
+        XCTAssertEqual(memMid[0].peakValue, 960_000_000)
+
+        // 85% ends episode.
+        sMem.cpuUsageUsec = 1_200_000; sMem.memoryUsageBytes = 850_000_000
+        let memEnd = detector.ingestStats([sMem], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], at: tMem0.addingTimeInterval(30))
+        XCTAssertEqual(memEnd.count, 1)
+        XCTAssertEqual(memEnd[0].durationSeconds, 30)
+        sMem.cpuUsageUsec = 1_300_000; sMem.memoryUsageBytes = 700_000_000
+        XCTAssertTrue(detector.ingestStats([sMem], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], at: tMem0.addingTimeInterval(40)).isEmpty)
+
+        // 6) Exit without code when container list transitions running -> stopped (no XPC reply).
+        let tExit = tMem0.addingTimeInterval(60)
+        let uncodedExit = detector.ingestContainerList([makeCtr(id: "api", state: "stopped", started: t3)], at: tExit)
+        XCTAssertEqual(uncodedExit.count, 1)
+        XCTAssertEqual(uncodedExit[0].kind, .exited)
+        XCTAssertNil(uncodedExit[0].exitCode)
+
+        // Late XPC exit reply upgrades the uncoded exit in place at the same timestamp.
+        let upgradedEvents = detector.recordExit(containerID: "api", exitCode: 137, exitedAt: tExit.addingTimeInterval(2))
+        XCTAssertEqual(upgradedEvents.count, 1)
+        let upgraded = upgradedEvents[0]
+        XCTAssertEqual(upgraded.kind, .exited)
+        XCTAssertEqual(upgraded.exitCode, 137)
+        XCTAssertEqual(upgraded.timestamp, tExit)
+
+        // Restart container, then XPC exit arrives BEFORE container list transition: list must not duplicate exit.
+        let tRestart2 = tExit.addingTimeInterval(40)
+        let startedAgain = detector.ingestContainerList([makeCtr(id: "api", state: "running", started: tRestart2)], at: tRestart2)
+        XCTAssertEqual(startedAgain.count, 1)
+        // Zero memoryLimitBytes in stats must fall back to configured memoryLimitByID.
+        let zeroLimitStat = try makeStat(mem: 970_000_000, limit: 0, cpuUsec: 50_000, cpuUtil: 0.2)
+        let memFallback = detector.ingestStats([zeroLimitStat], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], at: tRestart2.addingTimeInterval(10))
+        XCTAssertEqual(memFallback.count, 1)
+        XCTAssertEqual(memFallback[0].kind, .memoryAtLimit)
+
+        // XPC exit while a memory-at-limit episode is active returns both the finalized episode and the exit event.
+        let tExit2 = tRestart2.addingTimeInterval(30)
+        let xpcFirstEvents = detector.recordExit(containerID: "api", exitCode: 0, exitedAt: tExit2)
+        XCTAssertEqual(xpcFirstEvents.count, 2)
+        XCTAssertEqual(xpcFirstEvents[0].kind, .memoryAtLimit)
+        XCTAssertEqual(xpcFirstEvents[1].kind, .exited)
+        XCTAssertEqual(xpcFirstEvents[1].exitCode, 0)
+        // A stale in-flight container list still reporting `running` with the same `startedDate` must NOT emit a fake restart.
+        let staleRunning = detector.ingestContainerList([makeCtr(id: "api", state: "running", started: tRestart2)], at: tExit2.addingTimeInterval(1))
+        XCTAssertTrue(staleRunning.isEmpty)
+        let listAfterXPC = detector.ingestContainerList([makeCtr(id: "api", state: "stopped", started: tRestart2)], at: tExit2.addingTimeInterval(3))
+        XCTAssertTrue(listAfterXPC.isEmpty)
+
+        // Deleting container removes it; a subsequent late XPC exit must be ignored.
+        _ = detector.ingestContainerList([], at: tExit2.addingTimeInterval(10))
+        XCTAssertTrue(detector.recordExit(containerID: "api", exitCode: 137, exitedAt: tExit2.addingTimeInterval(12)).isEmpty)
+
+        // Nearest event helper picks nearby point event or episode band.
+        let bandEvent = ResourceEvent(containerID: "api", timestamp: tRealSpike, kind: .cpuSpike, durationSeconds: 50, peakValue: 9800)
+        XCTAssertEqual(ResourceEvent.nearest(to: tRealSpike.addingTimeInterval(25), in: [bandEvent, upgraded], range: .oneHour)?.id, bandEvent.id)
+        XCTAssertEqual(ResourceEvent.nearest(to: tExit.addingTimeInterval(5), in: [bandEvent, upgraded], range: .oneHour)?.id, upgraded.id)
+    }
+
+    func testResourceAlertEngineRulesCooldownAndHarborStop() throws {
+        var engine = ResourceAlertEngine()
+        let settings = ResourceAlertSettings() // 90% CPU/Mem for 300 s, restart loop & non-zero exit enabled
+        let t0 = Date(timeIntervalSince1970: 1_760_100_000)
+
+        var details = ContainerDetails()
+        details.cpus = 2
+        details.memoryLimitBytes = 1_000_000_000
+        let apiRunning = ContainerRow(id: "api", name: "api", image: "app:dev", state: "running", status: "2 CPU", ports: "", details: details)
+        let apiStopped = ContainerRow(id: "api", name: "api", image: "app:dev", state: "stopped", status: "2 CPU", ports: "", details: details)
+
+        func makeStat(mem: UInt64 = 300_000_000, cpuUsec: UInt64, cpuUtil: Double) throws -> ContainerStats {
+            let json = #"[{"id":"api","memoryUsageBytes":\#(mem),"memoryLimitBytes":1000000000,"cpuUsageUsec":\#(cpuUsec),"cpuUtilization":\#(cpuUtil),"numProcesses":4}]"#
+            return try NativeParser.stats(json)[0]
+        }
+
+        // 1) CPU high sustained for 5 min (300 s), hysteresis clear at 80% (threshold - 10), and 30 min cooldown.
+        for step in 0...30 {
+            let ts = t0.addingTimeInterval(Double(step) * 10)
+            let stat = try makeStat(cpuUsec: UInt64(step + 1) * 100_000, cpuUtil: 1.86)
+            let res = engine.evaluateStats([stat], containers: [apiRunning], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], settings: settings, at: ts)
+            if step < 30 {
+                XCTAssertTrue(res.activeAlerts.isEmpty)
+                XCTAssertTrue(res.newlyNotifiable.isEmpty)
+            } else {
+                XCTAssertEqual(res.activeAlerts.count, 1)
+                XCTAssertEqual(res.activeAlerts[0].rule, .cpuHigh)
+                XCTAssertEqual(res.newlyNotifiable.count, 1)
+            }
+        }
+
+        // Hysteresis: 84% normalized (1.68 on 2 cores) keeps CPU alert active; 78% (1.56) clears it.
+        let tHyst = t0.addingTimeInterval(310)
+        let midCPU = try makeStat(cpuUsec: 5_000_000, cpuUtil: 1.68)
+        let resHyst = engine.evaluateStats([midCPU], containers: [apiRunning], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], settings: settings, at: tHyst)
+        XCTAssertEqual(resHyst.activeAlerts.count, 1)
+        XCTAssertTrue(resHyst.newlyNotifiable.isEmpty)
+
+        let lowCPU = try makeStat(cpuUsec: 5_100_000, cpuUtil: 1.56)
+        let resClear = engine.evaluateStats([lowCPU], containers: [apiRunning], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], settings: settings, at: tHyst.addingTimeInterval(10))
+        XCTAssertTrue(resClear.activeAlerts.isEmpty)
+
+        // Cooldown: re-triggering CPU high 10 minutes later activates alert in UI, but suppresses notification (< 30 min cooldown).
+        let tRetrigger = t0.addingTimeInterval(600)
+        for step in 0...30 {
+            let ts = tRetrigger.addingTimeInterval(Double(step) * 10)
+            let stat = try makeStat(cpuUsec: 6_000_000 + UInt64(step) * 100_000, cpuUtil: 1.90)
+            let res = engine.evaluateStats([stat], containers: [apiRunning], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], settings: settings, at: ts)
+            if step == 30 {
+                XCTAssertEqual(res.activeAlerts.count, 1)
+                XCTAssertTrue(res.newlyNotifiable.isEmpty) // Blocked by 30-min cooldown
+            }
+        }
+
+        // Clear, then re-trigger after 30-min cooldown expires (> 1800 s since t0+300): notifies again!
+        _ = engine.evaluateStats([lowCPU], containers: [apiRunning], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], settings: settings, at: tRetrigger.addingTimeInterval(310))
+        let tAfterCooldown = t0.addingTimeInterval(2_200)
+        for step in 0...30 {
+            let ts = tAfterCooldown.addingTimeInterval(Double(step) * 10)
+            let stat = try makeStat(cpuUsec: 9_500_000 + UInt64(step) * 100_000, cpuUtil: 1.90)
+            let res = engine.evaluateStats([stat], containers: [apiRunning], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], settings: settings, at: ts)
+            if step == 30 {
+                XCTAssertEqual(res.newlyNotifiable.count, 1)
+            }
+        }
+        _ = engine.evaluateStats([lowCPU], containers: [apiRunning], cpuCoresByID: ["api": 2], memoryLimitByID: ["api": 1_000_000_000], settings: settings, at: tAfterCooldown.addingTimeInterval(310))
+
+        // 2) Restart-loop window: 2 starts in 10 min do not alert; 3rd triggers; clears after 10 min window passes.
+        let tLoop = tAfterCooldown.addingTimeInterval(400)
+        let r1 = engine.evaluateEvents([ResourceEvent(containerID: "api", timestamp: tLoop, kind: .restarted)], containers: [apiRunning], settings: settings, at: tLoop)
+        XCTAssertTrue(r1.activeAlerts.isEmpty)
+        let r2 = engine.evaluateEvents([ResourceEvent(containerID: "api", timestamp: tLoop.addingTimeInterval(120), kind: .restarted)], containers: [apiRunning], settings: settings, at: tLoop.addingTimeInterval(120))
+        XCTAssertTrue(r2.activeAlerts.isEmpty)
+        let r3 = engine.evaluateEvents([ResourceEvent(containerID: "api", timestamp: tLoop.addingTimeInterval(240), kind: .restarted)], containers: [apiRunning], settings: settings, at: tLoop.addingTimeInterval(240))
+        XCTAssertEqual(r3.activeAlerts.count, 1)
+        XCTAssertEqual(r3.activeAlerts[0].rule, .restartLoop)
+        XCTAssertEqual(r3.newlyNotifiable.count, 1)
+
+        // After 10 min passes from first start, fewer than 3 remain in window -> restart loop clears.
+        let rExpired = engine.evaluateEvents([], containers: [apiRunning], settings: settings, at: tLoop.addingTimeInterval(620))
+        XCTAssertTrue(rExpired.activeAlerts.isEmpty)
+
+        // 3) Unexpected non-zero exit alerts; exit 0 does not; Harbor-issued stop suppresses alert.
+        let tExit1 = tLoop.addingTimeInterval(700)
+        let exitZero = engine.evaluateEvents([ResourceEvent(containerID: "api", timestamp: tExit1, kind: .exited, exitCode: 0)], containers: [apiStopped], settings: settings, at: tExit1)
+        XCTAssertTrue(exitZero.activeAlerts.isEmpty)
+
+        // Harbor-issued stop does NOT alert even when container exits with 137 or 143.
+        let tHarborStop = tExit1.addingTimeInterval(60)
+        engine.markHarborIssuedStop(containerID: "api", at: tHarborStop)
+        let harborStopped = engine.evaluateEvents([ResourceEvent(containerID: "api", timestamp: tHarborStop.addingTimeInterval(2), kind: .exited, exitCode: 143)], containers: [apiStopped], settings: settings, at: tHarborStop.addingTimeInterval(2))
+        XCTAssertTrue(harborStopped.activeAlerts.isEmpty)
+        XCTAssertTrue(harborStopped.newlyNotifiable.isEmpty)
+
+        // Unexpected crash (after grace window, no Harbor stop) DOES alert.
+        let tCrash = tHarborStop.addingTimeInterval(200)
+        let crash = engine.evaluateEvents([ResourceEvent(containerID: "api", timestamp: tCrash, kind: .exited, exitCode: 137)], containers: [apiStopped], settings: settings, at: tCrash)
+        XCTAssertEqual(crash.activeAlerts.count, 1)
+        XCTAssertEqual(crash.activeAlerts[0].rule, .nonZeroExit)
+        XCTAssertEqual(crash.newlyNotifiable.count, 1)
+
+        // A stale pre-exit container list snapshot (startedDate < crash) must NOT wipe the fresh non-zero exit alert.
+        var staleDetails = details; staleDetails.started = tCrash.addingTimeInterval(-30)
+        let apiStaleRunning = ContainerRow(id: "api", name: "api", image: "app:dev", state: "running", status: "2 CPU", ports: "", details: staleDetails)
+        let afterStalePoll = engine.evaluateEvents([], containers: [apiStaleRunning], settings: settings, at: tCrash.addingTimeInterval(1))
+        XCTAssertEqual(afterStalePoll.activeAlerts.count, 1)
+        XCTAssertEqual(afterStalePoll.activeAlerts[0].rule, .nonZeroExit)
+
+        // A real restart (startedDate > crash) clears the non-zero exit alert.
+        var freshDetails = details; freshDetails.started = tCrash.addingTimeInterval(10)
+        let apiFreshRunning = ContainerRow(id: "api", name: "api", image: "app:dev", state: "running", status: "2 CPU", ports: "", details: freshDetails)
+        let afterFreshStart = engine.evaluateEvents([], containers: [apiFreshRunning], settings: settings, at: tCrash.addingTimeInterval(11))
+        XCTAssertTrue(afterFreshStart.activeAlerts.isEmpty)
+        // Re-trigger crash alert on stopped container to test master-toggle clearing below.
+        _ = engine.evaluateEvents([ResourceEvent(containerID: "api", timestamp: tCrash.addingTimeInterval(15), kind: .exited, exitCode: 137)], containers: [apiStopped], settings: settings, at: tCrash.addingTimeInterval(15))
+
+        // Deleted container (not in `containers`) never generates a new alert; cluster nodes not in `containers` are skipped in evaluateStats.
+        let deletedExit = engine.evaluateEvents([ResourceEvent(containerID: "deleted-ctr", timestamp: tCrash.addingTimeInterval(5), kind: .exited, exitCode: 137)], containers: [apiStopped], settings: settings, at: tCrash.addingTimeInterval(5))
+        XCTAssertEqual(deletedExit.activeAlerts.map(\.containerID), ["api"])
+        XCTAssertTrue(deletedExit.newlyNotifiable.isEmpty)
+
+        let nodeStatJSON = #"[{"id":"cluster-node-1","memoryUsageBytes":950000000,"memoryLimitBytes":1000000000,"cpuUsageUsec":100000,"cpuUtilization":2.0,"numProcesses":10}]"#
+        let nodeStat = try NativeParser.stats(nodeStatJSON)[0]
+        let nodeEval = engine.evaluateStats([nodeStat], containers: [apiRunning], cpuCoresByID: ["cluster-node-1": 1], memoryLimitByID: [:], settings: ResourceAlertSettings(cpuDurationSeconds: 10, memoryDurationSeconds: 10), at: tCrash.addingTimeInterval(20))
+        XCTAssertTrue(nodeEval.activeAlerts.allSatisfy { $0.containerID != "cluster-node-1" })
+
+        // Starts Harbor issued itself (Start / Restart pressed three times) never count as a restart loop;
+        // the same three starts from outside Harbor do.
+        var startsEngine = ResourceAlertEngine()
+        let tStarts = tCrash.addingTimeInterval(1_000)
+        for step in 0..<3 {
+            let ts = tStarts.addingTimeInterval(Double(step) * 60)
+            startsEngine.markHarborIssuedStart(containerID: "api", at: ts.addingTimeInterval(-2))
+            let res = startsEngine.evaluateEvents([ResourceEvent(containerID: "api", timestamp: ts, kind: .restarted)], containers: [apiRunning], settings: settings, at: ts)
+            XCTAssertTrue(res.activeAlerts.isEmpty)
+        }
+        for step in 3..<6 {
+            let ts = tStarts.addingTimeInterval(Double(step) * 60 + 200)
+            let res = startsEngine.evaluateEvents([ResourceEvent(containerID: "api", timestamp: ts, kind: .restarted)], containers: [apiRunning], settings: settings, at: ts)
+            XCTAssertEqual(res.activeAlerts.map(\.rule), step == 5 ? [.restartLoop] : [])
+        }
+
+        // Disabling master toggle clears active alerts immediately.
+        var disabledSettings = settings
+        disabledSettings.masterEnabled = false
+        XCTAssertTrue(engine.applySettings(disabledSettings).isEmpty)
+    }
+
+    func testNetworkTrafficAggregationGapsAndMultiNetwork() throws {
+        let now = Date(timeIntervalSince1970: 1_760_200_000)
+        let start = now.addingTimeInterval(-3_600)
+
+        func ctr(_ id: String, running: Bool, nets: [String]) -> ContainerRow {
+            var d = ContainerDetails()
+            d.networks = nets.map { ContainerDetails.Network(name: $0) }
+            return ContainerRow(id: id, name: id, image: "app:dev", state: running ? "running" : "stopped", status: "1 CPU", ports: "", details: d)
+        }
+
+        // `shared` belongs to both `default` and `backend`; `job` is stopped but still a member of `default`.
+        let shared = ctr("shared", running: true, nets: ["default", "backend"])
+        let proxy = ctr("proxy", running: true, nets: ["default"])
+        let stoppedJob = ctr("job", running: false, nets: ["default"])
+        let db = ctr("db", running: true, nets: ["backend"])
+        let allCtrs = [shared, proxy, stoppedJob, db]
+
+        let defaultMembers = NetworkTrafficAggregator.members(of: "default", in: allCtrs)
+        XCTAssertEqual(Set(defaultMembers.map(\.id)), Set(["shared", "proxy", "job"]))
+        XCTAssertEqual(NetworkTrafficAggregator.networkCount(for: shared), 2)
+        XCTAssertEqual(NetworkTrafficAggregator.networkCount(for: proxy), 1)
+
+        // Build series with a clear 10-minute gap in the middle so gap segmentation & non-inflated byte integration are verified.
+        func makeSeries(id: String, rx: Double, tx: Double, includeSecondHalf: Bool = true) -> StatsSeries {
+            var pts: [StatsChartPoint] = []
+            for i in 0..<6 {
+                pts.append(StatsChartPoint(
+                    timestamp: start.addingTimeInterval(Double(i) * 10),
+                    memoryUsageBytes: 100,
+                    networkRxRate: rx,
+                    networkTxRate: tx
+                ))
+            }
+            if includeSecondHalf {
+                // Gap of 600 s (> 45 s 1H gap threshold)
+                for i in 0..<6 {
+                    pts.append(StatsChartPoint(
+                        timestamp: start.addingTimeInterval(650 + Double(i) * 10),
+                        memoryUsageBytes: 100,
+                        networkRxRate: rx,
+                        networkTxRate: tx
+                    ))
+                }
+            }
+            return StatsHistory.finalizeSeries(pts, range: .oneHour, startDate: start, endDate: now)
+        }
+
+        let memberSeries: [String: StatsSeries] = [
+            "shared": makeSeries(id: "shared", rx: 20_000, tx: 10_000),
+            "proxy": makeSeries(id: "proxy", rx: 5_000, tx: 2_000),
+            "job": makeSeries(id: "job", rx: 1_000, tx: 500, includeSecondHalf: false)
+        ]
+        let liveRates: [String: (rx: Double?, tx: Double?)] = [
+            "shared": (20_000, 10_000),
+            "proxy": (5_000, 2_000),
+            "job": (99_000, 99_000) // Stopped container must NOT contribute to live rate!
+        ]
+
+        let summary = NetworkTrafficAggregator.aggregate(
+            networkName: "default",
+            members: defaultMembers,
+            memberSeries: memberSeries,
+            liveRates: liveRates,
+            range: .oneHour,
+            startDate: start,
+            endDate: now
+        )
+
+        // Live rate sums only running members (`shared` + `proxy`).
+        XCTAssertEqual(summary.liveRxRate, 25_000)
+        XCTAssertEqual(summary.liveTxRate, 12_000)
+
+        // Gap preserved in aggregated series.
+        XCTAssertTrue(summary.series.hasGaps)
+        // First bucket sums all 3 members (20k + 5k + 1k = 26k rx); second-half bucket sums `shared` + `proxy` (25k rx).
+        XCTAssertEqual(summary.series.points.first?.networkRxRate, 26_000)
+        XCTAssertEqual(summary.series.points.last?.networkRxRate, 25_000)
+
+        // Top talkers sorted descending by total bytes, and stopped member stays included with its historical bytes.
+        XCTAssertEqual(summary.topTalkers.map(\.containerID), ["shared", "proxy", "job"])
+        XCTAssertTrue(summary.topTalkers[0].isMultiNetwork)
+        XCTAssertEqual(summary.topTalkers[0].sharedNetworksLabel, "shared by 2 networks")
+        XCTAssertNotNil(summary.topTalkers[0].sharedNetworksTooltip)
+        XCTAssertFalse(summary.topTalkers[1].isMultiNetwork)
+        XCTAssertNil(summary.topTalkers[1].sharedNetworksLabel)
+        // Integrated bytes for `shared`: 2 segments of 50 s each = 100 s * 20_000 B/s = 2_000_000 B (NOT 700 s across gap!).
+        XCTAssertEqual(summary.topTalkers[0].rxBytes, 2_000_000)
+
+        // Multi-network member also attributes fully to `backend`.
+        let backendMembers = NetworkTrafficAggregator.members(of: "backend", in: allCtrs)
+        let backendSummary = NetworkTrafficAggregator.aggregate(
+            networkName: "backend",
+            members: backendMembers,
+            memberSeries: ["shared": memberSeries["shared"]!],
+            liveRates: liveRates,
+            range: .oneHour,
+            startDate: start,
+            endDate: now
+        )
+        XCTAssertEqual(backendSummary.topTalkers.first?.containerID, "shared")
+        XCTAssertEqual(backendSummary.topTalkers.first?.rxBytes, 2_000_000)
+        XCTAssertTrue(backendSummary.hasMultiNetworkMembers)
+
+        // Column 01 header chip threshold (> 1 KB/s combined).
+        XCTAssertNil(NetworkTrafficAggregator.headerRateChip(rxBytesPerSec: 500, txBytesPerSec: 524))
+        let chip = try XCTUnwrap(NetworkTrafficAggregator.headerRateChip(rxBytesPerSec: 18_400, txBytesPerSec: 4_200))
+        XCTAssertEqual(chip, "↓18K/s ↑4K/s")
+    }
+
+    func testXPCExitWaitReplyDecoding() throws {
+        let fallbackNow = Date(timeIntervalSince1970: 1_760_300_000)
+        let exactEpoch: Int64 = 1_760_299_500
+
+        // 1) Normal int64 exitCode + XPC date nanoseconds.
+        let ok0 = XPCExitWaitProtocol.decodeReply(
+            containerID: "web",
+            fields: XPCExitWaitReplyFields(exitCode: 0, exitedAtNanos: exactEpoch * 1_000_000_000),
+            now: fallbackNow
+        )
+        switch ok0 {
+        case .success(let res):
+            XCTAssertEqual(res.containerID, "web")
+            XCTAssertEqual(res.exitCode, 0)
+            XCTAssertEqual(res.exitedAt, Date(timeIntervalSince1970: TimeInterval(exactEpoch)))
+        case .failure(let err):
+            XCTFail("Unexpected error: \(err)")
+        }
+
+        // 2) Non-zero exitCode 137 with missing exitedAt falls back to `now`.
+        let ok137 = XPCExitWaitProtocol.decodeReply(
+            containerID: "worker",
+            fields: XPCExitWaitReplyFields(exitCode: 137),
+            now: fallbackNow
+        )
+        switch ok137 {
+        case .success(let res):
+            XCTAssertEqual(res.exitCode, 137)
+            XCTAssertEqual(res.exitedAt, fallbackNow)
+        case .failure(let err):
+            XCTFail("Unexpected error: \(err)")
+        }
+
+        // 3) Server error reply returns `.serverError`.
+        let errRes = XPCExitWaitProtocol.decodeReply(
+            containerID: "gone",
+            fields: XPCExitWaitReplyFields(errorMessage: "container not found"),
+            now: fallbackNow
+        )
+        XCTAssertEqual(errRes, .failure(.serverError("container not found")))
+
+        // -1 is upstream's "no waiter" sentinel, not an exit: it must not be reported as one.
+        let noWaiter = XPCExitWaitProtocol.decodeReply(
+            containerID: "web",
+            fields: XPCExitWaitReplyFields(exitCode: -1, exitedAtNanos: exactEpoch * 1_000_000_000),
+            now: fallbackNow
+        )
+        if case .success = noWaiter { XCTFail("exitCode -1 must not decode as an exit") }
+
+        // 4) Missing exitCode returns `.unknownShape`.
+        let missingCode = XPCExitWaitProtocol.decodeReply(
+            containerID: "bad",
+            fields: XPCExitWaitReplyFields(),
+            now: fallbackNow
+        )
+        if case .failure(.unknownShape) = missingCode { } else { XCTFail("Expected .unknownShape") }
+    }
+
+    func testStatsDatabaseEventsMigrationRetentionAndClear() async throws {
+        #if canImport(SQLite3)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("harbor-events-db-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbURL = dir.appendingPathComponent("stats.sqlite")
+
+        let now = Date(timeIntervalSince1970: 1_760_400_000)
+        let sampleTime = Int64(now.addingTimeInterval(-300).timeIntervalSince1970)
+
+        // 1) Seed a genuine v3 database directly with SQLite3 and verify in-place migration to v4 preserves samples.
+        var rawHandle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &rawHandle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil), SQLITE_OK)
+        let handle = try XCTUnwrap(rawHandle)
+        let v3SQL = """
+        PRAGMA auto_vacuum = INCREMENTAL;
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE stats_containers (id INTEGER PRIMARY KEY AUTOINCREMENT, container_id TEXT NOT NULL UNIQUE);
+        CREATE TABLE stats_raw (container_key INTEGER NOT NULL, t INTEGER NOT NULL, cpu_bp INTEGER, mem_bytes INTEGER NOT NULL, mem_limit INTEGER, net_rx INTEGER, net_tx INTEGER, blk_read INTEGER, blk_write INTEGER, pids INTEGER, PRIMARY KEY (container_key, t)) WITHOUT ROWID;
+        CREATE TABLE stats_1m (container_key INTEGER NOT NULL, t INTEGER NOT NULL, samples INTEGER NOT NULL, cpu_avg_bp INTEGER, cpu_max_bp INTEGER, mem_avg INTEGER NOT NULL, mem_max INTEGER NOT NULL, mem_limit INTEGER, net_rx_bps INTEGER, net_tx_bps INTEGER, blk_read_bps INTEGER, blk_write_bps INTEGER, pids_avg INTEGER, pids_max INTEGER, PRIMARY KEY (container_key, t)) WITHOUT ROWID;
+        CREATE TABLE stats_5m (container_key INTEGER NOT NULL, t INTEGER NOT NULL, samples INTEGER NOT NULL, cpu_avg_bp INTEGER, cpu_max_bp INTEGER, mem_avg INTEGER NOT NULL, mem_max INTEGER NOT NULL, mem_limit INTEGER, net_rx_bps INTEGER, net_tx_bps INTEGER, blk_read_bps INTEGER, blk_write_bps INTEGER, pids_avg INTEGER, pids_max INTEGER, PRIMARY KEY (container_key, t)) WITHOUT ROWID;
+        INSERT INTO stats_containers (id, container_id) VALUES (1, 'legacy-ctr');
+        INSERT INTO stats_raw (container_key, t, cpu_bp, mem_bytes, mem_limit, net_rx, net_tx, blk_read, blk_write, pids) VALUES (1, \(sampleTime), 2500, 104857600, 536870912, 10000, 5000, NULL, NULL, 8);
+        PRAGMA user_version = 3;
+        """
+        XCTAssertEqual(sqlite3_exec(handle, v3SQL, nil, nil, nil), SQLITE_OK)
+        sqlite3_close_v2(handle)
+
+        let db = StatsDatabase(url: dbURL, flushInterval: 600)
+        let migratedSeries = await db.query(containerID: "legacy-ctr", range: .oneHour, now: now)
+        XCTAssertEqual(migratedSeries.points.count, 1)
+        XCTAssertEqual(migratedSeries.points[0].memoryUsageBytes, 104_857_600)
+
+        // 2) Record events (old > 2d, recent exit without code, recent cpuSpike, recent memAtLimit), verify buffered read + flush round-trip.
+        let oldEvent = ResourceEvent(containerID: "legacy-ctr", timestamp: now.addingTimeInterval(-2 * 86_400), kind: .started)
+        let recentExitUncoded = ResourceEvent(containerID: "legacy-ctr", timestamp: now.addingTimeInterval(-600), kind: .exited, exitCode: nil)
+        let recentSpike = ResourceEvent(containerID: "legacy-ctr", timestamp: now.addingTimeInterval(-400), kind: .cpuSpike, durationSeconds: 90, peakValue: 9550)
+        let recentMem = ResourceEvent(containerID: "legacy-ctr", timestamp: now.addingTimeInterval(-200), kind: .memoryAtLimit, durationSeconds: 60, peakValue: 510_000_000)
+
+        await db.recordEvents([oldEvent, recentExitUncoded, recentSpike, recentMem], retention: .sevenDays, now: now)
+        // Buffered read before flush returns recent events immediately.
+        let bufferedEvents = await db.queryEvents(containerID: "legacy-ctr", from: now.addingTimeInterval(-3_600), to: now)
+        XCTAssertEqual(bufferedEvents.count, 3)
+
+        // In-place upgrade of uncoded exit with exitCode 137 at the exact same timestamp.
+        let upgradedExit = ResourceEvent(containerID: "legacy-ctr", timestamp: recentExitUncoded.timestamp, kind: .exited, exitCode: 137)
+        await db.recordEvents([upgradedExit], retention: .sevenDays, now: now)
+        await db.flush(retention: .sevenDays, now: now)
+        XCTAssertEqual(await db.eventRowCount(), 4)
+
+        let persistedEvents = await db.queryEvents(containerID: "legacy-ctr", from: now.addingTimeInterval(-3_600), to: now)
+        XCTAssertEqual(persistedEvents.count, 3)
+        XCTAssertEqual(persistedEvents[0].kind, .exited)
+        XCTAssertEqual(persistedEvents[0].exitCode, 137)
+        XCTAssertEqual(persistedEvents[1].kind, .cpuSpike)
+        XCTAssertEqual(persistedEvents[1].durationSeconds, 90)
+        XCTAssertEqual(persistedEvents[1].peakValue, 9550)
+        XCTAssertEqual(persistedEvents[2].kind, .memoryAtLimit)
+        XCTAssertEqual(persistedEvents[2].peakValue, 510_000_000)
+
+        // 3) Multi-container query returns series per container in one call.
+        let multi = await db.queryMultiple(containerIDs: ["legacy-ctr", "missing-ctr"], range: .oneHour, now: now)
+        XCTAssertEqual(multi["legacy-ctr"]?.points.count, 1)
+        XCTAssertEqual(multi["missing-ctr"]?.points.count, 0)
+
+        // 4) Retention pruning removes events older than 1 day while keeping recent events.
+        await db.applyRetention(.oneDay, now: now)
+        XCTAssertEqual(await db.eventRowCount(), 3)
+
+        // 5) Clear removes all events and samples.
+        await db.clearAll()
+        XCTAssertEqual(await db.eventRowCount(), 0)
+        let afterClear = await db.queryEvents(containerID: "legacy-ctr", from: now.addingTimeInterval(-3_600), to: now)
+        XCTAssertTrue(afterClear.isEmpty)
+        #endif
+    }
+
     func testDiskOverviewAndScanner() throws {
         // 1. NativeParser.images populates sizeBytes and ImageRow.isDangling distinguishes untagged refs.
         let parsedImgs = try NativeParser.images(#"""
@@ -2787,6 +3345,11 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try await suite.testStatsDatabaseSevenDaySizeProbe()
         try suite.testVolumeUsageImageCatalogAndNetworkDetails()
         try suite.testDiskOverviewAndScanner()
-        print("PASS: 51 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv")
+        try suite.testResourceEventDetectorEpisodesAndLifecycle()
+        try suite.testResourceAlertEngineRulesCooldownAndHarborStop()
+        try suite.testNetworkTrafficAggregationGapsAndMultiNetwork()
+        try suite.testXPCExitWaitReplyDecoding()
+        try await suite.testStatsDatabaseEventsMigrationRetentionAndClear()
+        print("PASS: 56 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Harbor-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv")
     }
 }

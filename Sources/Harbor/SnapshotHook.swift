@@ -50,6 +50,8 @@ struct SnapshotSamplePayload {
     var bundleSizes: [String: Int64] = [:]
     var hostDisk: HostDiskCapacity? = nil
     var liveMetrics: [String: ContainerMetricSample]
+    var liveNetworkRates: [String: LiveNetworkRate]
+    var activeAlerts: [ResourceAlert]
     var changes: [ChangeEvent]
     var pinnedTabs: [SwitchboardResourceID]
     var activeTarget: SwitchboardResourceID
@@ -93,7 +95,10 @@ enum SnapshotSampleData {
                 ports: "8080→8080/tcp",
                 portMappings: [PortMapping(hostAddress: "127.0.0.1", hostPort: 8080, containerPort: 8080)],
                 details: details(
-                    nets: [.init(name: "default", address: "192.168.64.4", gateway: "192.168.64.1", macAddress: "fe:14:47:51:23:04", hostname: "web-api", mtu: 1500, aliases: ["api.container.local"])],
+                    nets: [
+                        .init(name: "default", address: "192.168.64.4", gateway: "192.168.64.1", macAddress: "fe:14:47:51:23:04", hostname: "web-api", mtu: 1500, aliases: ["api.container.local"]),
+                        .init(name: "backend", address: "192.168.65.12", gateway: "192.168.65.1", macAddress: "fe:14:47:52:10:0c", hostname: "web-api", mtu: 1500)
+                    ],
                     mounts: [.init(kind: "volume", source: "app-config", destination: "/etc/app", readOnly: true)],
                     cmd: ["./server", "--port", "8080"],
                     env: ["APP_ENV=development", "DATABASE_URL=postgres://db.container.local:5432/app", "JWT_SECRET=demo-token-secret"],
@@ -315,6 +320,24 @@ enum SnapshotSampleData {
             "billing-svc": .init(cpuPercent: 12, memoryBytes: 142_000_000, history: [11, 13, 12, 15, 14, 16, 13, 12])
         ]
 
+        let netRates: [String: LiveNetworkRate] = [
+            "web-api": .init(rx: 38_400, tx: 19_200),
+            "caddy-proxy": .init(rx: 24_600, tx: 14_800),
+            "postgres": .init(rx: 52_000, tx: 18_500),
+            "billing-svc": .init(rx: 12_400, tx: 6_200)
+        ]
+
+        let alerts: [ResourceAlert] = [
+            ResourceAlert(
+                containerID: "queue-worker",
+                containerName: "queue-worker",
+                rule: .nonZeroExit,
+                triggeredAt: now.addingTimeInterval(-180),
+                title: "queue-worker: Exited with code 137",
+                detail: "Unexpected exit (code 137)"
+            )
+        ]
+
         let changes: [ChangeEvent] = [
             ChangeEvent(
                 time: now.addingTimeInterval(-180),
@@ -367,6 +390,8 @@ enum SnapshotSampleData {
             bundleSizes: bundleSizes,
             hostDisk: hostDisk,
             liveMetrics: metrics,
+            liveNetworkRates: netRates,
+            activeAlerts: alerts,
             changes: changes,
             pinnedTabs: [
                 .container("web-api"),
@@ -500,6 +525,8 @@ enum SnapshotSampleData {
         let end = now.timeIntervalSince1970
         let span = max(1, end - t)
 
+        let webAPIEpisodes = containerID == "web-api" ? sampleWebAPIEpisodes(range: range, now: now) : nil
+
         while t <= end {
             let frac = (t - startDate.timeIntervalSince1970) / span
             let ts = Date(timeIntervalSince1970: t)
@@ -523,12 +550,22 @@ enum SnapshotSampleData {
             let wave2 = cos(frac * .pi * 15 + phase * 1.7)
             let burst = max(0, sin(frac * .pi * 2.5 + phase * 0.5))
             let maxCPU = Double((cpuCores ?? 2) * 100)
-            let cpu = min(maxCPU * 0.92, max(1.2, baseCPU + wave1 * 9.5 + wave2 * 4.2 + burst * 14.0))
-            let cpuPeak = min(maxCPU * 0.98, cpu * 1.18 + 3.0)
+            var cpu = min(maxCPU * 0.92, max(1.2, baseCPU + wave1 * 9.5 + wave2 * 4.2 + burst * 14.0))
+            var memFrac = min(0.88, max(0.08, baseMemFrac + wave1 * 0.06 + frac * 0.04))
 
-            let memFrac = min(0.88, max(0.08, baseMemFrac + wave1 * 0.06 + frac * 0.04))
+            if let eps = webAPIEpisodes {
+                // Align synthetic peaks with the exact episode timestamps and durations reported by `events(...)`.
+                if ts >= eps.cpuStart && ts <= eps.cpuEnd {
+                    cpu = maxCPU * 0.96
+                }
+                if ts >= eps.memStart && ts <= eps.memEnd {
+                    memFrac = 0.97
+                }
+            }
+
+            let cpuPeak = min(maxCPU * 0.99, cpu * 1.05 + 2.0)
             let memBytes = UInt64(Double(memLimit) * memFrac)
-            let memPeak = min(memLimit, UInt64(Double(memBytes) * 1.06))
+            let memPeak = min(memLimit, UInt64(Double(memBytes) * 1.02))
 
             let rxRate = max(600, (18_000 + wave1 * 9_500 + burst * 28_000) * (containerID == "postgres" ? 1.8 : 1.0))
             let txRate = max(300, (7_500 + wave2 * 3_200 + burst * 11_000) * (containerID == "web-api" ? 1.5 : 0.9))
@@ -552,6 +589,94 @@ enum SnapshotSampleData {
         var series = StatsHistory.finalizeSeries(points, range: range, startDate: startDate, endDate: now)
         series.memoryLimitBytes = memLimit
         return series
+    }
+
+    /// Single source of truth for `web-api` sample episode windows so shaded bands, synthetic peaks,
+    /// and stated durations agree exactly on every history range.
+    private static func sampleWebAPIEpisodes(
+        range: StatsTimeRange,
+        now: Date
+    ) -> (cpuStart: Date, cpuDuration: Int, cpuEnd: Date, memStart: Date, memDuration: Int, memEnd: Date)? {
+        guard range.usesHistory else { return nil }
+        let start = now.addingTimeInterval(-range.duration)
+        let span = range.duration
+        let (cpuDur, memDur): (Int, Int) = switch range {
+        case .live: (0, 0)
+        case .oneHour: (180, 240)       // 3 min, 4 min
+        case .sixHours: (720, 1_080)    // 12 min, 18 min
+        case .twentyFourHours: (2_400, 3_600) // 40 min, 1h
+        case .sevenDays: (14_400, 21_600)     // 4h, 6h
+        }
+        let cpuStart = start.addingTimeInterval(span * 0.22)
+        let memStart = start.addingTimeInterval(span * 0.68)
+        return (
+            cpuStart: cpuStart,
+            cpuDuration: cpuDur,
+            cpuEnd: cpuStart.addingTimeInterval(TimeInterval(cpuDur)),
+            memStart: memStart,
+            memDuration: memDur,
+            memEnd: memStart.addingTimeInterval(TimeInterval(memDur))
+        )
+    }
+
+    /// Deterministic synthetic timeline events aligned with `statsSeries` for snapshot sample captures.
+    static func events(containerID: String, range: StatsTimeRange, now: Date = Date()) -> [ResourceEvent] {
+        let start = now.addingTimeInterval(-range.duration)
+        let span = range.duration
+
+        switch containerID {
+        case "web-api":
+            guard let eps = sampleWebAPIEpisodes(range: range, now: now) else { return [] }
+            return [
+                ResourceEvent(containerID: containerID, timestamp: start.addingTimeInterval(span * 0.12), kind: .exited, exitCode: 137),
+                ResourceEvent(containerID: containerID, timestamp: start.addingTimeInterval(span * 0.155), kind: .restarted),
+                ResourceEvent(containerID: containerID, timestamp: eps.cpuStart, kind: .cpuSpike, durationSeconds: eps.cpuDuration, peakValue: 9600),
+                ResourceEvent(containerID: containerID, timestamp: eps.memStart, kind: .memoryAtLimit, durationSeconds: eps.memDuration, peakValue: Int64(498 * 1_048_576))
+            ]
+        case "db-migrate":
+            let runEnd = now.addingTimeInterval(-7_200)
+            let runStart = runEnd.addingTimeInterval(-2_700)
+            return [
+                ResourceEvent(containerID: containerID, timestamp: runStart, kind: .started),
+                ResourceEvent(containerID: containerID, timestamp: runEnd, kind: .exited, exitCode: 0)
+            ].filter { $0.timestamp >= start && $0.timestamp <= now }
+        default:
+            return []
+        }
+    }
+
+    /// Deterministic aggregated network traffic for snapshot sample mode (zero CLI/DB calls).
+    static func networkTraffic(
+        networkName: String,
+        members: [ContainerRow],
+        range: StatsTimeRange,
+        now: Date = Date()
+    ) -> NetworkTrafficSummary {
+        let startDate = now.addingTimeInterval(-range.duration)
+        var memberSeries: [String: StatsSeries] = [:]
+        var liveRates: [String: (rx: Double?, tx: Double?)] = [:]
+        for member in members {
+            let s = statsSeries(
+                containerID: member.id,
+                range: range,
+                cpuCores: member.details?.cpus,
+                memoryLimitBytes: member.details?.memoryLimitBytes,
+                now: now
+            )
+            memberSeries[member.id] = s
+            if member.running, let latest = s.latest {
+                liveRates[member.id] = (latest.networkRxRate, latest.networkTxRate)
+            }
+        }
+        return NetworkTrafficAggregator.aggregate(
+            networkName: networkName,
+            members: members,
+            memberSeries: memberSeries,
+            liveRates: liveRates,
+            range: range,
+            startDate: startDate,
+            endDate: now
+        )
     }
 }
 
@@ -666,7 +791,7 @@ private struct SnapshotHookModifier: ViewModifier {
 
         // State 4: Deck Stats tab — Tall / 24H (2x2 grid, gap in line, synced hover crosshair + tooltip).
         store.snapshotStatsRange = .twentyFourHours
-        store.snapshotStatsHoverFraction = 0.72
+        store.snapshotStatsHoverFraction = 0.70
         store.deckHeight = .tall
         await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-24h-dark.png"))
         await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-24h-light.png"))
@@ -696,11 +821,18 @@ private struct SnapshotHookModifier: ViewModifier {
         await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-volume-dark.png"))
         await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-volume-light.png"))
 
-        // State 8: Network overview (mode, subnets, gateway, IP pool use, members), as a header click opens it.
+        // State 8: Network overview (mode, subnets, gateway, IP pool use, traffic, top talkers), as a header click opens it.
+        store.snapshotNetworkRange = .oneHour
         store.selectNetwork("default")
         store.deckHeight = .std
         await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-network-dark.png"))
         await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-network-light.png"))
+
+        // State 8b: Network overview Traffic section in Tall height at 1440x900.
+        store.deckHeight = .tall
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-network-traffic-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-network-traffic-light.png"))
+        store.snapshotNetworkRange = nil
 
         // State 9: Disk overview mode at Std, Tall, Min (1440x900) and Std (1120x700 minimum width).
         store.clearTrace()
