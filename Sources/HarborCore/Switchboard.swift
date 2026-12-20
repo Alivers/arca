@@ -679,6 +679,32 @@ public enum SwitchboardDeckTab: String, CaseIterable, Identifiable, Sendable {
     case files = "Files"
     case inspect = "Inspect"
     public var id: String { rawValue }
+
+    /// Resolves which sub-tab to show for a resource: an explicit supported request wins,
+    /// otherwise the user's remembered preferred tab is kept when supported, falling back
+    /// to the resource's first supported tab (or `.overview`) without altering the preference.
+    public static func resolve(
+        requested: SwitchboardDeckTab? = nil,
+        preferred: SwitchboardDeckTab?,
+        supported: [SwitchboardDeckTab]
+    ) -> SwitchboardDeckTab {
+        if let requested, supported.contains(requested) {
+            return requested
+        }
+        if let preferred, supported.contains(preferred) {
+            return preferred
+        }
+        return supported.first ?? .overview
+    }
+
+    /// Resolves which sub-tab to show for a specific Switchboard resource.
+    public static func resolve(
+        requested: SwitchboardDeckTab? = nil,
+        preferred: SwitchboardDeckTab?,
+        for target: SwitchboardResourceID
+    ) -> SwitchboardDeckTab {
+        resolve(requested: requested, preferred: preferred, supported: target.supportedDeckTabs)
+    }
 }
 
 /// Mount usage for a named volume, rendered in hover tooltips, selection, and Signal Trace (not as a second pill line).

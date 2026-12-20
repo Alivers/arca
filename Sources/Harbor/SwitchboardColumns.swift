@@ -742,7 +742,7 @@ private struct ContainerRowCard: View {
             items.append(InlineMetaItem(
                 id: "vol:\(m.source):\(m.destination)",
                 label: "\(m.source) \(m.readOnly ? "ro" : "rw")",
-                action: { store.focus(.volume(m.source), subTab: .overview, forceTrace: true) }
+                action: { store.focus(.volume(m.source), forceTrace: true) }
             ))
         }
         if !imgShort.isEmpty {
@@ -752,9 +752,9 @@ private struct ContainerRowCard: View {
                 truncation: .middle,
                 action: {
                     if let matchingImg {
-                        store.focus(.image(matchingImg.reference), subTab: .overview, forceTrace: true)
+                        store.focus(.image(matchingImg.reference), forceTrace: true)
                     } else {
-                        store.focus(containerID, subTab: .overview, forceTrace: true)
+                        store.focus(containerID, subTab: .overview, rememberSubTab: false, forceTrace: true)
                     }
                 }
             ))
@@ -763,7 +763,7 @@ private struct ContainerRowCard: View {
             items.append(InlineMetaItem(
                 id: "dns:\(dnsAlias)",
                 label: dnsAlias,
-                action: { store.focus(.dns, subTab: .overview, forceTrace: true) }
+                action: { store.focus(.dns, forceTrace: true) }
             ))
         }
         return items
@@ -1496,7 +1496,7 @@ private struct VolumePillRow: View {
 
         HStack(spacing: 6) {
             Button {
-                store.focus(id, subTab: .overview)
+                store.focus(id)
             } label: {
                 HStack(spacing: 6) {
                     SBIcon(kind: .volume, size: 11.5, color: .sbInk2)
@@ -1544,7 +1544,7 @@ private struct VolumePillRow: View {
         }
         .frame(minHeight: 24)
         .sbListRow(dashedUnused: !summary.isMounted, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
-        .sbRowTap { store.focus(id, subTab: .overview) }
+        .sbRowTap { store.focus(id) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         .help(vol.usedBytes != nil ? "\(vol.name) — \(summary.mountSummary) · \(vol.usageSummary)" : "\(vol.name) — \(summary.mountSummary)")
@@ -1586,7 +1586,7 @@ private struct ImageCompactCard: View {
 
         HStack(spacing: 6) {
             Button {
-                store.focus(id, subTab: .overview)
+                store.focus(id)
             } label: {
                 HStack(spacing: 6) {
                     SBIcon(kind: .image, size: 11.5, color: .sbInk2)
@@ -1624,7 +1624,7 @@ private struct ImageCompactCard: View {
         }
         .frame(minHeight: 24)
         .sbListRow(dashedUnused: false, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
-        .sbRowTap { store.focus(id, subTab: .overview) }
+        .sbRowTap { store.focus(id) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         .help("\(img.reference) — \(entry.usageDetail)")
@@ -1668,7 +1668,7 @@ private struct UnusedImagesGroupRow: View {
             HStack(spacing: 6) {
                 Button {
                     store.unusedImagesExpanded.toggle()
-                    store.focus(.unusedImages, subTab: .overview, noTrace: true)
+                    store.focus(.unusedImages, noTrace: true)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: store.unusedImagesExpanded ? "chevron.down" : "chevron.right")
@@ -1704,7 +1704,7 @@ private struct UnusedImagesGroupRow: View {
             .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
             .sbRowTap {
                 store.unusedImagesExpanded.toggle()
-                store.focus(.unusedImages, subTab: .overview, noTrace: true)
+                store.focus(.unusedImages, noTrace: true)
             }
             .opacity(vis.opacity)
             .onHover { hovering = $0 }
@@ -1738,7 +1738,7 @@ private struct UnusedImageItemRow: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Button {
-                    store.focus(id, subTab: .overview)
+                    store.focus(id)
                 } label: {
                     HStack(spacing: 6) {
                         SBIcon(kind: .image, size: 11.5, color: .sbInk2)
@@ -1771,7 +1771,7 @@ private struct UnusedImageItemRow: View {
             }
         }
         .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
-        .sbRowTap { store.focus(id, subTab: .overview) }
+        .sbRowTap { store.focus(id) }
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         .help(image.reference)

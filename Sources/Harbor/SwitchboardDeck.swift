@@ -259,7 +259,7 @@ private struct ResourceDeckContent: View {
     }
 
     private var effectiveSubTab: DeckSubTab {
-        availableSubTabs.contains(store.deckSubTab) ? store.deckSubTab : (availableSubTabs.first ?? .overview)
+        SwitchboardDeckTab.resolve(requested: store.deckSubTab, preferred: store.preferredDeckSubTab, for: store.activeTarget)
     }
 
     var body: some View {
@@ -392,8 +392,7 @@ private struct ResourceDeckContent: View {
             SBSegmentedGroup {
                 ForEach(availableSubTabs) { tab in
                     SBSegmentButton(label: tab.rawValue, active: effectiveSubTab == tab) {
-                        store.deckSubTab = tab
-                        if tab == .logsExec { store.deckExecOutputTarget = nil }
+                        store.selectDeckSubTab(tab)
                     }
                 }
             }
@@ -1746,27 +1745,42 @@ private struct DeckStatsPane: View {
     @Environment(Store.self) private var store
     let target: SwitchboardResourceID
 
+    private func initialRange(running: Bool) -> StatsTimeRange {
+        if SnapshotMode.isSampleMode, let overrideRange = store.snapshotStatsRange {
+            return overrideRange
+        }
+        return StatsTimeRange.resolve(
+            preferred: store.preferredStatsRange,
+            running: running,
+            latestRecordedDate: nil
+        )
+    }
+
     var body: some View {
         switch target {
         case .container(let id):
             let ctr = store.containers.first { $0.id == id }
+            let isRunning = store.engine.isRunning && (ctr?.running == true)
             ContainerStatsView(
                 id: id,
                 name: ctr?.name ?? id,
-                running: store.engine.isRunning && (ctr?.running == true),
+                running: isRunning,
                 cpuCores: store.configuredCPUs(for: target),
                 memoryLimitBytes: store.configuredMemoryLimitBytes(for: target),
-                isClusterNode: false
+                isClusterNode: false,
+                initialRange: initialRange(running: isRunning)
             )
         case .clusterNode(let cluName, let nodeName):
             let node = store.clusters.first { $0.name == cluName }?.nodes.first { $0.name == nodeName }
+            let isRunning = store.engine.isRunning && (node?.running == true)
             ContainerStatsView(
                 id: nodeName,
                 name: nodeName,
-                running: store.engine.isRunning && (node?.running == true),
+                running: isRunning,
                 cpuCores: store.configuredCPUs(for: target),
                 memoryLimitBytes: nil,
-                isClusterNode: true
+                isClusterNode: true,
+                initialRange: initialRange(running: isRunning)
             )
         default:
             Text("Statistics are available for containers and Kubernetes cluster nodes.")
@@ -1786,6 +1800,7 @@ private struct DeckFilesPane: View {
     var body: some View {
         if case .container(let id) = target, let c = store.containers.first(where: { $0.id == id }) {
             ContainerFilesView(container: c)
+                .id(c.id)
                 .padding(.horizontal, 12).padding(.vertical, 8)
         } else {
             ScrollView {

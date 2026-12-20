@@ -3266,6 +3266,65 @@ final class HarborCoreTests {
         XCTAssertGreaterThan(scanned.hostDisk?.totalBytes ?? 0, 0)
         #endif
     }
+
+    func testSwitchboardDeckTabAndStatsRangeResolution() {
+        // 1) No preference falls back to the resource's first supported tab (or .overview for empty lists).
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: nil, for: .container("web")), .logsExec)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: nil, for: .clusterNode(cluster: "dev", node: "dev-cp")), .logsExec)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: nil, for: .volume("pgdata")), .overview)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: nil, for: .network("default")), .overview)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: nil, supported: []), .overview)
+
+        // 2) Stats stays open across containers and cluster nodes, falls back on volumes/networks/images, and restores on containers.
+        let preferredStats: SwitchboardDeckTab = .stats
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: preferredStats, for: .container("web-a")), .stats)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: preferredStats, for: .container("web-b")), .stats)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: preferredStats, for: .clusterNode(cluster: "dev", node: "dev-w1")), .stats)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: preferredStats, for: .volume("pgdata")), .overview)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: preferredStats, for: .network("default")), .overview)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: preferredStats, for: .image("postgres:17")), .overview)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: preferredStats, for: .cluster("dev")), .logsExec)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: preferredStats, for: .engine), .logsExec)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: preferredStats, for: .container("web-c")), .stats)
+
+        // 3) Files stays open across containers, falls back to Logs + Exec on cluster nodes (no Files tab), and restores on containers.
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: .files, for: .container("web-b")), .files)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: .files, for: .clusterNode(cluster: "dev", node: "dev-w1")), .logsExec)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: .files, for: .volume("pgdata")), .overview)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: .files, for: .container("web-c")), .files)
+
+        // 4) Inspect and Overview survive across every resource kind.
+        for target: SwitchboardResourceID in [.container("a"), .volume("v"), .image("img:1"), .network("default"), .dns, .engine, .cluster("dev")] {
+            XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: .inspect, for: target), .inspect)
+            XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: .overview, for: target), .overview)
+        }
+
+        // 5) Explicit supported request overrides preferred; unsupported request falls back to preferred then first supported.
+        XCTAssertEqual(SwitchboardDeckTab.resolve(requested: .overview, preferred: .stats, for: .container("web")), .overview)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(requested: .files, preferred: .inspect, for: .volume("pgdata")), .inspect)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(requested: .files, preferred: .stats, for: .volume("pgdata")), .overview)
+
+        // 6) Stats time range resolution preserves explicit history picks and applies stopped-container Live fallback.
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let thirtyMinAgo = now.addingTimeInterval(-1_800)
+        let twoHoursAgo = now.addingTimeInterval(-7_200)
+
+        // Default (no user choice): running -> Live, stopped with history -> recommended range, stopped without history -> 1H.
+        XCTAssertEqual(StatsTimeRange.resolve(preferred: nil, running: true, latestRecordedDate: twoHoursAgo, now: now), .live)
+        XCTAssertEqual(StatsTimeRange.resolve(preferred: nil, running: false, latestRecordedDate: thirtyMinAgo, now: now), .oneHour)
+        XCTAssertEqual(StatsTimeRange.resolve(preferred: nil, running: false, latestRecordedDate: twoHoursAgo, now: now), .sixHours)
+        XCTAssertEqual(StatsTimeRange.resolve(preferred: nil, running: false, latestRecordedDate: nil, now: now), .oneHour)
+
+        // Explicit history pick (24H) survives switching to running or stopped containers (with or without history).
+        XCTAssertEqual(StatsTimeRange.resolve(preferred: .twentyFourHours, running: true, latestRecordedDate: thirtyMinAgo, now: now), .twentyFourHours)
+        XCTAssertEqual(StatsTimeRange.resolve(preferred: .twentyFourHours, running: false, latestRecordedDate: thirtyMinAgo, now: now), .twentyFourHours)
+        XCTAssertEqual(StatsTimeRange.resolve(preferred: .twentyFourHours, running: false, latestRecordedDate: nil, now: now), .twentyFourHours)
+
+        // Explicit Live pick falls back to recommended history on stopped containers with history, and restores Live on running containers.
+        XCTAssertEqual(StatsTimeRange.resolve(preferred: .live, running: false, latestRecordedDate: twoHoursAgo, now: now), .sixHours)
+        XCTAssertEqual(StatsTimeRange.resolve(preferred: .live, running: false, latestRecordedDate: nil, now: now), .live)
+        XCTAssertEqual(StatsTimeRange.resolve(preferred: .live, running: true, latestRecordedDate: twoHoursAgo, now: now), .live)
+    }
 }
 
 final class Chunks: @unchecked Sendable {
@@ -3350,6 +3409,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testNetworkTrafficAggregationGapsAndMultiNetwork()
         try suite.testXPCExitWaitReplyDecoding()
         try await suite.testStatsDatabaseEventsMigrationRetentionAndClear()
-        print("PASS: 56 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Harbor-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv")
+        suite.testSwitchboardDeckTabAndStatsRangeResolution()
+        print("PASS: 57 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Harbor-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution")
     }
 }
