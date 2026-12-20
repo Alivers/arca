@@ -60,7 +60,7 @@ struct WorkbenchDeckView: View {
         let tabs = store.pinnedTabs
         let selectedTabID: SwitchboardResourceID? = store.deckMode == .resource ? store.activeTarget : nil
         let changesActive = store.deckMode == .changes && store.deckHeight != .min
-        let diskActive = store.deckMode == .disk && store.deckHeight != .min
+        let diskActive = store.deckMode == .disk
         let createActive = store.deckMode == .create && store.deckHeight != .min
         return HStack(alignment: .center, spacing: 8) {
             ScrollView(.horizontal) {

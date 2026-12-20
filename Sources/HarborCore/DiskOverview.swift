@@ -509,7 +509,7 @@ public struct DiskOverview: Equatable, Sendable {
         if hasBuilder {
             buildCacheItems.append(Item(
                 id: builderID,
-                name: "BuildKit cache",
+                name: builderID,
                 bytes: hasBuildBundle ? buildCacheBytes : nil,
                 state: .buildCache(running: builder?.running ?? false)
             ))

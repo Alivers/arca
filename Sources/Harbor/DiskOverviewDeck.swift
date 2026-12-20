@@ -30,7 +30,7 @@ struct DiskDeckContent: View {
                     let divCount: CGFloat = 3
                     let usableW = max(0, totalW - divCount)
                     let imgW = floor(usableW * 0.32)
-                    let volW = floor(usableW * 0.23)
+                    let volW = floor(usableW * 0.24)
                     let ctrW = floor(usableW * 0.24)
                     let bldW = max(0, usableW - imgW - volW - ctrW)
 
@@ -346,7 +346,7 @@ private struct DiskSummaryHeader: View {
         let segments = DiskBarSegment.segments(from: overview)
         let pruneAllBusy = store.isBusy("prune-all")
 
-        VStack(spacing: compact ? 0 : 6) {
+        VStack(spacing: compact ? 0 : 4) {
             HStack(spacing: 10) {
                 summaryMetrics(totalStr: totalStr, reclaimStr: reclaimStr)
 
@@ -382,8 +382,8 @@ private struct DiskSummaryHeader: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, compact ? 7 : 8)
-        .frame(minHeight: compact ? 38 : 66)
+        .padding(.vertical, compact ? 7 : 5)
+        .frame(minHeight: compact ? 38 : 56)
         .background(Color.sbSurface)
         .overlay(alignment: .bottom) {
             if !compact {
@@ -680,8 +680,8 @@ private struct DiskCategoryColumn: View {
                     .fixedSize()
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 24)
+        .padding(.horizontal, 8)
+        .frame(height: 22)
         .background(Color.sbSurface)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
     }
@@ -691,30 +691,30 @@ private struct DiskCategoryColumn: View {
         let selectedBytes = overview.selectedBytes(in: category.kind, selectedIDs: selectedIDs)
         let selectedCmd = overview.selectedDeleteArguments(in: category.kind, selectedIDs: selectedIDs)
             .map(DiskOverview.formatCommand)
+        let selectedSizeSuffix = selectedBytes.map { " (\(DiskOverview.formatBytes($0)))" } ?? ""
 
-        return VStack(alignment: .leading, spacing: 5) {
-            if !picked.isEmpty, let selectedCmd {
-                HStack(spacing: 6) {
-                    let sizeSuffix = selectedBytes.map { " (\(DiskOverview.formatBytes($0)))" } ?? ""
-                    Button("Delete \(picked.count) selected\(sizeSuffix)", action: onDeleteSelected)
-                        .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
-                        .disabled(busy || !engineRunning)
-                        .fixedSize()
-
-                    commandStrip(selectedCmd)
-
-                    Button("Clear") { selectedIDs.removeAll() }
-                        .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
-                        .fixedSize()
-                        .accessibilityLabel("Clear selected \(category.kind.title.lowercased())")
-                }
-            }
-
+        return VStack(alignment: .leading, spacing: 4) {
             switch category.kind {
             case .images:
+                if !picked.isEmpty, let selectedCmd {
+                    HStack(spacing: 5) {
+                        Button("Delete \(picked.count) selected\(selectedSizeSuffix)", action: onDeleteSelected)
+                            .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+                            .disabled(busy || !engineRunning)
+                            .fixedSize()
+
+                        commandStrip(selectedCmd)
+
+                        Button("Clear") { selectedIDs.removeAll() }
+                            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                            .fixedSize()
+                            .accessibilityLabel("Clear selected images")
+                    }
+                }
+
                 let canDangling = !category.danglingItems.isEmpty || category.reclaimableBytes > 0
                 let canAllUnused = category.hasReclaimable
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     ViewThatFits(in: .horizontal) {
                         Button("Remove dangling + orphaned layers", action: onPrimaryCategoryAction)
                             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
@@ -730,7 +730,7 @@ private struct DiskCategoryColumn: View {
                 }
 
                 if let onSecondaryCategoryAction {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Button("Remove all unused", action: onSecondaryCategoryAction)
                             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                             .disabled(!canAllUnused || busy || !engineRunning)
@@ -742,35 +742,63 @@ private struct DiskCategoryColumn: View {
                 }
 
             case .volumes:
-                let cmd = "container volume prune"
-                HStack(spacing: 6) {
+                let cmd = selectedCmd ?? "container volume prune"
+                commandStrip(cmd)
+
+                HStack(spacing: 5) {
+                    if !picked.isEmpty {
+                        Button("Delete \(picked.count) selected\(selectedSizeSuffix)", action: onDeleteSelected)
+                            .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+                            .disabled(busy || !engineRunning)
+                            .fixedSize()
+
+                        Button("Clear") { selectedIDs.removeAll() }
+                            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                            .fixedSize()
+                            .accessibilityLabel("Clear selected volumes")
+                    }
+
+                    Spacer(minLength: 0)
+
                     Button("Prune unattached", action: onPrimaryCategoryAction)
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                         .disabled(!category.hasReclaimable || busy || !engineRunning)
                         .fixedSize()
-
-                    commandStrip(cmd)
                 }
 
             case .containers:
                 let args = overview.wholeCategoryArguments(for: .containers)
-                let cmd = args.map(DiskOverview.formatCommand) ?? "container delete <stopped>"
-                HStack(spacing: 6) {
+                let cmd = selectedCmd ?? args.map(DiskOverview.formatCommand) ?? "container delete <stopped>"
+                commandStrip(cmd)
+
+                HStack(spacing: 5) {
+                    if !picked.isEmpty {
+                        Button("Delete \(picked.count) selected\(selectedSizeSuffix)", action: onDeleteSelected)
+                            .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+                            .disabled(busy || !engineRunning)
+                            .fixedSize()
+
+                        Button("Clear") { selectedIDs.removeAll() }
+                            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                            .fixedSize()
+                            .accessibilityLabel("Clear selected containers")
+                    }
+
+                    Spacer(minLength: 0)
+
                     Button("Delete stopped", action: onPrimaryCategoryAction)
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                         .disabled(args == nil || busy || !engineRunning)
                         .fixedSize()
                         .help("Deletes stopped user containers by ID without touching the BuildKit builder")
-
-                    commandStrip(cmd)
                 }
 
             default:
                 EmptyView()
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.sbSurface)
         .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
@@ -783,7 +811,7 @@ private struct DiskCategoryColumn: View {
             .lineLimit(1)
             .truncationMode(.tail)
             .padding(.horizontal, 6)
-            .frame(height: 20)
+            .frame(height: 22)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .help("$ " + command)
@@ -822,15 +850,15 @@ private struct DiskBuildCacheColumn: View {
                     .foregroundStyle(item != nil ? Color.sbInk : Color.sbPlaceholder)
                     .fixedSize()
             }
-            .padding(.horizontal, 10)
-            .frame(height: 24)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
             .background(Color.sbSurface)
             .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
                     if let item {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             SBStatusGlyph(status: isRunning ? .ok : .idle, size: 8, decorative: true)
                             Text(item.name)
                                 .font(SBFont.bodyMedium)
@@ -846,12 +874,12 @@ private struct DiskBuildCacheColumn: View {
                                 .foregroundStyle(Color.sbInk)
                                 .fixedSize()
                         }
-                        .padding(.vertical, 2)
+                        .padding(.vertical, 1)
                         .help(item.bytes.map { "\(item.id): \(DiskOverview.formatBytes($0)) (\(DiskOverview.formatExactBytes($0)))" } ?? item.id)
 
                         Rectangle().fill(Color.sbHairline).frame(height: 1)
 
-                        Text("Stored inside the buildkit container. Clearing deletes the builder; it recreates on the next build.")
+                        Text("Layer cache inside the buildkit container. Clearing deletes the builder; recreated on next build.")
                             .font(SBFont.secondary)
                             .foregroundStyle(Color.sbInk2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -862,35 +890,36 @@ private struct DiskBuildCacheColumn: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("$ container builder delete --force")
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, 6)
+                    .frame(height: 22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .help("$ container builder delete --force")
+
+                HStack {
+                    Spacer(minLength: 0)
                     Button("Clear cache", action: onClearCache)
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                         .disabled(item == nil || busy || !engineRunning)
                         .fixedSize()
                         .help("Delete the BuildKit builder and its layer cache (container builder delete --force)")
-
-                    Text("$ container builder delete --force")
-                        .font(SBFont.monoSmall)
-                        .foregroundStyle(Color.sbInk2)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.horizontal, 6)
-                        .frame(height: 20)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .help("$ container builder delete --force")
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.sbSurface)
             .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
@@ -941,7 +970,7 @@ private struct DiskItemRow: View {
     }
 
     private func rowContent(sizeText: String) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             if item.isSelectable {
                 DiskCheckbox(checked: isSelected)
                     .accessibilityHidden(true)
@@ -958,7 +987,7 @@ private struct DiskItemRow: View {
                 .foregroundStyle(item.isSelectable ? Color.sbInk : Color.sbInk2)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .layoutPriority(1)
+                .layoutPriority(2)
 
             Spacer(minLength: 4)
 
@@ -970,8 +999,8 @@ private struct DiskItemRow: View {
                 .lineLimit(1)
                 .fixedSize()
         }
-        .padding(.horizontal, 10)
-        .frame(minHeight: 24)
+        .padding(.horizontal, 8)
+        .frame(minHeight: 21)
         .contentShape(.rect)
     }
 
@@ -1077,7 +1106,7 @@ private struct DiskMachinesReadOnlyStrip: View {
                 .fixedSize()
         }
         .padding(.horizontal, 14)
-        .frame(height: 24)
+        .frame(height: 22)
         .background(Color.sbSurface)
         .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
         .help(tooltip)

@@ -1325,10 +1325,11 @@ private struct VolumesImagesColumn: View {
 
                             Spacer(minLength: 4)
 
-                            if !imgCat.unused.isEmpty || (store.diskUsage?.images.reclaimable ?? 0) > 0 {
+                            let imgReclaim = store.diskOverview.images.reclaimableBytes
+                            if !imgCat.unused.isEmpty || imgReclaim > 0 {
                                 let pruneBusy = store.isBusy("prune-images") || store.isBusy("prune-all")
-                                let reclaimText = (store.diskUsage?.images.reclaimable ?? 0) > 0
-                                    ? "Prune \(SystemDiskUsage.formatCompact(store.diskUsage?.images.reclaimable ?? 0))"
+                                let reclaimText = imgReclaim > 0
+                                    ? "Prune \(SystemDiskUsage.formatCompact(imgReclaim))"
                                     : "Prune"
                                 Button(reclaimText) {
                                     confirmPruneUnusedImages()
@@ -1384,7 +1385,7 @@ private struct VolumesImagesColumn: View {
                                     if !imgCat.unused.isEmpty {
                                         UnusedImagesGroupRow(
                                             unused: imgCat.unused,
-                                            reclaimBytes: store.diskUsage?.images.reclaimable ?? 0,
+                                            reclaimBytes: store.diskOverview.images.reclaimableBytes,
                                             onPrune: confirmPruneUnusedImages
                                         )
                                         .padding(.top, imgCat.active.isEmpty ? 0 : 4)

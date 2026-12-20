@@ -395,7 +395,7 @@ private struct HeaderDiskButton: View {
         let reclaimable = overview.reclaimableBytes
         let activeFrac = overview.activeFraction
         let reclaimFrac = overview.reclaimableFraction
-        let active = store.deckMode == .disk && store.deckHeight != .min
+        let active = store.deckMode == .disk
         Button {
             store.openUtility(.disk)
         } label: {
