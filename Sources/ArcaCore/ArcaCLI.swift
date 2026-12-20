@@ -13,6 +13,8 @@ public enum ArcaCLI {
         case container([String])
         /// `arca prune`.
         case prune(PruneOptions)
+        /// `arca image slim`.
+        case imageSlim(ImageSlimOptions)
         /// `arca stats` with history options (without them it is `container stats`).
         case stats(StatsOptions)
         /// `arca usage`.
@@ -91,6 +93,14 @@ public enum ArcaCLI {
             return Invocation(globals: globals, route: .container([verb, "pull"] + pulled.arguments), notes: pulled.notes,
                               translated: pulled.arguments != Array(args.dropFirst(2)),
                               hintOnFailure: PullPolicy.hint(pulled, original: Array(args.dropFirst(2))))
+        case "image" where args.count > 1 && args[1] == "slim", "i" where args.count > 1 && args[1] == "slim":
+            var options = Array(args.dropFirst(2))
+            if options.contains("-h") || options.contains("--help") { return plain(.text(ImageSlimOptions.usage)) }
+            if options.contains("-n") || options.contains("--dry-run") {
+                globals.dryRun = true
+                options.removeAll { $0 == "-n" || $0 == "--dry-run" }
+            }
+            return plain(.imageSlim(try ImageSlimOptions.parse(options)))
         case "prune":
             if args.contains("-h") || args.contains("--help") { return plain(.help) }
             // `arca prune -n` reads as naturally as `arca -n prune`.
@@ -129,6 +139,9 @@ public enum ArcaCLI {
           arca pull IMAGE [--all-platforms]
                                         pull only this Mac's platform (linux/\(HostPlatform.architecture)) unless
                                         --platform, --arch or --os is given
+          arca image slim IMAGE…|--all [--platform os/arch] [-n] [-f]
+                                        drop the other platforms' content from images pulled for every
+                                        platform, keeping the tag (arca image slim --help)
           arca prune [--containers] [--images] [--volumes] [--build-cache] [--all]
                        [--older-than 7d] [-n] [-f|--force]
                                         show what can be deleted and how much space it frees, then ask;

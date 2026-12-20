@@ -164,6 +164,84 @@ func prune(_ options: PruneOptions) async -> Never {
     exit(0)
 }
 
+// MARK: image slim
+
+func imageSlim(_ options: ImageSlimOptions) async -> Never {
+    let config = RuntimeConfig(container: container)
+    @Sendable func json(_ args: [String]) async -> String? { try? await Runner.checked(config.nativeCommand(args), timeout: 20) }
+    let images: [ImageRow], containers: [ContainerRow]
+    do {
+        let listing = try await Runner.run(config.nativeCommand(["image", "list", "--format", "json"]), timeout: 60)
+        let read = try NativeParser.imageListing(output: listing.output, errorOutput: listing.errorOutput, status: listing.status)
+        if let skipped = read.skipped { say(skipped) }
+        images = read.rows
+        containers = try NativeParser.containers(try await Runner.checked(config.nativeCommand(["list", "--all", "--format", "json"]), timeout: 20))
+    } catch {
+        fail("could not read Apple Container: \(error.localizedDescription) Is the engine running (container system start)?")
+    }
+    async let statusJSON = json(["system", "status", "--format", "json"])
+    async let clusterJSON = json(["cluster", "list", "--format", "json"])
+    let appRoot = await statusJSON.flatMap { try? SystemStatusInfo.parse($0) }?.appRoot ?? ""
+    let clusters = await clusterJSON.flatMap { try? NativeParser.clusters($0) }
+    let plan = ImageSlimPlan.make(images: images, containers: containers, options: options,
+                                  snapshotBytes: { ImageSnapshotSizes.bytes(appRoot: appRoot, digestHex: $0) },
+                                  imageHold: PrunePlan.imageHold(clusters: clusters))
+    print(plan.report())
+    guard !plan.isEmpty else { exit(plan.refusal == nil ? 0 : 1) }
+
+    // Each archive goes in a fresh private folder; the engine writes and reads it as this user.
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("arca-slim-" + UUID().uuidString, isDirectory: true)
+    let commands = plan.commands { folder.appendingPathComponent("image-\($0).tar").path }
+    if globals.dryRun {
+        commands.forEach { print("container " + $0.map(Command.quote).joined(separator: " ")) }
+        exit(0)
+    }
+    let free = DiskStorageScanner.hostDiskCapacity(for: URL(fileURLWithPath: appRoot.isEmpty ? NSTemporaryDirectory() : appRoot))?.availableBytes
+    if let problem = plan.spaceProblem(availableBytes: free) { fail("nothing changed: \(problem).") }
+    if !options.force {
+        guard isatty(STDIN_FILENO) == 1 else { fail("not a terminal, so nothing was changed; pass -f to slim without asking.") }
+        FileHandle.standardOutput.write(Data("Slim these? [y/N] ".utf8))
+        let answer = readLine()?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+        guard answer == "y" || answer == "yes" else { print("Nothing changed."); exit(0) }
+    }
+    do {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    } catch {
+        fail("could not create \(folder.path): \(error.localizedDescription)")
+    }
+    defer { try? FileManager.default.removeItem(at: folder) }
+    signal(SIGINT) { _ in }
+    var failed: [String] = []
+    var slimmed = 0
+    for (index, entry) in plan.entries.enumerated() {
+        let save = commands[2 * index], load = commands[2 * index + 1]
+        let archive = folder.appendingPathComponent("image-\(index).tar")
+        defer { try? FileManager.default.removeItem(at: archive) }
+        if !globals.quiet { show(save) }
+        // A failed save or load leaves the image as it was: the tag only moves once load succeeds.
+        var step = "save"
+        var status = run(container, ["container"] + save)
+        if status == 0 {
+            if !globals.quiet { show(load) }
+            step = "load"
+            status = run(container, ["container"] + load)
+        }
+        if status == 0 { slimmed += 1 } else {
+            failed.append(entry.name)
+            say("\(entry.name) is unchanged (container image \(step) failed with status \(status)).")
+            // Ctrl-C (or another signal) stops the run; what was slimmed so far is still pruned below.
+            if status > 128 { break }
+        }
+    }
+    guard slimmed > 0 else { fail("nothing was slimmed.") }
+    let prune = commands[commands.count - 1]
+    if !globals.quiet { show(prune) }
+    let status = run(container, ["container"] + prune)
+    if status != 0 { fail("container image prune failed with status \(status); the images are slimmed, but the space is only freed once it runs.", code: status) }
+    if !failed.isEmpty { fail("slimmed \(slimmed) of \(plan.entries.count); unchanged: \(DiskOverview.formatItemList(failed)).") }
+    exit(0)
+}
+
 // MARK: stats and usage
 
 func write(_ text: String) {
@@ -418,6 +496,8 @@ case .container(let args):
     exec(container, ["container"] + args)
 case .prune(let options):
     await prune(options)
+case .imageSlim(let options):
+    await imageSlim(options)
 case .stats(let options):
     if options.watch { await watchStats(options) }
     await statsHistory(options)
