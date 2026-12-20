@@ -1803,6 +1803,29 @@ final class ArcaCoreTests {
         XCTAssertNil(all.spaceProblem(availableBytes: 20_000_000_000))
         XCTAssertNil(all.spaceProblem(availableBytes: nil))
 
+        // Two indexes listing the same amd64 manifest (tags pushed separately): slimming one frees nothing of that
+        // platform, since the other index keeps its blobs and snapshot; slimming both frees it once.
+        let shared = [
+            ImageRow(reference: "docker.io/library/py:3.12", repository: "docker.io/library/py", tag: "3.12", digest: "sha256:i1", size: "",
+                     variants: [ImageVariant(platform: "linux/arm64/v8", digest: "sha256:p-arm", size: 100),
+                                ImageVariant(platform: "linux/amd64", digest: "sha256:p-amd", size: 1000),
+                                ImageVariant(platform: "linux/s390x", digest: "sha256:p-s390", size: 10)]),
+            ImageRow(reference: "docker.io/library/py:3.12-slim", repository: "docker.io/library/py", tag: "3.12-slim", digest: "sha256:i2", size: "",
+                     variants: [ImageVariant(platform: "linux/arm64/v8", digest: "sha256:p-arm", size: 100),
+                                ImageVariant(platform: "linux/amd64", digest: "sha256:p-amd", size: 1000)]),
+        ]
+        let sizes = ["p-amd": Int64(5000), "p-s390": 50]
+        let one = ImageSlimPlan.make(images: shared, containers: [], options: try ImageSlimOptions.parse(["py:3.12"]),
+                                     hostArchitecture: "arm64", snapshotBytes: { sizes[$0] })
+        XCTAssertEqual(one.entries.first?.retained.map(\.platform), ["linux/amd64"])
+        XCTAssertEqual(one.entries.first?.droppedBytes, 10 + 50)
+        XCTAssertTrue(one.report().contains("linux/amd64 stays in the store: another image lists the same content"))
+        let both = ImageSlimPlan.make(images: shared, containers: [], options: try ImageSlimOptions.parse(["--all"]),
+                                      hostArchitecture: "arm64", snapshotBytes: { sizes[$0] })
+        XCTAssertEqual(both.entries.map(\.droppedBytes), [Int64(1000 + 5000 + 10 + 50), 0])
+        XCTAssertEqual(both.totalBytes, 6060)
+        XCTAssertTrue(both.entries.allSatisfy { $0.retained.isEmpty })
+
         // Options and routing.
         XCTAssertThrowsError(try ImageSlimOptions.parse([]))
         XCTAssertThrowsError(try ImageSlimOptions.parse(["--all", "rust"]))
@@ -1815,6 +1838,12 @@ final class ArcaCoreTests {
         XCTAssertEqual(routed.route, .imageSlim(ImageSlimOptions(references: ["rust"])))
         XCTAssertTrue(routed.globals.dryRun)
         XCTAssertEqual(try ArcaCLI.route(["i", "slim", "--all"], defaults: defaults, environment: [:]).route, .imageSlim(ImageSlimOptions(all: true)))
+        // CONTAINER_DEFAULT_PLATFORM is what `container run` picks, so it is the default kept platform; --platform wins.
+        XCTAssertEqual(try ArcaCLI.route(["image", "slim", "--all"], defaults: defaults, environment: ["CONTAINER_DEFAULT_PLATFORM": "linux/amd64"]).route,
+                       .imageSlim(ImageSlimOptions(all: true, platform: "linux/amd64")))
+        XCTAssertEqual(try ArcaCLI.route(["image", "slim", "--all", "--platform", "linux/arm64"], defaults: defaults,
+                                         environment: ["CONTAINER_DEFAULT_PLATFORM": "linux/amd64"]).route,
+                       .imageSlim(ImageSlimOptions(all: true, platform: "linux/arm64")))
         XCTAssertEqual(try ArcaCLI.route(["image", "slim", "--help"], defaults: defaults, environment: [:]).route, .text(ImageSlimOptions.usage))
         XCTAssertEqual(try ArcaCLI.route(["image", "ls"], defaults: defaults, environment: [:]).route, .container(["image", "ls"]))
 

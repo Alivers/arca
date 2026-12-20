@@ -211,7 +211,6 @@ func imageSlim(_ options: ImageSlimOptions) async -> Never {
     } catch {
         fail("could not create \(folder.path): \(error.localizedDescription)")
     }
-    defer { try? FileManager.default.removeItem(at: folder) }
     // The plan goes out before any command output, also when stdout is a pipe.
     fflush(stdout)
     signal(SIGINT) { _ in }
@@ -237,6 +236,8 @@ func imageSlim(_ options: ImageSlimOptions) async -> Never {
             if status > 128 { break }
         }
     }
+    // Not a `defer`: every way out of this function is `exit`, which skips it.
+    try? FileManager.default.removeItem(at: folder)
     guard slimmed > 0 else { fail("nothing was slimmed.") }
     let prune = commands[commands.count - 1]
     if !globals.quiet { show(prune) }

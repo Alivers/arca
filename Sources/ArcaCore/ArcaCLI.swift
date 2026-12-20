@@ -100,7 +100,12 @@ public enum ArcaCLI {
                 globals.dryRun = true
                 options.removeAll { $0 == "-n" || $0 == "--dry-run" }
             }
-            return plain(.imageSlim(try ImageSlimOptions.parse(options)))
+            var slim = try ImageSlimOptions.parse(options)
+            // Keep the platform `container run` picks by default, as `arca pull` does.
+            if slim.platform == nil, let env = environment["CONTAINER_DEFAULT_PLATFORM"], env.split(separator: "/").count >= 2 {
+                slim.platform = env
+            }
+            return plain(.imageSlim(slim))
         case "prune":
             if args.contains("-h") || args.contains("--help") { return plain(.help) }
             // `arca prune -n` reads as naturally as `arca -n prune`.

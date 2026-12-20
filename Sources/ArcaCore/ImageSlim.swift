@@ -58,7 +58,8 @@ public struct ImageSlimOptions: Equatable, Sendable {
         `container image prune` then deletes what no image uses any more.
 
           --all                 every tagged image with content for more than one platform
-          --platform os/arch    the platform to keep (default linux/\(HostPlatform.architecture), this Mac's)
+          --platform os/arch    the platform to keep (default CONTAINER_DEFAULT_PLATFORM if set, else
+                                linux/\(HostPlatform.architecture), this Mac's)
           -n, --dry-run         show the plan and the commands, change nothing
           -f, --force           don't ask
 
@@ -78,13 +79,19 @@ public struct ImageSlimPlan: Equatable, Sendable {
         public var alsoTagged: [String]
         public var keep: ImageVariant
         public var dropped: [ImageVariant]
-        /// Unpacked snapshot bytes of the dropped platforms, when the image store could be read.
+        /// Dropped platforms whose content stays anyway, because another image lists the same manifest.
+        public var retained: [ImageVariant] = []
+        /// Manifest digests an earlier entry drops too; they are freed once, and counted there.
+        public var countedEarlier: Set<String> = []
+        /// Unpacked snapshot bytes of the freed platforms, when the image store could be read.
         public var droppedSnapshotBytes: Int64?
         /// Containers (any state) that use the image on the kept platform.
         public var users: [String]
 
-        /// Compressed content of the dropped platforms plus their unpacked snapshots.
-        public var droppedBytes: Int64 { dropped.reduce(0) { $0 + max(0, $1.size) } + max(0, droppedSnapshotBytes ?? 0) }
+        /// Compressed content of the dropped platforms nothing else lists, plus their unpacked snapshots.
+        public var droppedBytes: Int64 {
+            dropped.filter { variant in !retained.contains(variant) && !countedEarlier.contains(variant.digest) }.reduce(0) { $0 + max(0, $1.size) } + max(0, droppedSnapshotBytes ?? 0)
+        }
         public var name: String { references.first ?? keep.digest }
     }
 
@@ -130,6 +137,7 @@ public struct ImageSlimPlan: Equatable, Sendable {
         // Which images, by index digest, in the order asked.
         var order: [String] = []
         var named: [String: [String]] = [:]
+        var slimmedIndexes = Set<String>()
         func pick(_ row: ImageRow) {
             if named[row.digest] == nil { order.append(row.digest); named[row.digest] = [] }
             named[row.digest]?.append(row.reference)
@@ -180,16 +188,38 @@ public struct ImageSlimPlan: Equatable, Sendable {
                 if platforms.count == 1, users.count == elsewhere.count { reason += "; --platform \(platforms[0]) keeps that one" }
                 plan.skipped.append(Skip(reference: label, reason: reason)); continue
             }
-            var snapshots: Int64? = 0
-            for variant in dropped {
-                let hex = variant.digest.split(separator: ":").last.map(String.init) ?? variant.digest
-                if let bytes = snapshotBytes(hex) { snapshots = (snapshots ?? 0) + bytes } else { snapshots = nil; break }
-            }
             let references = tags.map(\.reference)
             plan.entries.append(Entry(references: references,
                                       alsoTagged: references.filter { reference in !asked.contains(reference) },
-                                      keep: keep, dropped: dropped, droppedSnapshotBytes: snapshots,
+                                      keep: keep, dropped: dropped, droppedSnapshotBytes: nil,
                                       users: users.map(\.name)))
+            slimmedIndexes.insert(digest)
+        }
+
+        // A dropped platform manifest that another index still lists (a different tag of the same release, e.g.
+        // `python:3.12` and `python:3.12-bookworm` pushed separately) keeps its blobs and its snapshot after the prune
+        // (`SnapshotStore.clean` keeps every manifest a remaining index lists). Only what nothing else lists is freed,
+        // and a manifest two slimmed images drop is counted once.
+        var stillListed = Set(plan.entries.map(\.keep.digest))
+        for row in images where !row.isDangling && !slimmedIndexes.contains(row.digest) {
+            row.variants.forEach { stillListed.insert($0.digest) }
+        }
+        var counted = Set<String>()
+        for index in plan.entries.indices {
+            var freed: [ImageVariant] = [], retained: [ImageVariant] = [], earlier: Set<String> = []
+            for variant in plan.entries[index].dropped {
+                if stillListed.contains(variant.digest) { retained.append(variant) }
+                else if counted.contains(variant.digest) { earlier.insert(variant.digest) }
+                else { freed.append(variant); counted.insert(variant.digest) }
+            }
+            var snapshots: Int64? = 0
+            for variant in freed {
+                let hex = variant.digest.split(separator: ":").last.map(String.init) ?? variant.digest
+                if let bytes = snapshotBytes(hex) { snapshots = (snapshots ?? 0) + bytes } else { snapshots = nil; break }
+            }
+            plan.entries[index].retained = retained
+            plan.entries[index].countedEarlier = earlier
+            plan.entries[index].droppedSnapshotBytes = snapshots
         }
         if !plan.entries.isEmpty {
             plan.danglingAlsoPruned = images.filter(\.isDangling).map(\.reference)
@@ -219,6 +249,10 @@ public struct ImageSlimPlan: Equatable, Sendable {
             let others = entry.dropped.count == 1 ? entry.dropped[0].platform : "\(entry.dropped.count) platforms"
             lines.append("\(entry.name)  keeps \(entry.keep.platform) (\(DiskOverview.formatBytes(entry.keep.size))), "
                          + "drops \(others) (about \(DiskOverview.formatBytes(entry.droppedBytes)))")
+            if !entry.retained.isEmpty {
+                lines.append("  \(entry.retained.map(\.platform).joined(separator: ", ")) stay\(entry.retained.count == 1 ? "s" : "") in the store: "
+                             + "another image lists the same content")
+            }
             if !entry.alsoTagged.isEmpty {
                 lines.append("  also tagged \(DiskOverview.formatItemList(entry.alsoTagged)) (same image, slimmed together)")
             }
