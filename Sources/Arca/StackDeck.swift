@@ -331,7 +331,7 @@ private struct StackPlanPanel: View {
                     SBSectionHeader("Up plan")
                     Spacer()
                     if let plan, plan.problem == nil {
-                        Text(plan.isUpToDate ? "up to date" : "\(plan.changes.count) change\(plan.changes.count == 1 ? "" : "s")")
+                        Text(plan.isUpToDate ? "up to date" : "\(plan.changes.count) pending")
                             .font(SBFont.secondary)
                             .foregroundStyle(plan.isUpToDate ? Color.sbInk2 : Color.sbAccent)
                     }
