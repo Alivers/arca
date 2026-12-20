@@ -124,7 +124,8 @@ func prune(_ options: PruneOptions) async -> Never {
     }
     #endif
     let plan = PrunePlan.make(overview: inventory.overview, containers: inventory.containers, volumes: inventory.volumes,
-                              options: options, lastActive: inventory.lastActive(history: history))
+                              options: options, lastActive: inventory.lastActive(history: history),
+                              imageHold: PrunePlan.imageHold(clusters: inventory.clusters))
     print(plan.report())
     guard !plan.isEmpty else { exit(0) }
     if globals.dryRun {

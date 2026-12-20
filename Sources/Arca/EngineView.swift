@@ -1055,7 +1055,7 @@ private struct TerminalLinkRow: View {
     private var status: String {
         if let problem { return problem }
         if let installed, link.isStale(installed) {
-            return "\(installed) points at a Arca.app that moved, is gone, or is older. Reinstall links it to this one."
+            return "\(installed) points at an Arca.app that moved, is gone, or is older. Reinstall links it to this one."
         }
         if let installed {
             return "Installed at \(installed)" + (link.needsPathNote(for: installed)

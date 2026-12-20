@@ -74,7 +74,13 @@ public enum ArcaCLI {
                               translated: pulled.arguments != Array(args.dropFirst(2)))
         case "prune":
             if args.contains("-h") || args.contains("--help") { return plain(.help) }
-            return plain(.prune(try PruneOptions.parse(Array(args.dropFirst()))))
+            // `arca prune -n` reads as naturally as `arca -n prune`.
+            var options = Array(args.dropFirst())
+            if options.contains("-n") || options.contains("--dry-run") {
+                globals.dryRun = true
+                options.removeAll { $0 == "-n" || $0 == "--dry-run" }
+            }
+            return plain(.prune(try PruneOptions.parse(options)))
         default:
             return plain(.container(args))
         }
@@ -94,8 +100,9 @@ public enum ArcaCLI {
                                         pull only this Mac's platform (linux/\(HostPlatform.architecture)) unless
                                         --platform, --arch or --os is given
           arca prune [--containers] [--images] [--volumes] [--build-cache] [--all]
-                       [--older-than 7d] [-f|--force]
-                                        show what can be deleted and how much space it frees, then ask
+                       [--older-than 7d] [-n] [-f|--force]
+                                        show what can be deleted and how much space it frees, then ask;
+                                        --all is everything but volumes, which need --volumes
           arca docker build|push|tag …  Docker syntax, run with Apple Container
           arca <anything else>         the same as `container <anything else>`
 
@@ -240,7 +247,8 @@ public enum RunFlags {
         while i < arguments.count {
             let token = arguments[i]
             if token == "-h" || token == "--help" { return Expansion(arguments: arguments, notes: []) }
-            if token == "--" { out.append(contentsOf: arguments[i...]); imageIndex = nil; i = arguments.count; break }
+            // `--` ends the options: Arca's additions go before it, like before the image.
+            if token == "--" { imageIndex = i; break }
             if !token.hasPrefix("-") || token == "-" { imageIndex = i; break }
 
             let (flag, inline) = split(token)
@@ -269,7 +277,7 @@ public enum RunFlags {
                 if flag == "-c" || flag == "--cpus" { explicitCPUs = true }
                 if flag == "-m" || flag == "--memory" { explicitMemory = true }
                 out.append(token)
-                if inline == nil, valueOptions.contains(flag) { out.append(try value(flag)) }
+                if inline == nil, valueOptions.contains(flag) || groupEndsInValueOption(flag) { out.append(try value(flag)) }
             }
             i += 1
         }
@@ -308,13 +316,26 @@ public enum RunFlags {
         if parts.count >= 5, parts[0] == "net", parts[1] == "ipv4" || parts[1] == "ipv6", parts[2] == "conf" || parts[2] == "neigh",
            !["all", "default", "lo"].contains(parts[3]) {
             let interface = parts[3]
-            var allKey = parts; allKey[3] = "all"
             var defaultKey = parts; defaultKey[3] = "default"
+            let defaultName = defaultKey.joined(separator: ".")
+            // `neigh` has only a `default` table (no `all`); `conf.all` also covers interfaces that already exist.
+            guard parts[2] == "conf" else {
+                return (["--kernel-arg", "sysctl.\(defaultName)=\(rendered)"],
+                        "\(interface) doesn't exist when the kernel starts, so \(parts.joined(separator: ".")) is set as \(defaultName).")
+            }
+            var allKey = parts; allKey[3] = "all"
             key = allKey.joined(separator: ".")
-            return (["--kernel-arg", "sysctl.\(key)=\(rendered)", "--kernel-arg", "sysctl.\(defaultKey.joined(separator: "."))=\(rendered)"],
-                    "\(interface) doesn't exist when the kernel starts, so \(parts.joined(separator: ".")) is set as \(key) and \(defaultKey.joined(separator: ".")).")
+            return (["--kernel-arg", "sysctl.\(key)=\(rendered)", "--kernel-arg", "sysctl.\(defaultName)=\(rendered)"],
+                    "\(interface) doesn't exist when the kernel starts, so \(parts.joined(separator: ".")) is set as \(key) and \(defaultName).")
         }
         return (["--kernel-arg", "sysctl.\(key)=\(rendered)"], nil)
+    }
+
+    /// `-dp`, `-itv`: grouped short flags whose last one takes the next argument as its value.
+    static func groupEndsInValueOption(_ token: String) -> Bool {
+        guard token.count > 2, token.hasPrefix("-"), !token.hasPrefix("--"), token.dropFirst().allSatisfy(\.isLetter),
+              let last = token.last else { return false }
+        return valueOptions.contains("-" + String(last))
     }
 
     /// `--name=value` → (`--name`, `value`); anything else → (token, nil).
@@ -385,7 +406,8 @@ public struct PruneOptions: Equatable, Sendable {
         self.olderThan = olderThan; self.force = force
     }
 
-    /// With no category flags: stopped containers plus dangling images and orphaned layers.
+    /// With no category flags: stopped containers plus dangling images and orphaned layers. `--all` is every
+    /// category but volumes.
     public static func parse(_ arguments: [String]) throws -> PruneOptions {
         var options = PruneOptions()
         var any = false
@@ -397,7 +419,8 @@ public struct PruneOptions: Equatable, Sendable {
             case "--images": options.images = true; any = true
             case "--volumes": options.volumes = true; any = true
             case "--build-cache": options.buildCache = true; any = true
-            case "-a", "--all": options.containers = true; options.images = true; options.volumes = true; options.buildCache = true; any = true
+            // Like `docker system prune --all`, volumes (data) only go with an explicit --volumes.
+            case "-a", "--all": options.containers = true; options.images = true; options.buildCache = true; any = true
             case "-f", "--force": options.force = true
             case "--older-than":
                 let text: String
@@ -411,7 +434,8 @@ public struct PruneOptions: Equatable, Sendable {
             }
             i += 1
         }
-        if !any { options.containers = true }
+        // With no category, stopped containers; --older-than only filters containers, so it always includes them.
+        if !any || options.olderThan != nil { options.containers = true }
         return options
     }
 
@@ -442,17 +466,34 @@ public struct PrunePlan: Equatable, Sendable {
     public var commands: [[String]]
     /// Stopped containers kept because they were active more recently than `--older-than`.
     public var keptRecent: [String]
+    /// Why something the options asked for was left alone (printed with the report).
+    public var notes: [String] = []
 
     public var isEmpty: Bool { commands.isEmpty }
     public var totalBytes: Int64 { sections.reduce(0) { $0 + max(0, $1.bytes ?? 0) } }
 
+    /// Why images must stay, or nil when unused ones can go. A cluster made with `--shared-image-store` runs its pods
+    /// from this Mac's image store, so images no container uses can still be in use there (dangling ones too, when a
+    /// pod pulled by digest); without a readable cluster list (nil) that can't be ruled out.
+    public static func imageHold(clusters: [ClusterRecord]?) -> String? {
+        guard let clusters else {
+            return "the cluster list could not be read, and a cluster made with --shared-image-store runs its pods from these images"
+        }
+        let shared = clusters.filter(\.sharedImageStore).map(\.name)
+        guard !shared.isEmpty else { return nil }
+        return "cluster \(DiskOverview.formatItemList(shared)) shares this Mac's image store, so its pods can use images no container uses"
+    }
+
     /// - Parameters:
     ///   - lastActive: per container id, when it last ran or was created (newest known).
+    ///   - imageHold: `imageHold(clusters:)`; when set, no image is deleted and the plan says why.
     public static func make(overview: DiskOverview, containers: [ContainerRow], volumes: [VolumeRecord],
-                            options: PruneOptions, lastActive: [String: Date], now: Date = Date()) -> PrunePlan {
+                            options: PruneOptions, lastActive: [String: Date], imageHold: String? = nil,
+                            now: Date = Date()) -> PrunePlan {
         var sections: [Section] = []
         var commands: [[String]] = []
         var kept: [String] = []
+        var notes: [String] = []
 
         func bytes(_ items: [DiskOverview.Item]) -> Int64? {
             let known = items.compactMap(\.bytes)
@@ -490,6 +531,7 @@ public struct PrunePlan: Equatable, Sendable {
 
         // Images: dangling ones always (with `image prune`, which also drops orphaned layers); unused tagged images
         // and those only the deleted containers used, with --images.
+        let imageSectionStart = sections.count, imageCommandStart = commands.count
         var imageDeletes: [DiskOverview.Item] = []
         if options.images {
             let unused = overview.images.items.filter { $0.state == .unused }
@@ -505,12 +547,17 @@ public struct PrunePlan: Equatable, Sendable {
                 commands.append(["image", "delete"] + imageDeletes.map(\.id))
             }
         }
-        let dangling = overview.images.danglingItems
+        let dangling = options.containers || options.images ? overview.images.danglingItems : []
         if !dangling.isEmpty {
             sections.append(Section(title: "Dangling images", items: dangling, bytes: bytes(dangling), note: nil))
         }
         if !dangling.isEmpty || !imageDeletes.isEmpty || (options.images && overview.images.reclaimableBytes > 0) {
             commands.append(["image", "prune"])
+        }
+        if let imageHold, commands.count > imageCommandStart {
+            sections.removeSubrange(imageSectionStart...)
+            commands.removeSubrange(imageCommandStart...)
+            notes.append("Images kept: \(imageHold).")
         }
 
         // Build cache: the BuildKit builder's whole rootfs.
@@ -520,7 +567,7 @@ public struct PrunePlan: Equatable, Sendable {
             commands.append(["builder", "delete", "--force"])
         }
 
-        return PrunePlan(sections: sections, commands: commands, keptRecent: kept)
+        return PrunePlan(sections: sections, commands: commands, keptRecent: kept, notes: notes)
     }
 
     /// The report printed before asking.
@@ -528,7 +575,7 @@ public struct PrunePlan: Equatable, Sendable {
         guard !isEmpty else {
             var text = "Nothing to prune."
             if !keptRecent.isEmpty { text += " Kept \(keptRecent.count) recently used stopped container\(keptRecent.count == 1 ? "" : "s")." }
-            return text
+            return ([text] + notes).joined(separator: "\n")
         }
         var lines: [String] = []
         for section in sections {
@@ -542,6 +589,7 @@ public struct PrunePlan: Equatable, Sendable {
         if !keptRecent.isEmpty {
             lines.append("Kept, active more recently: " + DiskOverview.formatItemList(keptRecent))
         }
+        lines += notes
         lines.append("Frees about \(DiskOverview.formatBytes(totalBytes)).")
         return lines.joined(separator: "\n")
     }
@@ -552,6 +600,8 @@ public struct PruneInventory: Sendable {
     public var overview: DiskOverview
     public var containers: [ContainerRow]
     public var volumes: [VolumeRecord]
+    /// Nil when `cluster list` could not be read (see `PrunePlan.imageHold`).
+    public var clusters: [ClusterRecord]?
 
     /// Reads the engine's lists. Containers, images and volumes must be readable; the rest only refine the plan
     /// (without `system status` there are no per-container sizes, without builder status no build cache).
@@ -572,14 +622,15 @@ public struct PruneInventory: Sendable {
         let volumes = VolumeRecord.withAllocatedSizes(try VolumeRecord.parseJSON(volumeJSON))
         let df = await dfJSON.flatMap { try? SystemDiskUsage.parse($0) }
         let status = await statusJSON.flatMap { try? SystemStatusInfo.parse($0) }
-        let clusters = await clusterJSON.flatMap { try? NativeParser.clusters($0) } ?? []
+        let clusterList = await clusterJSON.flatMap { try? NativeParser.clusters($0) }
+        let clusters = clusterList ?? []
         let machines = await machineJSON.flatMap { try? MachineRecord.parseJSON($0) } ?? []
         let builder = builderResult.flatMap { $0.status == 0 ? (try? BuilderStatus.parseJSON($0.output)) ?? nil : nil }
         let scan = (status?.appRoot).map { $0.isEmpty ? DiskStorageSnapshot() : DiskStorageScanner.scan(appRoot: $0) } ?? DiskStorageSnapshot()
         let overview = DiskOverview.build(diskUsage: df, containers: containers, volumes: volumes, images: images,
                                           clusters: clusters, machines: machines, builder: builder,
                                           bundleSizes: scan.bundleSizes, hostDisk: nil)
-        return PruneInventory(overview: overview, containers: containers, volumes: volumes)
+        return PruneInventory(overview: overview, containers: containers, volumes: volumes, clusters: clusterList)
     }
 
     /// When each container was last active: the newest of its creation, its last start and the app's stats history.

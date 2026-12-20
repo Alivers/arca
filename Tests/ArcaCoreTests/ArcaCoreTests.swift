@@ -1413,6 +1413,13 @@ final class ArcaCoreTests {
         XCTAssertThrowsError(try route(["run", "--size", "huge", "alpine"]))
         XCTAssertThrowsError(try route(["run", "--sysctl"]))
         XCTAssertThrowsError(try route(["run", "--privileged=yes", "alpine"]))
+        // `--` ends the options: additions go before it, never into the command after the image.
+        XCTAssertEqual(try route(["run", "--privileged", "--", "alpine", "sh"]).route,
+                       .container(["run", "--cap-add", "ALL", "--read-only-path", "NONE", "--masked-path", "NONE", "--", "alpine", "sh"]))
+        // A short-flag group ending in a value option keeps its value, so later Arca flags are still read.
+        XCTAssertEqual(try route(["run", "-dp", "8080:80", "--size", "tiny", "nginx"]).route,
+                       .container(["run", "-dp", "8080:80", "--cpus", "1", "--memory", "512m", "nginx"]))
+        XCTAssertEqual(try route(["run", "-it", "--keep", "alpine"]).route, .container(["run", "-it", "alpine"]))
 
         // sysctl: slashes become dots, values with spaces are quoted, per-interface keys become all + default.
         XCTAssertEqual(try RunFlags.sysctlArguments("net/core/somaxconn=1024").0, ["--kernel-arg", "sysctl.net.core.somaxconn=1024"])
@@ -1422,6 +1429,9 @@ final class ArcaCoreTests {
         XCTAssertEqual(iface.0, ["--kernel-arg", "sysctl.net.ipv4.conf.all.rp_filter=2", "--kernel-arg", "sysctl.net.ipv4.conf.default.rp_filter=2"])
         XCTAssertNotNil(iface.1)
         XCTAssertNil(try RunFlags.sysctlArguments("net.ipv4.conf.all.forwarding=1").1)
+        // neigh has no `all` table, only `default`.
+        XCTAssertEqual(try RunFlags.sysctlArguments("net.ipv4.neigh.eth0.gc_stale_time=120").0,
+                       ["--kernel-arg", "sysctl.net.ipv4.neigh.default.gc_stale_time=120"])
         XCTAssertThrowsError(try RunFlags.sysctlArguments("swappiness=10"))
         XCTAssertThrowsError(try RunFlags.sysctlArguments("vm.swappiness"))
         XCTAssertThrowsError(try RunFlags.sysctlArguments("vm.swappiness="))
@@ -1453,9 +1463,12 @@ final class ArcaCoreTests {
         // prune options and durations.
         XCTAssertEqual(try route(["prune"]).route, .prune(PruneOptions(containers: true)))
         XCTAssertEqual(try route(["prune", "--help"]).route, .help)
+        // --all leaves volumes to an explicit --volumes; --older-than always includes containers; -n works after prune too.
         XCTAssertEqual(try PruneOptions.parse(["--all", "--older-than", "7d", "-f"]),
-                       PruneOptions(containers: true, images: true, volumes: true, buildCache: true, olderThan: 7 * 86_400, force: true))
-        XCTAssertEqual(try PruneOptions.parse(["--older-than=12h", "--images"]), PruneOptions(images: true, olderThan: 12 * 3600))
+                       PruneOptions(containers: true, images: true, buildCache: true, olderThan: 7 * 86_400, force: true))
+        XCTAssertEqual(try PruneOptions.parse(["--older-than=12h", "--images"]), PruneOptions(containers: true, images: true, olderThan: 12 * 3600))
+        let dryPrune = try route(["prune", "-n", "--volumes"])
+        XCTAssertTrue(dryPrune.globals.dryRun); XCTAssertEqual(dryPrune.route, .prune(PruneOptions(volumes: true)))
         XCTAssertThrowsError(try PruneOptions.parse(["--everything"]))
         XCTAssertThrowsError(try PruneOptions.parse(["--older-than", "soon"]))
         XCTAssertEqual(PruneOptions.parseDuration("2w"), 1_209_600)
@@ -1519,7 +1532,7 @@ final class ArcaCoreTests {
 
         // Everything: volumes only the deleted containers mounted and images only they used go too; never `prune` or `--all`.
         let all = PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
-                                 options: try PruneOptions.parse(["--all"]), lastActive: [:], now: now)
+                                 options: try PruneOptions.parse(["--all", "--volumes"]), lastActive: [:], now: now)
         XCTAssertEqual(all.commands.first, ["delete", "job-old", "job-seed"])
         XCTAssertEqual(Set(all.commands[1]), Set(["volume", "delete", "seed-data", "scratch"]))
         XCTAssertEqual(all.commands[2], ["image", "delete", "golang:1.23", "postgres:17"])
@@ -1534,6 +1547,26 @@ final class ArcaCoreTests {
         XCTAssertEqual(aged.commands, [["delete", "job-old"], ["volume", "delete", "scratch"], ["image", "delete", "golang:1.23"], ["image", "prune"]])
         XCTAssertEqual(aged.keptRecent, ["job-seed"])
         XCTAssertTrue(aged.report().contains("Kept, active more recently"))
+        // --all alone keeps every volume.
+        XCTAssertFalse(PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
+                                      options: try PruneOptions.parse(["--all"]), lastActive: [:], now: now)
+            .commands.contains { $0.starts(with: ["volume"]) })
+        // A cluster sharing the image store (or an unreadable cluster list) keeps every image, dangling ones too.
+        XCTAssertNil(PrunePlan.imageHold(clusters: []))
+        XCTAssertNil(PrunePlan.imageHold(clusters: [ClusterRecord(name: "dev", kubernetesVersion: "v1.35.5", state: .running, nodes: [])]))
+        XCTAssertNotNil(PrunePlan.imageHold(clusters: nil))
+        let hold = PrunePlan.imageHold(clusters: [ClusterRecord(name: "dev", kubernetesVersion: "v1.35.5", sharedImageStore: true, state: .running, nodes: [])])
+        XCTAssertNotNil(hold)
+        let held = PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
+                                  options: try PruneOptions.parse(["--all"]), lastActive: [:], imageHold: hold, now: now)
+        XCTAssertEqual(held.commands, [["delete", "job-old", "job-seed"], ["builder", "delete", "--force"]])
+        XCTAssertTrue(held.report().contains("Images kept: cluster dev shares"))
+        XCTAssertTrue(PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
+                                     options: PruneOptions(volumes: true), lastActive: [:], imageHold: hold, now: now).notes.isEmpty)
+        // Dangling images go with containers or images only, not with --volumes or --build-cache alone.
+        XCTAssertEqual(PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
+                                      options: PruneOptions(buildCache: true), lastActive: [:], now: now).commands,
+                       [["builder", "delete", "--force"]])
         // A container without any known activity date is never old enough.
         XCTAssertEqual(PrunePlan.make(overview: overview, containers: containers, volumes: volumes,
                                       options: PruneOptions(containers: true, olderThan: 60), lastActive: [:], now: now).keptRecent.count, 2)
