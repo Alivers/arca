@@ -241,7 +241,7 @@ struct OutputPanel: View {
     var showLineChrome: Bool? = nil
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(6)), isUniform: true)
         LogTextView(text: text, source: source, followsEnd: followsEnd, showLineChrome: showLineChrome)
             .overlay {
                 if text.isEmpty {
@@ -251,7 +251,8 @@ struct OutputPanel: View {
                 }
             }
             .background(Color.sbWell, in: shape)
-            .overlay { shape.strokeBorder(Color.sbBorder, lineWidth: 1).allowsHitTesting(false) }
+            .overlay { shape.stroke(Color.sbBorder, lineWidth: 1).allowsHitTesting(false) }
+            .clipShape(shape)
     }
 }
 
@@ -270,7 +271,8 @@ struct EntryListEditor: View {
                     Button {
                         entries.removeAll { $0.id == entry.id }
                     } label: {
-                        Text("×").font(SBFont.bodyMedium)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
                     }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     .help("Remove")
@@ -290,8 +292,10 @@ struct SBFormSection<Content: View>: View {
     let title: String
     var footer: String? = nil
     @ViewBuilder var content: Content
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
         VStack(alignment: .leading, spacing: 6) {
             SBSectionHeader(title)
                 .padding(.horizontal, 2)
@@ -300,11 +304,12 @@ struct SBFormSection<Content: View>: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(Color.sbWell, in: shape)
             .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(Color.sbHairline, lineWidth: 1)
+                shape.stroke(contrast == .increased ? Color.sbWire : Color.sbHairline, lineWidth: 1)
             }
+            .clipShape(shape)
+            .containerShape(.rect(cornerRadius: 8))
             if let footer, !footer.isEmpty {
                 Text(footer)
                     .font(SBFont.secondary)
@@ -342,23 +347,28 @@ struct SBFormTextField: View {
     let prompt: String
     @Binding var text: String
     var monospaced: Bool = false
+    @FocusState private var isFocused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
 
     init(_ prompt: String, text: Binding<String>, monospaced: Bool = false) {
         self.prompt = prompt; self._text = text; self.monospaced = monospaced
     }
 
     var body: some View {
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(5)), isUniform: true)
         TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(Color.sbPlaceholder))
             .textFieldStyle(.plain)
             .font(monospaced ? SBFont.mono : SBFont.body)
             .foregroundStyle(Color.sbInk)
+            .focused($isFocused)
             .padding(.horizontal, 8)
             .frame(height: 27)
             .frame(maxWidth: .infinity)
-            .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .background(Color.sbSurface, in: shape)
             .overlay {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(Color.sbBorder, lineWidth: 1)
+                shape.stroke(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1)
             }
+            .clipShape(shape)
+            .sbFocusRing(isFocused, in: shape)
     }
 }

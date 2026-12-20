@@ -2,61 +2,69 @@ import SwiftUI
 import AppKit
 import HarborCore
 
-// MARK: - Top 44 pt Switchboard Header Bar
+// MARK: - Unified macOS 27 Switchboard Toolbar
 
-struct SwitchboardHeader: View {
+struct SwitchboardToolbar: ToolbarContent {
     @Environment(Store.self) private var store
-    @FocusState private var commandFocused: Bool
 
-    var body: some View {
-        @Bindable var bindable = store
-        HStack(spacing: 8) {
-            WindowControls()
-                .fixedSize()
-
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
             Text("Harbor")
                 .font(SBFont.wordmark)
                 .foregroundStyle(Color.sbInk)
+                .padding(.horizontal, 4)
                 .fixedSize()
+        }
+        .sharedBackgroundVisibility(.hidden)
 
+        ToolbarItem(placement: .navigation) {
             HostSegmentedBar()
+        }
 
-            healthOrFaultBadge
+        ToolbarItem(placement: .navigation) {
+            HeaderHealthBadge()
+        }
 
-            Spacer(minLength: 4)
+        ToolbarItem(placement: .principal) {
+            NativeToolbarSearchField(
+                text: Binding(get: { store.commandQuery }, set: { store.commandQuery = $0 }),
+                focusRequest: store.commandFocusRequest,
+                store: store
+            )
+            .frame(minWidth: 120, idealWidth: 165, maxWidth: 320)
+            .frame(height: 24)
+        }
 
-            commandInputField(query: $bindable.commandQuery)
-                .frame(minWidth: 150, maxWidth: 420)
-                .layoutPriority(1)
-
-            Spacer(minLength: 4)
-
+        ToolbarItem(placement: .primaryAction) {
             if store.engine.isRunning || !store.runningJobs.isEmpty {
-                changesPill
+                HStack(spacing: 5) {
+                    HeaderChangesButton()
+                    if store.engine.isRunning {
+                        Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14)
+                        HeaderDiskButton()
+                    }
+                }
+                .padding(.horizontal, 4)
             }
-            if store.engine.isRunning {
-                diskReclaimPill
-            }
-            AppearanceSegmentedControl(compact: true)
-            legendButton
-            newButton
         }
-        .padding(.horizontal, 12)
-        .frame(height: 44)
-        .background(Color.sbWell)
-        .background { WindowDragArea() }
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.sbDivider).frame(height: 1)
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            AppearanceSegmentedControl(compact: true, inToolbar: true)
+            HeaderLegendButton()
         }
-        .onChange(of: store.commandFocusRequest) { _, _ in
-            commandFocused = true
+
+        ToolbarItem(placement: .primaryAction) {
+            HeaderNewButton()
         }
     }
+}
 
-    // MARK: Healthy Badge or Neutral "N issues" Button
+// MARK: - Healthy Badge or Neutral "N issues" Menu
 
-    @ViewBuilder
-    private var healthOrFaultBadge: some View {
+private struct HeaderHealthBadge: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
         let faults = store.activeFaults
         if faults.isEmpty {
             HStack(spacing: 5) {
@@ -65,9 +73,7 @@ struct SwitchboardHeader: View {
                     .font(SBFont.secondaryMedium)
                     .foregroundStyle(store.engine.isRunning ? Color.sbOk : Color.sbInk2)
             }
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(store.engine.isRunning ? Color.sbOkSoft : Color.sbControlFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .padding(.horizontal, 6)
             .fixedSize()
             .accessibilityIdentifier("header.healthyBadge")
         } else {
@@ -78,114 +84,50 @@ struct SwitchboardHeader: View {
             }
             // The strip is gone, so this menu is where every fault keeps its one-click fix, including the ones not
             // tied to a row (read errors, engine version) and cluster nodes outside Column 01.
-            Menu {
-                ForEach(faults) { fault in
-                    Section("\(fault.name) · \(fault.reason)") {
-                        Button(fault.primaryLabel) { store.runFaultAction(fault.primaryAction) }
-                        if let label = fault.secondaryLabel, let action = fault.secondaryAction {
-                            Button(label) { store.runFaultAction(action) }
+            // The triangle sits outside the Menu: a toolbar Menu label drops custom shapes and re-templates any
+            // image (even a non-template NSImage) in the accent colour, so only the text is the menu's label.
+            HStack(spacing: 5) {
+                SBStatusGlyph(status: .bad, size: 8, decorative: true)
+                Menu {
+                    ForEach(faults) { fault in
+                        Section("\(fault.name) · \(fault.reason)") {
+                            Button(fault.primaryLabel) { store.runFaultAction(fault.primaryAction) }
+                            if let label = fault.secondaryLabel, let action = fault.secondaryAction {
+                                Button(label) { store.runFaultAction(action) }
+                            }
                         }
                     }
-                }
-                if hasContainerFault {
-                    Divider()
-                    Button("Show issues in Column 01") {
-                        store.setColumn(.containers, collapsed: false)
-                        store.containerFilter = .issues
+                    if hasContainerFault {
+                        Divider()
+                        Button("Show issues in Column 01") {
+                            store.setColumn(.containers, collapsed: false)
+                            store.containerFilter = .issues
+                        }
                     }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    SBStatusGlyph(status: .bad, size: 8, decorative: true)
-                    Text(count == 1 ? "1 issue" : "\(count) issues")
-                }
-            }
-            .menuStyle(.button)
-            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help(faults.map { "\($0.name): \($0.reason)" }.joined(separator: "\n"))
-            .accessibilityLabel(count == 1 ? "1 issue" : "\(count) issues")
-            .accessibilityIdentifier("header.issuesButton")
-        }
-    }
-
-    // MARK: Inline ⌘K Command & Filter Field
-
-    private func commandInputField(query: Binding<String>) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.sbInk2)
-                .accessibilityHidden(true)
-            TextField(
-                "Find or run a command",
-                text: query,
-                prompt: Text("Find or run a command (e.g. run nginx on 8080)").foregroundStyle(Color.sbPlaceholder)
-            )
-                .textFieldStyle(.plain)
-                .font(SBFont.button)
-                .foregroundStyle(Color.sbInk)
-                .focused($commandFocused)
-                .onChange(of: store.commandQuery) { _, newVal in
-                    store.commandDropdownDismissed = false
-                    store.commandSelectedIndex = nil
-                    if !newVal.isEmpty {
-                        store.hostPopoverOpen = false
-                        store.legendPopoverOpen = false
-                    }
-                }
-                .onKeyPress(.downArrow) { moveCommandSelection(.down) }
-                .onKeyPress(.upArrow) { moveCommandSelection(.up) }
-                .onKeyPress(.escape) {
-                    closeCommandDropdown()
-                    return .handled
-                }
-                .onSubmit { submitCommandBar() }
-                .onExitCommand { closeCommandDropdown() }
-                .accessibilityIdentifier("header.commandInput")
-            if !store.commandQuery.isEmpty {
-                Button {
-                    store.commandQuery = ""
-                    store.commandStartersOpen = false
-                    store.commandDropdownDismissed = false
-                    store.commandSelectedIndex = nil
                 } label: {
-                    Text("×")
-                        .font(SBFont.bodyMedium)
-                        .foregroundStyle(Color.sbInk2)
-                        .padding(.horizontal, 3)
+                    Text(count == 1 ? "1 issue" : "\(count) issues")
+                        .font(SBFont.buttonCompact)
+                        .foregroundStyle(Color.sbInk)
                 }
-                .buttonStyle(.plain)
-                .help("Clear command bar")
-                .accessibilityLabel("Clear command bar")
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(faults.map { "\($0.name): \($0.reason)" }.joined(separator: "\n"))
+                .accessibilityLabel(count == 1 ? "1 issue" : "\(count) issues")
+                .accessibilityIdentifier("header.issuesButton")
             }
-            Button {
-                store.hostPopoverOpen = false
-                store.legendPopoverOpen = false
-                store.commandDropdownDismissed = false
-                store.commandSelectedIndex = nil
-                store.commandStartersOpen.toggle()
-                if store.commandStartersOpen { commandFocused = true }
-            } label: {
-                Text("⌘K")
-                    .font(SBFont.monoSmallMedium)
-            }
-            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
-            .help("Toggle command starters and quick actions (⌘K)")
-            .accessibilityIdentifier("header.commandStarters")
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 27)
-        .background(Color.sbControlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(commandFocused ? Color.sbAccentLine : Color.sbHairline, lineWidth: 1)
+            .fixedSize()
         }
     }
+}
 
-    private func moveCommandSelection(_ step: SwitchboardDropdownSelection.Step) -> KeyPress.Result {
+// MARK: - Native Toolbar Search Keyboard Navigation & Command Actions (⌘K, ↑/↓/↵, Esc)
+
+enum SwitchboardCommandActions {
+    @MainActor
+    static func moveSelection(_ step: SwitchboardDropdownSelection.Step, store: Store) -> Bool {
         store.hostPopoverOpen = false
+        store.legendPopoverOpen = false
         store.commandDropdownDismissed = false
         if store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             store.commandStartersOpen = true
@@ -193,17 +135,18 @@ struct SwitchboardHeader: View {
         let entries = CommandDropdownSearch.entries(store: store)
         guard !entries.isEmpty else {
             store.commandSelectedIndex = nil
-            return .ignored
+            return false
         }
         store.commandSelectedIndex = SwitchboardDropdownSelection.move(
             current: store.commandSelectedIndex,
             step: step,
             count: entries.count
         )
-        return .handled
+        return true
     }
 
-    private func closeCommandDropdown() {
+    @MainActor
+    static func closeDropdown(store: Store) {
         store.commandStartersOpen = false
         store.commandSelectedIndex = nil
         if store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -211,12 +154,12 @@ struct SwitchboardHeader: View {
         } else {
             store.commandDropdownDismissed = true
         }
-        commandFocused = false
     }
 
-    private func submitCommandBar() {
+    @MainActor
+    static func submit(store: Store) -> (handled: Bool, keepFocus: Bool) {
         let entries = CommandDropdownSearch.entries(store: store)
-        guard !entries.isEmpty else { return }
+        guard !entries.isEmpty else { return (false, true) }
         let q = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetIndex: Int? = if let idx = SwitchboardDropdownSelection.clamp(store.commandSelectedIndex, count: entries.count) {
             idx
@@ -225,18 +168,196 @@ struct SwitchboardHeader: View {
         } else {
             nil
         }
-        guard let targetIndex else { return }
+        guard let targetIndex else { return (false, true) }
         var keepFocus = false
         CommandDropdownSearch.activate(entries[targetIndex], store: store, keepFocus: &keepFocus)
-        commandFocused = keepFocus
+        return (true, keepFocus)
+    }
+}
+
+/// Subclass of `NSSearchField` that notifies SwiftUI immediately upon becoming first responder
+/// (since `controlTextDidBeginEditing` only fires on the first keystroke, not on click/focus).
+private final class ToolbarSearchField: NSSearchField {
+    var onBecomeFirstResponder: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            onBecomeFirstResponder?()
+        }
+        return accepted
+    }
+}
+
+/// Native macOS `NSSearchField` hosted in the unified toolbar's `.principal` slot.
+/// Provides native Liquid Glass search bezel, system clear button, and focus ring while preserving
+/// exact width constraints down to 1120 pt and `NSSearchFieldDelegate` handling for `↑`/`↓`/`↵`/`Esc`.
+private struct NativeToolbarSearchField: NSViewRepresentable {
+    @Binding var text: String
+    let focusRequest: Int
+    let store: Store
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(store: store, text: $text)
     }
 
-    // MARK: Right Header Pills (Changes, Disk, + New)
+    func makeNSView(context: Context) -> ToolbarSearchField {
+        let field = ToolbarSearchField()
+        field.delegate = context.coordinator
+        field.target = context.coordinator
+        field.action = #selector(Coordinator.searchFieldAction(_:))
+        field.onBecomeFirstResponder = { [weak coordinator = context.coordinator] in
+            coordinator?.didFocusSearchField()
+        }
+        field.placeholderString = "Find or run (⌘K)"
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.controlSize = .regular
+        field.font = NSFont.preferredFont(forTextStyle: .callout)
+        field.sendsSearchStringImmediately = true
+        field.sendsWholeSearchString = false
+        field.focusRingType = .default
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setAccessibilityIdentifier("header.commandInput")
+        field.stringValue = text
+        return field
+    }
 
-    private var changesPill: some View {
+    func updateNSView(_ nsView: ToolbarSearchField, context: Context) {
+        context.coordinator.store = store
+        context.coordinator.text = $text
+        nsView.onBecomeFirstResponder = { [weak coordinator = context.coordinator] in
+            coordinator?.didFocusSearchField()
+        }
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+            if let editor = nsView.currentEditor() {
+                editor.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+            }
+        }
+        if context.coordinator.lastFocusRequest != focusRequest {
+            context.coordinator.lastFocusRequest = focusRequest
+            Task { @MainActor in
+                guard let window = nsView.window else { return }
+                window.makeFirstResponder(nsView)
+                if let editor = nsView.currentEditor() {
+                    editor.selectedRange = NSRange(location: (nsView.stringValue as NSString).length, length: 0)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var store: Store
+        var text: Binding<String>
+        var lastFocusRequest: Int = 0
+
+        init(store: Store, text: Binding<String>) {
+            self.store = store
+            self.text = text
+        }
+
+        func didFocusSearchField() {
+            store.hostPopoverOpen = false
+            store.legendPopoverOpen = false
+            store.commandDropdownDismissed = false
+            if store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                store.commandStartersOpen = true
+            }
+        }
+
+        /// Handles the system clear (`×`) button even when the search field is not actively editing.
+        @objc func searchFieldAction(_ sender: Any?) {
+            guard let field = sender as? NSSearchField else { return }
+            let value = field.stringValue
+            if text.wrappedValue != value {
+                text.wrappedValue = value
+            }
+            if value.isEmpty {
+                store.commandStartersOpen = false
+                store.commandDropdownDismissed = false
+                store.commandSelectedIndex = nil
+            }
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            didFocusSearchField()
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSSearchField else { return }
+            let value = field.stringValue
+            if text.wrappedValue != value {
+                text.wrappedValue = value
+            }
+            store.commandDropdownDismissed = false
+            store.commandSelectedIndex = nil
+            if !value.isEmpty {
+                store.hostPopoverOpen = false
+                store.legendPopoverOpen = false
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard store.sheet == nil, store.confirmation == nil, !textView.hasMarkedText() else { return false }
+            if commandSelector == #selector(NSResponder.moveDown(_:)) {
+                return SwitchboardCommandActions.moveSelection(.down, store: store)
+            }
+            if commandSelector == #selector(NSResponder.moveUp(_:)) {
+                return SwitchboardCommandActions.moveSelection(.up, store: store)
+            }
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                let result = SwitchboardCommandActions.submit(store: store)
+                if result.handled {
+                    if result.keepFocus {
+                        if let field = control as? NSSearchField {
+                            field.stringValue = store.commandQuery
+                            if let editor = field.currentEditor() {
+                                editor.selectedRange = NSRange(location: (store.commandQuery as NSString).length, length: 0)
+                            }
+                        }
+                    } else {
+                        control.window?.makeFirstResponder(nil)
+                    }
+                    return true
+                }
+                return false
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                let trimmed = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                if store.commandStartersOpen || (!trimmed.isEmpty && !store.commandDropdownDismissed) {
+                    SwitchboardCommandActions.closeDropdown(store: store)
+                    control.window?.makeFirstResponder(nil)
+                    return true
+                }
+                if !trimmed.isEmpty {
+                    store.commandQuery = ""
+                    if let field = control as? NSSearchField { field.stringValue = "" }
+                    store.commandDropdownDismissed = false
+                    store.commandSelectedIndex = nil
+                }
+                control.window?.makeFirstResponder(nil)
+                return true
+            }
+            return false
+        }
+    }
+}
+
+// MARK: - Trailing Toolbar Actions (Changes, Disk, Legend, + New)
+
+private struct HeaderChangesButton: View {
+    @Environment(Store.self) private var store
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
         let unseen = store.unseenChangeCount
         let running = store.runningJobs.count
-        return SBPillButton(active: store.deckMode == .changes && store.deckHeight != .min) {
+        let active = store.deckMode == .changes && store.deckHeight != .min
+        Button {
             store.openUtility(.changes)
         } label: {
             HStack(spacing: 5) {
@@ -248,19 +369,34 @@ struct SwitchboardHeader: View {
                 }
                 Text(running > 0 ? "Running \(running)" : (unseen > 0 ? "Since \(store.lastVisitTimeLabel) · \(unseen)" : "Changes"))
                     .font(SBFont.buttonCompact.monospacedDigit())
+                    .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
+                    .contentTransition(.numericText())
             }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .sbFocusRing(isFocused, in: Capsule())
         }
+        .buttonStyle(.plain)
+        .focused($isFocused)
+        .focusEffectDisabled()
         .fixedSize()
         .help("Changes and jobs since your last visit")
+        .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("header.changesPill")
     }
+}
 
-    private var diskReclaimPill: some View {
+private struct HeaderDiskButton: View {
+    @Environment(Store.self) private var store
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
         let df = store.diskUsage
         let reclaimable = store.totalReclaimableBytes
         let activeFrac = df?.activeFraction ?? 0
         let reclaimFrac = df?.reclaimableFraction ?? 0
-        return SBPillButton(active: store.deckMode == .disk && store.deckHeight != .min) {
+        let active = store.deckMode == .disk && store.deckHeight != .min
+        Button {
             store.openUtility(.disk)
         } label: {
             HStack(spacing: 5) {
@@ -268,53 +404,89 @@ struct SwitchboardHeader: View {
                     .accessibilityHidden(true)
                 Text(reclaimable > 0 ? "\(store.formattedReclaimableBytes()) reclaimable" : "Disk clean")
                     .font(SBFont.buttonCompact.monospacedDigit())
+                    .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
+                    .contentTransition(.numericText())
             }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .sbFocusRing(isFocused, in: Capsule())
         }
+        .buttonStyle(.plain)
+        .focused($isFocused)
+        .focusEffectDisabled()
         .fixedSize()
         .help("Open disk usage and safe cleanup (container system df)")
+        .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("header.diskPill")
     }
+}
 
-    private var legendButton: some View {
+/// A click on a transient popover's anchor while it is open first closes the popover (mouse-down outside it) and
+/// then reaches the anchor's button; without this check the button's toggle would open it again at once.
+enum PopoverAnchor {
+    static func justClosed(isOpen: Bool, closedAt: Date) -> Bool {
+        !isOpen && Date.now.timeIntervalSince(closedAt) < 0.35
+    }
+}
+
+private struct HeaderLegendButton: View {
+    @Environment(Store.self) private var store
+    @ViewState<Date> private var closedAt: Date = .distantPast
+
+    var body: some View {
+        @Bindable var bindable = store
         Button {
+            guard !PopoverAnchor.justClosed(isOpen: store.legendPopoverOpen, closedAt: closedAt) else { return }
             store.legendPopoverOpen.toggle()
         } label: {
             Image(systemName: "questionmark.circle")
                 .font(.system(size: 13, weight: .medium))
-                .frame(width: 16)
+                .foregroundStyle(store.legendPopoverOpen ? Color.sbAccent : Color.sbInk2)
         }
-        .buttonStyle(SBButtonStyle(tone: store.legendPopoverOpen ? .primary : .ghost, compact: true))
         .fixedSize()
+        .popover(isPresented: $bindable.legendPopoverOpen, arrowEdge: .bottom) {
+            LegendPopover()
+                .environment(store)
+        }
+        .onChange(of: store.legendPopoverOpen) { wasOpen, isOpen in
+            if wasOpen && !isOpen { closedAt = .now }
+        }
         .help("Visual legend and status key")
         .accessibilityLabel("Visual legend")
         .accessibilityIdentifier("header.legendButton")
     }
+}
 
-    private var newButton: some View {
+private struct HeaderNewButton: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
         Button {
             store.openUtility(.create)
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: "plus")
                     .font(.system(size: 11, weight: .bold))
                 Text("New")
-                Text("⌘N")
-                    .font(SBFont.monoSmall)
+                    .font(SBFont.button)
             }
         }
-        .buttonStyle(SBButtonStyle(tone: .primary))
+        .buttonStyle(.glassProminent)
+        .tint(Color.sbFill)
         .fixedSize()
         .help("Run container, pull image, or build image (⌘N)")
         .accessibilityIdentifier("header.newButton")
     }
 }
 
-// MARK: - Segmented Host Bar in Header
+// MARK: - Segmented Host Bar in Toolbar
 
 private struct HostSegmentedBar: View {
     @Environment(Store.self) private var store
+    @ViewState<Date> private var hostClosedAt: Date = .distantPast
 
     var body: some View {
+        @Bindable var bindable = store
         HStack(spacing: 0) {
             segment(id: .engine, help: "Inspect Apple Container engine") {
                 SBIcon(kind: .engine, size: 12, color: .sbInk2)
@@ -345,22 +517,25 @@ private struct HostSegmentedBar: View {
             divider
             HostSegmentButton(active: store.hostPopoverOpen, horizontalPadding: 6) {
                 store.commandStartersOpen = false
+                guard !PopoverAnchor.justClosed(isOpen: store.hostPopoverOpen, closedAt: hostClosedAt) else { return }
                 store.hostPopoverOpen.toggle()
             } label: {
-                Text("▾").font(SBFont.buttonCompact)
+                Image(systemName: store.hostPopoverOpen ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .contentTransition(.symbolEffect(.replace))
             }
             .help("Toggle host details (⇧⌘E)")
             .accessibilityLabel("Toggle host details")
         }
-        .frame(height: 26)
-        .background(Color.sbControlFill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .background {
-            GeometryReader { proxy in
-                Color.clear.preference(key: HostBarOriginXKey.self, value: proxy.frame(in: .named("switchboardWindow")).minX)
-            }
-        }
+        .frame(height: 24)
         .fixedSize()
+        .popover(isPresented: $bindable.hostPopoverOpen, arrowEdge: .bottom) {
+            HostFabricPopover()
+                .environment(store)
+        }
+        .onChange(of: store.hostPopoverOpen) { wasOpen, isOpen in
+            if wasOpen && !isOpen { hostClosedAt = .now }
+        }
     }
 
     private var divider: some View {
@@ -380,10 +555,11 @@ private struct HostSegmentedBar: View {
 
 private struct HostSegmentButton<Label: View>: View {
     let active: Bool
-    var horizontalPadding: CGFloat = 7
+    var horizontalPadding: CGFloat = 5.5
     let action: () -> Void
     @ViewBuilder var label: () -> Label
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         Button(action: action) {
@@ -392,9 +568,12 @@ private struct HostSegmentButton<Label: View>: View {
                 .padding(.horizontal, horizontalPadding)
                 .frame(maxHeight: .infinity)
                 .background(active ? Color.sbAccentSoft : (hovering ? Color.sbHover : Color.clear))
+                .sbFocusRing(isFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
     }
 }
@@ -404,27 +583,25 @@ private struct HostSegmentButton<Label: View>: View {
 private struct DiskMiniBar: View {
     let activeFraction: Double
     let reclaimFraction: Double
+    private let width: CGFloat = 24
 
     var body: some View {
-        GeometryReader { geo in
-            let w = max(geo.size.width, 0)
-            let actW = w * activeFraction
-            let recW = w * reclaimFraction
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.sbControlFill)
-                HStack(spacing: 0) {
-                    if actW > 0 {
-                        Rectangle().fill(Color.sbInk2).frame(width: actW)
-                    }
-                    if recW > 0 {
-                        Rectangle().fill(Color.sbAccent).frame(width: recW)
-                    }
-                    Spacer(minLength: 0)
+        let actW = width * max(0, min(1, activeFraction))
+        let recW = width * max(0, min(1 - max(0, activeFraction), reclaimFraction))
+        ZStack(alignment: .leading) {
+            Capsule().fill(Color.sbControlFill)
+            HStack(spacing: 0) {
+                if actW > 0 {
+                    Rectangle().fill(Color.sbInk2).frame(width: actW)
                 }
-                .clipShape(Capsule())
+                if recW > 0 {
+                    Rectangle().fill(Color.sbAccent).frame(width: recW)
+                }
+                Spacer(minLength: 0)
             }
+            .clipShape(Capsule())
         }
-        .frame(width: 24, height: 6)
+        .frame(width: width, height: 6)
     }
 }
 
@@ -432,6 +609,7 @@ private struct DiskMiniBar: View {
 
 struct HostFabricPopover: View {
     @Environment(Store.self) private var store
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         let engineBusy = store.isBusy("engine")
@@ -612,19 +790,15 @@ struct HostFabricPopover: View {
                 Button("All \(NativeOperation.all.count) CLI") { store.present(.catalog) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 Spacer()
-                Button("Settings") { store.present(.settings) }
+                Button("Settings") {
+                    store.hostPopoverOpen = false
+                    openSettings()
+                }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
             }
         }
-        .padding(10)
+        .padding(12)
         .frame(width: 392)
-        .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.sbBorder, lineWidth: 1)
-        }
-        .shadow(color: Color.sbShadow, radius: 18, y: 8)
-        .onExitCommand { store.hostPopoverOpen = false }
         .accessibilityIdentifier("header.hostPopover")
     }
 
@@ -742,13 +916,6 @@ struct LegendPopover: View {
         }
         .padding(12)
         .frame(width: 312)
-        .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.sbBorder, lineWidth: 1)
-        }
-        .shadow(color: Color.sbShadow, radius: 18, y: 8)
-        .onExitCommand { store.legendPopoverOpen = false }
         .accessibilityIdentifier("header.legendPopover")
     }
 
@@ -850,11 +1017,11 @@ struct CommandDropdownOverlay: View {
             }
             .padding(8)
             .frame(width: 480)
-            .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.sbBorder, lineWidth: 1)
-            }
+            .sbGlassSurface(
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous),
+                fallbackFill: .sbSurface,
+                fallbackStroke: .sbBorder
+            )
             .shadow(color: Color.sbShadow, radius: 20, y: 10)
             .accessibilityIdentifier("header.commandDropdown")
         }
@@ -921,6 +1088,7 @@ struct CommandDropdownOverlay: View {
                     store.commandStartersOpen = false
                     store.commandDropdownDismissed = false
                     store.commandSelectedIndex = 0
+                    store.commandFocusRequest += 1
                 } label: {
                     HStack(spacing: 8) {
                         Text(s.phrase)
@@ -1011,6 +1179,7 @@ private struct DropdownRowButtonStyle: ButtonStyle {
         let configuration: Configuration
         let selected: Bool
         @ViewState<Bool> private var hovering = false
+        @Environment(\.isFocused) private var isFocused
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
             configuration.label
@@ -1018,6 +1187,7 @@ private struct DropdownRowButtonStyle: ButtonStyle {
                     selected ? Color.sbSelected : (hovering || configuration.isPressed ? Color.sbHover : Color.clear),
                     in: shape
                 )
+                .sbFocusRing(isFocused, in: shape)
                 .onHover { hovering = $0 }
         }
     }
@@ -1195,22 +1365,34 @@ enum CommandDropdownSearch {
 
 struct AppearanceSegmentedControl: View {
     var compact: Bool = false
+    var inToolbar: Bool = false
     @AppStorage(Preference.appearance) private var appearanceRaw = AppAppearance.system.rawValue
+    @Namespace private var appearanceNS
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var current: AppAppearance {
         AppAppearance(rawValue: appearanceRaw) ?? .system
     }
 
     var body: some View {
-        HStack(spacing: 2) {
+        let row = HStack(spacing: 2) {
             ForEach(AppAppearance.allCases) { mode in
-                AppearanceSegmentItem(mode: mode, active: current == mode, compact: compact) {
-                    appearanceRaw = mode.rawValue
-                    mode.apply()
+                AppearanceSegmentItem(mode: mode, active: current == mode, compact: compact, inToolbar: inToolbar, namespace: appearanceNS) {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0.02)) {
+                        appearanceRaw = mode.rawValue
+                        mode.apply()
+                    }
                 }
             }
         }
-        .sbSegmentedTrack()
+        Group {
+            if inToolbar {
+                row
+            } else {
+                GlassEffectContainer(spacing: 2) { row }
+                    .sbSegmentedTrack()
+            }
+        }
         .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Appearance")
@@ -1222,11 +1404,15 @@ private struct AppearanceSegmentItem: View {
     let mode: AppAppearance
     let active: Bool
     let compact: Bool
+    var inToolbar: Bool = false
+    let namespace: Namespace.ID
     let action: () -> Void
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+        let cornerRadius: CGFloat = inToolbar ? 10 : 4.5
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Button(action: action) {
             HStack(spacing: compact ? 3 : 4) {
                 Image(systemName: mode.symbol)
@@ -1242,19 +1428,20 @@ private struct AppearanceSegmentItem: View {
             .foregroundStyle(active || hovering ? Color.sbInk : Color.sbInk2)
             .padding(.horizontal, compact ? 6 : 8)
             .frame(height: compact ? 20 : 22)
-            .background(
-                active ? Color.sbSegmentActive : (hovering ? Color.sbHover : Color.clear),
-                in: shape
-            )
-            .overlay {
-                if active {
-                    shape.strokeBorder(Color.sbBorder, lineWidth: 1)
-                }
-            }
-            .shadow(color: active ? Color.sbControlShadow : .clear, radius: 1, y: 0.5)
+            .modifier(SBSegmentThumbModifier(
+                active: active,
+                hovering: hovering,
+                inToolbar: inToolbar,
+                shape: shape,
+                namespace: namespace,
+                id: "sb.appearance.active"
+            ))
+            .sbFocusRing(isFocused, in: shape)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
         .help("Appearance: \(mode.label)")
         .accessibilityLabel(mode.label)

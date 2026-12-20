@@ -91,26 +91,27 @@ extension NSColor {
     static let sbFindCurrentNS = sbDynamic(light: 0x0062E6, lightAlpha: 0.38, dark: 0x3B9EFF, darkAlpha: 0.50)
 }
 
-// MARK: - Typography Scale (SF Pro 13 pt medium resource names; mono only for IPs/numbers/sizes/refs; uppercase 11 pt semibold headers)
+// MARK: - Typography Scale (macOS text styles: 13 pt .body, 12 pt .callout, 11 pt .subheadline; fixed 11.5 / 10.5 pt where
+// Harbor's compact density sits between two styles: buttons, the default monospace, and kind tags)
 
 enum SBFont {
-    static let wordmark = Font.system(size: 13, weight: .semibold)
-    static let deckTitle = Font.system(size: 13, weight: .semibold)
-    static let name = Font.system(size: 13, weight: .medium)
-    static let nameBold = Font.system(size: 13, weight: .semibold)
-    static let rowName = Font.system(size: 13, weight: .medium)
-    static let body = Font.system(size: 12, weight: .regular)
-    static let bodyMedium = Font.system(size: 12, weight: .medium)
-    static let bodySemibold = Font.system(size: 12, weight: .semibold)
+    static let wordmark = Font.system(.body, weight: .semibold)
+    static let deckTitle = Font.system(.body, weight: .semibold)
+    static let name = Font.system(.body, weight: .medium)
+    static let nameBold = Font.system(.body, weight: .semibold)
+    static let rowName = Font.system(.body, weight: .medium)
+    static let body = Font.system(.callout, weight: .regular)
+    static let bodyMedium = Font.system(.callout, weight: .medium)
+    static let bodySemibold = Font.system(.callout, weight: .semibold)
     static let button = Font.system(size: 11.5, weight: .medium)
-    static let buttonCompact = Font.system(size: 11, weight: .medium)
+    static let buttonCompact = Font.system(.subheadline, weight: .medium)
     static let mono = Font.system(size: 11.5, weight: .regular, design: .monospaced).monospacedDigit()
     static let monoMedium = Font.system(size: 11.5, weight: .medium, design: .monospaced).monospacedDigit()
-    static let monoSmall = Font.system(size: 11, weight: .regular, design: .monospaced).monospacedDigit()
-    static let monoSmallMedium = Font.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit()
-    static let secondary = Font.system(size: 11, weight: .regular)
-    static let secondaryMedium = Font.system(size: 11, weight: .medium)
-    static let sectionTitle = Font.system(size: 11, weight: .semibold)
+    static let monoSmall = Font.system(.subheadline, design: .monospaced, weight: .regular).monospacedDigit()
+    static let monoSmallMedium = Font.system(.subheadline, design: .monospaced, weight: .medium).monospacedDigit()
+    static let secondary = Font.system(.subheadline, weight: .regular)
+    static let secondaryMedium = Font.system(.subheadline, weight: .medium)
+    static let sectionTitle = Font.system(.subheadline, weight: .semibold)
     static let tag = Font.system(size: 10.5, weight: .semibold)
 }
 
@@ -211,10 +212,26 @@ private struct DiamondShape: Shape {
     }
 }
 
-// MARK: - Kind Stroke Icons (Exact 12 pt Monochrome Silhouettes)
+// MARK: - Kind Icons (Optically Matched Hierarchical SF Symbols)
 
 enum SBIconKind {
     case container, network, volume, image, cluster, node, machine, builder, engine, dns, registry
+
+    var symbolName: String {
+        switch self {
+        case .container: "shippingbox"
+        case .network: "network"
+        case .volume: "cylinder"
+        case .image: "square.stack.3d.up"
+        case .cluster: "point.3.connected.trianglepath.dotted"
+        case .node: "hexagon"
+        case .machine: "desktopcomputer"
+        case .builder: "hammer"
+        case .engine: "cpu"
+        case .dns: "globe"
+        case .registry: "key"
+        }
+    }
 }
 
 struct SBIcon: View {
@@ -223,96 +240,12 @@ struct SBIcon: View {
     var color: Color = .sbInk2
 
     var body: some View {
-        SBIconShape(kind: kind)
-            .stroke(color, style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
-            .frame(width: size, height: size)
+        Image(systemName: kind.symbolName)
+            .font(.system(size: size, weight: .medium))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(color)
+            .frame(width: size + 2, height: size + 2)
             .accessibilityHidden(true)
-    }
-}
-
-private struct SBIconShape: Shape {
-    let kind: SBIconKind
-
-    func path(in rect: CGRect) -> Path {
-        let sx = rect.width / 16.0
-        let sy = rect.height / 16.0
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy) }
-        var p = Path()
-        switch kind {
-        case .container:
-            // Isometric 3D cube
-            p.move(to: pt(8, 1.8)); p.addLine(to: pt(13.4, 4.8)); p.addLine(to: pt(13.4, 11.2))
-            p.addLine(to: pt(8, 14.2)); p.addLine(to: pt(2.6, 11.2)); p.addLine(to: pt(2.6, 4.8)); p.closeSubpath()
-            p.move(to: pt(8, 8)); p.addLine(to: pt(8, 14.2))
-            p.move(to: pt(13.4, 4.8)); p.addLine(to: pt(8, 8)); p.addLine(to: pt(2.6, 4.8))
-        case .network:
-            // Bus line with 3 vertical taps
-            p.move(to: pt(1.5, 9.5)); p.addLine(to: pt(14.5, 9.5))
-            p.move(to: pt(4, 9.5)); p.addLine(to: pt(4, 13))
-            p.move(to: pt(8, 9.5)); p.addLine(to: pt(8, 13))
-            p.move(to: pt(12, 9.5)); p.addLine(to: pt(12, 13))
-            p.move(to: pt(8, 5.1)); p.addLine(to: pt(8, 9.5))
-            p.addEllipse(in: CGRect(x: rect.minX + 6.6 * sx, y: rect.minY + 2.4 * sy, width: 2.8 * sx, height: 2.8 * sy))
-        case .volume:
-            // Database cylinder
-            p.addEllipse(in: CGRect(x: rect.minX + 3 * sx, y: rect.minY + 2.5 * sy, width: 10 * sx, height: 4 * sy))
-            p.move(to: pt(3, 4.5)); p.addLine(to: pt(3, 11.5))
-            p.addCurve(to: pt(13, 11.5), control1: pt(3, 13.5), control2: pt(13, 13.5))
-            p.addLine(to: pt(13, 4.5))
-            p.move(to: pt(3, 8))
-            p.addCurve(to: pt(13, 8), control1: pt(3, 10), control2: pt(13, 10))
-        case .image:
-            // Three stacked planes
-            p.move(to: pt(8, 2.3)); p.addLine(to: pt(13.5, 5.2)); p.addLine(to: pt(8, 8.1)); p.addLine(to: pt(2.5, 5.2)); p.closeSubpath()
-            p.move(to: pt(2.5, 8.1)); p.addLine(to: pt(8, 11)); p.addLine(to: pt(13.5, 8.1))
-            p.move(to: pt(2.5, 11)); p.addLine(to: pt(8, 13.9)); p.addLine(to: pt(13.5, 11))
-        case .cluster:
-            // 3-node triangle mesh
-            p.move(to: pt(8, 2.6)); p.addLine(to: pt(3, 12)); p.addLine(to: pt(13, 12)); p.closeSubpath()
-            p.move(to: pt(8, 2.6)); p.addLine(to: pt(8, 8.6))
-            p.move(to: pt(3, 12)); p.addLine(to: pt(8, 8.6)); p.addLine(to: pt(13, 12))
-        case .node:
-            // Hexagon with inner cross
-            p.move(to: pt(8, 2)); p.addLine(to: pt(13.2, 5)); p.addLine(to: pt(13.2, 11))
-            p.addLine(to: pt(8, 14)); p.addLine(to: pt(2.8, 11)); p.addLine(to: pt(2.8, 5)); p.closeSubpath()
-            p.move(to: pt(8, 6.2)); p.addLine(to: pt(8, 9.8))
-            p.move(to: pt(6.2, 8)); p.addLine(to: pt(9.8, 8))
-        case .machine:
-            // Terminal monitor
-            p.addRect(CGRect(x: rect.minX + 2.2 * sx, y: rect.minY + 3.2 * sy, width: 11.6 * sx, height: 8.4 * sy))
-            p.move(to: pt(5, 6.3)); p.addLine(to: pt(6.8, 7.6)); p.addLine(to: pt(5, 8.9))
-            p.move(to: pt(8.4, 8.9)); p.addLine(to: pt(11, 8.9))
-            p.move(to: pt(5.5, 13.6)); p.addLine(to: pt(10.5, 13.6))
-        case .builder:
-            // Build block with inner cross
-            p.addRect(CGRect(x: rect.minX + 3 * sx, y: rect.minY + 4.5 * sy, width: 10 * sx, height: 8 * sy))
-            p.move(to: pt(5.5, 4.5)); p.addLine(to: pt(5.5, 2.5)); p.addLine(to: pt(10.5, 2.5)); p.addLine(to: pt(10.5, 4.5))
-            p.move(to: pt(6, 8.5)); p.addLine(to: pt(10, 8.5))
-            p.move(to: pt(8, 6.5)); p.addLine(to: pt(8, 10.5))
-        case .engine:
-            // Silicon microchip
-            p.addRect(CGRect(x: rect.minX + 5 * sx, y: rect.minY + 5 * sy, width: 6 * sx, height: 6 * sy))
-            for x in [6.5, 9.5] as [CGFloat] {
-                p.move(to: pt(x, 2)); p.addLine(to: pt(x, 5))
-                p.move(to: pt(x, 11)); p.addLine(to: pt(x, 14))
-            }
-            for y in [6.5, 9.5] as [CGFloat] {
-                p.move(to: pt(2, y)); p.addLine(to: pt(5, y))
-                p.move(to: pt(11, y)); p.addLine(to: pt(14, y))
-            }
-        case .dns:
-            // Globe
-            p.addEllipse(in: CGRect(x: rect.minX + 2.2 * sx, y: rect.minY + 2.2 * sy, width: 11.6 * sx, height: 11.6 * sy))
-            p.move(to: pt(2.4, 8)); p.addLine(to: pt(13.6, 8))
-            p.addEllipse(in: CGRect(x: rect.minX + 5.4 * sx, y: rect.minY + 2.2 * sy, width: 5.2 * sx, height: 11.6 * sy))
-        case .registry:
-            // Key
-            p.addEllipse(in: CGRect(x: rect.minX + 2.8 * sx, y: rect.minY + 6.3 * sy, width: 5 * sx, height: 5 * sy))
-            p.move(to: pt(7.8, 8.8)); p.addLine(to: pt(13.8, 8.8))
-            p.move(to: pt(11.4, 8.8)); p.addLine(to: pt(11.4, 11.2))
-            p.move(to: pt(13.4, 8.8)); p.addLine(to: pt(13.4, 10.8))
-        }
-        return p
     }
 }
 
@@ -386,10 +319,13 @@ struct SBButtonStyle: ButtonStyle {
         let compact: Bool
         let enabled: Bool
         @ViewState<Bool> private var hovering = false
+        @Environment(\.isFocused) private var isFocused
+        @Environment(\.colorSchemeContrast) private var contrast
 
         var body: some View {
             let isPlug = tone == .plug
             let isGhost = tone == .ghost
+            let rectShape = RoundedRectangle(cornerRadius: compact ? 4 : 5, style: .continuous)
             configuration.label
                 .font(isPlug ? SBFont.monoSmallMedium : (compact ? SBFont.buttonCompact : SBFont.button))
                 .foregroundStyle(foreground)
@@ -400,16 +336,23 @@ struct SBButtonStyle: ButtonStyle {
                     if isPlug {
                         DPlugShape().fill(background(pressed: configuration.isPressed))
                     } else {
-                        RoundedRectangle(cornerRadius: compact ? 4 : 5, style: .continuous)
-                            .fill(background(pressed: configuration.isPressed))
+                        rectShape.fill(background(pressed: configuration.isPressed))
                     }
                 }
                 .overlay {
                     if isPlug {
-                        DPlugShape().strokeBorder(hovering ? Color.sbAccent : Color.sbAccentLine, lineWidth: 1)
+                        DPlugShape().strokeBorder(hovering || contrast == .increased ? Color.sbAccent : Color.sbAccentLine, lineWidth: 1)
                     } else if let border = borderColor {
-                        RoundedRectangle(cornerRadius: compact ? 4 : 5, style: .continuous)
-                            .strokeBorder(border, lineWidth: 1)
+                        rectShape.strokeBorder(border, lineWidth: 1)
+                    }
+                }
+                .overlay {
+                    if isFocused {
+                        if isPlug {
+                            DPlugShape().stroke(Color.sbAccent, lineWidth: contrast == .increased ? 2 : 1.5)
+                        } else {
+                            rectShape.stroke(Color.sbAccent, lineWidth: contrast == .increased ? 2 : 1.5)
+                        }
                     }
                 }
                 .opacity(enabled ? (configuration.isPressed ? 0.86 : 1) : 0.42)
@@ -441,9 +384,99 @@ struct SBButtonStyle: ButtonStyle {
 
         private var borderColor: Color? {
             switch tone {
-            case .primary, .plug, .ghost: return nil
-            case .normal: return compact ? nil : (hovering ? .sbWire : .sbBorder)
+            case .primary, .plug, .ghost: return contrast == .increased && tone == .ghost ? .sbHairline : nil
+            case .normal:
+                if contrast == .increased { return .sbWire }
+                return compact ? nil : (hovering ? .sbWire : .sbBorder)
             }
+        }
+    }
+}
+
+private struct SBSegmentNamespaceKey: EnvironmentKey {
+    static let defaultValue: Namespace.ID? = nil
+}
+
+extension EnvironmentValues {
+    var sbSegmentNamespace: Namespace.ID? {
+        get { self[SBSegmentNamespaceKey.self] }
+        set { self[SBSegmentNamespaceKey.self] = newValue }
+    }
+}
+
+/// Groups compact segmented controls with a shared `@Namespace` and `GlassEffectContainer` so the active
+/// thumb glides smoothly with Liquid Glass (`glassEffectID`) while keeping the Switchboard's 22 pt density.
+struct SBSegmentedGroup<Content: View>: View {
+    var spacing: CGFloat = 2
+    @ViewBuilder var content: () -> Content
+    @Namespace private var namespace
+
+    var body: some View {
+        GlassEffectContainer(spacing: spacing) {
+            HStack(spacing: spacing) {
+                content()
+            }
+        }
+        .environment(\.sbSegmentNamespace, namespace)
+        .sbSegmentedTrack()
+        .fixedSize()
+    }
+}
+
+/// Applies a Liquid Glass or Crisp opaque active thumb directly onto a segmented control label so the
+/// label is always composited above the glass surface in active and inactive windows, Light and Dark modes,
+/// Reduce Transparency, and Increase Contrast.
+struct SBSegmentThumbModifier<S: Shape>: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let active: Bool
+    let hovering: Bool
+    var inToolbar: Bool = false
+    let shape: S
+    let namespace: Namespace.ID?
+    let id: String
+
+    func body(content: Content) -> some View {
+        let useGlass = active && !inToolbar && !reduceTransparency && !SnapshotMode.usesOpaqueFallback
+        if useGlass {
+            let glass = Glass.regular.tint(Color.sbSegmentActive.opacity(0.45)).interactive()
+            if let namespace {
+                content
+                    .glassEffect(glass, in: shape)
+                    .glassEffectID(id, in: namespace)
+                    .overlay {
+                        if contrast == .increased {
+                            shape.stroke(Color.sbWire, lineWidth: 1)
+                        }
+                    }
+            } else {
+                content
+                    .glassEffect(glass, in: shape)
+                    .overlay {
+                        if contrast == .increased {
+                            shape.stroke(Color.sbWire, lineWidth: 1)
+                        }
+                    }
+            }
+        } else {
+            content
+                .background {
+                    if active {
+                        let thumb = shape
+                            .fill(Color.sbSegmentActive)
+                            .overlay {
+                                shape.stroke(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1)
+                            }
+                            .shadow(color: Color.sbControlShadow, radius: 1, y: 0.5)
+                        if let namespace {
+                            thumb.matchedGeometryEffect(id: id, in: namespace)
+                        } else {
+                            thumb
+                        }
+                    } else if hovering {
+                        shape.fill(Color.sbHover)
+                    }
+                }
         }
     }
 }
@@ -453,28 +486,35 @@ struct SBSegmentButton: View {
     let active: Bool
     let action: () -> Void
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
+    @Environment(\.sbSegmentNamespace) private var namespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
-        Button(action: action) {
+        let shape = RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+        Button {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0.02)) {
+                action()
+            }
+        } label: {
             Text(label)
                 .font(SBFont.buttonCompact)
                 .foregroundStyle(active || hovering ? Color.sbInk : Color.sbInk2)
                 .padding(.horizontal, 8)
                 .frame(height: 22)
-                .background(
-                    active ? Color.sbSegmentActive : (hovering ? Color.sbHover : Color.clear),
-                    in: shape
-                )
-                .overlay {
-                    if active {
-                        shape.strokeBorder(Color.sbBorder, lineWidth: 1)
-                    }
-                }
-                .shadow(color: active ? Color.sbControlShadow : .clear, radius: 1, y: 0.5)
+                .modifier(SBSegmentThumbModifier(
+                    active: active,
+                    hovering: hovering,
+                    shape: shape,
+                    namespace: namespace,
+                    id: "sb.segment.active"
+                ))
+                .sbFocusRing(isFocused, in: shape)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -485,6 +525,7 @@ struct SBPillButton<Label: View>: View {
     let action: () -> Void
     @ViewBuilder var label: () -> Label
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         Button(action: action) {
@@ -493,13 +534,19 @@ struct SBPillButton<Label: View>: View {
                 .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
                 .padding(.horizontal, 9)
                 .frame(height: 24)
-                .background(
-                    active ? Color.sbAccentSoft : (hovering ? Color.sbControlHover : Color.sbControlFill),
-                    in: Capsule()
+                .sbGlassSurface(
+                    in: Capsule(),
+                    tint: active ? .sbAccentSoft : nil,
+                    interactive: true,
+                    fallbackFill: active ? .sbAccentSoft : (hovering ? .sbControlHover : .sbControlFill),
+                    fallbackStroke: active ? .sbAccentLine : .sbHairline
                 )
+                .sbFocusRing(isFocused, in: Capsule())
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -546,6 +593,7 @@ struct SBInlineMetaLink: View {
     var isLink: Bool = true
     let action: () -> Void
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         Group {
@@ -553,13 +601,17 @@ struct SBInlineMetaLink: View {
                 Button(action: action) {
                     Text(text)
                         .font(SBFont.monoSmall)
-                        .foregroundStyle(hovering ? Color.sbInk : Color.sbInk2)
-                        .underline(hovering)
+                        .foregroundStyle(hovering || isFocused ? Color.sbInk : Color.sbInk2)
+                        .underline(hovering || isFocused)
                         .lineLimit(1)
                         .truncationMode(truncation)
+                        .padding(.horizontal, isFocused ? 2 : 0)
+                        .sbFocusRing(isFocused, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .focused($isFocused)
+                .focusEffectDisabled()
                 .onHover { hovering = $0 }
             } else {
                 Text(text)
@@ -583,58 +635,132 @@ struct SBMicroChip<Label: View>: View {
     let action: () -> Void
     @ViewBuilder var label: () -> Label
     @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
         Button(action: action) {
             label()
                 .font(SBFont.secondary)
-                .foregroundStyle(hovering ? Color.sbInk : Color.sbInk2)
+                .foregroundStyle(hovering || isFocused ? Color.sbInk : Color.sbInk2)
                 .padding(.horizontal, 6)
                 .frame(height: 20)
                 .background(
                     hovering ? Color.sbControlHover : Color.sbControlFill,
-                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    in: shape
                 )
+                .overlay {
+                    if contrast == .increased {
+                        shape.stroke(Color.sbWire, lineWidth: 1)
+                    }
+                }
+                .sbFocusRing(isFocused, in: shape)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
+        .focusEffectDisabled()
         .onHover { hovering = $0 }
     }
 }
 
-// MARK: - Row & Surface Modifiers
+// MARK: - Liquid Glass Surface Modifiers (Centralized in Theme.swift)
 
-enum SBHighlightState: Equatable {
-    case normal, selected, related, tracedOrigin, traced
+private struct SBGlassSurfaceModifier<S: Shape>: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let shape: S
+    let tint: Color?
+    let interactive: Bool
+    let fallbackFill: Color
+    let fallbackStroke: Color
 
-    var isSelectedStyle: Bool { self == .selected || self == .tracedOrigin }
+    func body(content: Content) -> some View {
+        // AppKit's CPU-only NSView.cacheDisplay cannot rasterize Metal-backed .glassEffect subtrees
+        // (and blanks sibling SwiftUI layers in offscreen capture), so snapshot mode renders the
+        // Reduce Transparency fallback while normal app execution uses live Liquid Glass.
+        if reduceTransparency || SnapshotMode.usesOpaqueFallback {
+            content
+                .background(fallbackFill, in: shape)
+                .overlay {
+                    shape.stroke(contrast == .increased ? Color.sbWire : fallbackStroke, lineWidth: 1)
+                }
+                .clipShape(shape)
+        } else {
+            let base: Glass = {
+                var g = Glass.regular
+                if let tint { g = g.tint(tint) }
+                if interactive { g = g.interactive() }
+                return g
+            }()
+            content
+                .glassEffect(base, in: shape)
+                .overlay {
+                    if contrast == .increased {
+                        shape.stroke(Color.sbWire, lineWidth: 1)
+                    }
+                }
+        }
+    }
 }
 
-extension View {
-    /// Recessed segmented control track matching the Switchboard calm grammar.
-    func sbSegmentedTrack() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-        return self
+private struct SBChromeMaterialModifier: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let fallback: Color
+
+    func body(content: Content) -> some View {
+        if reduceTransparency || contrast == .increased {
+            content.background(fallback)
+        } else {
+            content
+                .background(fallback.opacity(0.64))
+                .background(.bar)
+        }
+    }
+}
+
+private struct SBFocusRingModifier<S: Shape>: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let focused: Bool
+    let shape: S
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if focused {
+                shape.stroke(Color.sbAccent, lineWidth: contrast == .increased ? 2 : 1.5)
+            }
+        }
+    }
+}
+
+private struct SBSegmentedTrackModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(7)), isUniform: true)
+        content
             .padding(2)
             .background(Color.sbSegmentTrack, in: shape)
             .overlay {
-                shape.strokeBorder(Color.sbHairline, lineWidth: 1)
+                shape.stroke(contrast == .increased ? Color.sbWire : Color.sbHairline, lineWidth: 1)
             }
+            .clipShape(shape)
+            .containerShape(.rect(cornerRadius: 7))
     }
+}
 
-    /// Calm box-free row surface for Columns 01, 02, and 03.
-    /// - Resting: transparent (separated from siblings by spacing and faint hairlines).
-    /// - Hover and selection: background fill only (no heavy outline, no red fault fill or left bar).
-    /// - Related Column 02 volume/image for a selected container: soft accent fill only.
-    /// - Active trace: soft accent fill + thin accent left bar.
-    /// - Unused volumes and unused images (`dashedUnused: true`): single calm dashed outline.
-    func sbListRow(
-        dashedUnused: Bool = false,
-        highlight: SBHighlightState,
-        hovering: Bool,
-        verticalPadding: CGFloat = 5
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+private struct SBListRowModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let dashedUnused: Bool
+    let highlight: SBHighlightState
+    let hovering: Bool
+    let focused: Bool
+    let verticalPadding: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(6)), isUniform: true)
         let bg: Color = if highlight == .tracedOrigin {
             .sbAccentSelected
         } else if highlight == .traced || highlight == .related {
@@ -658,12 +784,12 @@ extension View {
             .sbAccent
         } else if highlight == .traced || highlight == .related {
             .sbAccentLine
-        } else if hovering || highlight == .selected {
+        } else if contrast == .increased || hovering || highlight == .selected {
             .sbWire
         } else {
             .sbRail
         }
-        return self
+        content
             .padding(.leading, 9)
             .padding(.trailing, 7)
             .padding(.vertical, verticalPadding)
@@ -676,22 +802,22 @@ extension View {
             .clipShape(shape)
             .overlay {
                 if dashedUnused {
-                    shape.strokeBorder(dashedColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    shape.stroke(dashedColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                } else if contrast == .increased && (highlight.isSelectedStyle || highlight == .traced || highlight == .related) {
+                    shape.stroke(Color.sbAccentLine, lineWidth: 1)
                 }
             }
+            .sbFocusRing(focused, in: shape)
     }
+}
 
-    /// Makes the full bounds of a row (including padding and gaps) tappable while inner Buttons take precedence.
-    func sbRowTap(cornerRadius: CGFloat = 4, _ action: @escaping () -> Void) -> some View {
-        self
-            .contentShape(.rect(cornerRadius: cornerRadius))
-            .onTapGesture(perform: action)
-    }
+private struct SBHostTileModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let highlighted: Bool
 
-    /// Calm host tile in the Host Fabric popover (soft well fill; thin accent bar when highlighted).
-    func sbHostTile(kind: SBIconKind, highlighted: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
-        return self
+    func body(content: Content) -> some View {
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
+        content
             .padding(.horizontal, 10).padding(.vertical, 8)
             .background(highlighted ? Color.sbAccentSoft : Color.sbWell, in: shape)
             .overlay(alignment: .leading) {
@@ -699,7 +825,92 @@ extension View {
                     Rectangle().fill(Color.sbAccent).frame(width: 3)
                 }
             }
+            .overlay {
+                if contrast == .increased {
+                    shape.stroke(highlighted ? Color.sbAccentLine : Color.sbWire, lineWidth: 1)
+                }
+            }
             .clipShape(shape)
+            .containerShape(.rect(cornerRadius: 8))
+    }
+}
+
+// MARK: - Row & Surface Modifiers
+
+enum SBHighlightState: Equatable {
+    case normal, selected, related, tracedOrigin, traced
+
+    var isSelectedStyle: Bool { self == .selected || self == .tracedOrigin }
+}
+
+extension View {
+    /// Draws a visible keyboard focus ring matching the Crisp blue accent (thicker under Increase Contrast).
+    /// Pair it with `.focusEffectDisabled()` on the focusable view so the system does not draw a second ring.
+    func sbFocusRing<S: Shape>(_ focused: Bool, in shape: S) -> some View {
+        modifier(SBFocusRingModifier(focused: focused, shape: shape))
+    }
+
+    /// Applies macOS 27 Liquid Glass on floating/overlay chrome while falling back cleanly to Crisp opaque
+    /// surfaces whenever Reduce Transparency is enabled and reinforcing borders under Increase Contrast.
+    func sbGlassSurface<S: Shape>(
+        in shape: S,
+        tint: Color? = nil,
+        interactive: Bool = false,
+        fallbackFill: Color = .sbSurface,
+        fallbackStroke: Color = .sbBorder
+    ) -> some View {
+        modifier(SBGlassSurfaceModifier(
+            shape: shape,
+            tint: tint,
+            interactive: interactive,
+            fallbackFill: fallbackFill,
+            fallbackStroke: fallbackStroke
+        ))
+    }
+
+    /// Vibrant macOS chrome material composited softly with Crisp palette tokens, falling back to an
+    /// opaque neutral surface whenever Reduce Transparency or Increase Contrast is enabled.
+    func sbChromeMaterial(fallback: Color = .sbWell) -> some View {
+        modifier(SBChromeMaterialModifier(fallback: fallback))
+    }
+
+    /// Recessed segmented control track matching the Switchboard calm grammar with concentric corners.
+    func sbSegmentedTrack() -> some View {
+        modifier(SBSegmentedTrackModifier())
+    }
+
+    /// Calm box-free row surface for Columns 01, 02, and 03 with concentric corner geometry and focus ring.
+    /// - Resting: transparent (separated from siblings by spacing and faint hairlines).
+    /// - Hover and selection: background fill only (no heavy outline, no red fault fill or left bar).
+    /// - Related Column 02 volume/image for a selected container: soft accent fill only.
+    /// - Active trace: soft accent fill + thin accent left bar.
+    /// - Unused volumes and unused images (`dashedUnused: true`): single calm dashed outline.
+    func sbListRow(
+        dashedUnused: Bool = false,
+        highlight: SBHighlightState,
+        hovering: Bool,
+        focused: Bool = false,
+        verticalPadding: CGFloat = 5
+    ) -> some View {
+        modifier(SBListRowModifier(
+            dashedUnused: dashedUnused,
+            highlight: highlight,
+            hovering: hovering,
+            focused: focused,
+            verticalPadding: verticalPadding
+        ))
+    }
+
+    /// Makes the full bounds of a row (including padding and gaps) tappable while inner Buttons take precedence.
+    func sbRowTap(cornerRadius: CGFloat = 6, _ action: @escaping () -> Void) -> some View {
+        self
+            .contentShape(.rect(cornerRadius: cornerRadius))
+            .onTapGesture(perform: action)
+    }
+
+    /// Calm host tile in the Host Fabric popover (soft well fill; thin accent bar when highlighted).
+    func sbHostTile(kind: SBIconKind, highlighted: Bool) -> some View {
+        modifier(SBHostTileModifier(highlighted: highlighted))
     }
 }
 

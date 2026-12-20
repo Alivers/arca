@@ -6,6 +6,7 @@ import HarborCore
 
 struct WorkbenchDeckView: View {
     @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let availableHeight: CGFloat
     @ViewState<SwitchboardResourceID?> private var hoveredTabID: SwitchboardResourceID? = nil
 
@@ -39,7 +40,8 @@ struct WorkbenchDeckView: View {
             }
         }
         .frame(height: deckHeightPx)
-        .background(Color.sbWell)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: store.deckHeight)
+        .sbChromeMaterial(fallback: .sbWell)
         .overlay(alignment: .top) {
             if store.activeTrace == nil {
                 Rectangle().fill(Color.sbDivider).frame(height: 1)
@@ -81,6 +83,7 @@ struct WorkbenchDeckView: View {
                 }
             }
             .scrollIndicators(.never)
+            .scrollEdgeEffectStyle(.soft, for: [.leading, .trailing])
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(alignment: .center, spacing: 4) {
@@ -115,24 +118,21 @@ struct WorkbenchDeckView: View {
 
                 Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14).padding(.horizontal, 2)
 
-                HStack(spacing: 1) {
+                SBSegmentedGroup(spacing: 1) {
                     ForEach(DeckHeight.allCases) { preset in
                         SBSegmentButton(label: preset.rawValue, active: store.deckHeight == preset) {
                             store.deckHeight = preset
                         }
                     }
                 }
-                .sbSegmentedTrack()
             }
             .fixedSize()
         }
         .padding(.trailing, 12)
         .frame(height: 34)
-        .background {
-            Color.sbWell
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(Color.sbDivider).frame(height: 1)
-                }
+        // The whole Deck already sits on `sbChromeMaterial`; a second layer here would tint the tab bar differently.
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.sbDivider).frame(height: 1)
         }
         .onChange(of: store.pinnedTabs) { _, newTabs in
             if let hovered = hoveredTabID, !newTabs.contains(hovered) {
@@ -151,6 +151,8 @@ private struct PinnedTabItem: View {
     let showTrailingDivider: Bool
     let onHoverChanged: (Bool) -> Void
     @ViewState<Bool> private var closeHovering = false
+    @FocusState private var tabFocused: Bool
+    @FocusState private var closeFocused: Bool
 
     private var tagFill: Color {
         if isSelected { return .sbAccentSoft }
@@ -186,23 +188,28 @@ private struct PinnedTabItem: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .focused($tabFocused)
+            .focusEffectDisabled()
             .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             if showClose {
                 Button {
                     store.closePinnedTab(target)
                 } label: {
-                    Text("×")
-                        .font(SBFont.body)
-                        .foregroundStyle(closeHovering ? Color.sbInk : (isSelected || isHovered ? Color.sbInk2 : Color.sbPlaceholder))
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(closeHovering || closeFocused ? Color.sbInk : (isSelected || isHovered ? Color.sbInk2 : Color.sbPlaceholder))
                         .frame(width: 18, height: 18)
                         .background(
                             closeHovering ? Color.sbControlHover : Color.clear,
                             in: RoundedRectangle(cornerRadius: 4, style: .continuous)
                         )
+                        .sbFocusRing(closeFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .focused($closeFocused)
+                .focusEffectDisabled()
                 .onHover { closeHovering = $0 }
                 .padding(.trailing, 6)
                 .accessibilityLabel("Close \(title) tab")
@@ -210,6 +217,7 @@ private struct PinnedTabItem: View {
         }
         .frame(height: 34)
         .background(isSelected ? Color.sbSelected : (isHovered ? Color.sbControlFill : Color.clear))
+        .sbFocusRing(tabFocused, in: RoundedRectangle(cornerRadius: 2, style: .continuous))
         .overlay(alignment: .leading) {
             if isSelected {
                 Rectangle().fill(Color.sbHairline).frame(width: 1)
@@ -336,6 +344,8 @@ private struct ResourceDeckContent: View {
                     HStack(spacing: 4) {
                         Image(systemName: "point.3.connected.trianglepath.dotted")
                             .font(.system(size: 10.5, weight: .semibold))
+                            .symbolRenderingMode(.hierarchical)
+                            .contentTransition(.symbolEffect(.replace))
                             .accessibilityHidden(true)
                         Text("Tracing")
                     }
@@ -358,6 +368,8 @@ private struct ResourceDeckContent: View {
                     HStack(spacing: 4) {
                         Image(systemName: "point.3.connected.trianglepath.dotted")
                             .font(.system(size: 10.5, weight: .medium))
+                            .symbolRenderingMode(.hierarchical)
+                            .contentTransition(.symbolEffect(.replace))
                             .accessibilityHidden(true)
                         Text("Trace")
                     }
@@ -371,7 +383,7 @@ private struct ResourceDeckContent: View {
 
             Spacer(minLength: 4)
 
-            HStack(spacing: 2) {
+            SBSegmentedGroup {
                 ForEach(availableSubTabs) { tab in
                     SBSegmentButton(label: tab.rawValue, active: effectiveSubTab == tab) {
                         store.deckSubTab = tab
@@ -379,8 +391,6 @@ private struct ResourceDeckContent: View {
                     }
                 }
             }
-            .sbSegmentedTrack()
-            .fixedSize()
         }
         .padding(.horizontal, 12)
         .frame(height: 36)
@@ -634,6 +644,7 @@ private struct ResourceDeckContent: View {
 
 private struct DeckLogsAndExecSplit: View {
     @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let target: SwitchboardResourceID
 
     @ViewState<String> private var logText = ""
@@ -645,6 +656,7 @@ private struct DeckLogsAndExecSplit: View {
     @ViewState<String> private var execDraft = ""
     @ViewState<Bool> private var execBusy = false
     @FocusState private var filterFocused: Bool
+    @FocusState private var execFocused: Bool
 
     private static let execOutputEnd = "deck.execOutputEnd"
 
@@ -793,6 +805,7 @@ private struct DeckLogsAndExecSplit: View {
                     .overlay {
                         RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.sbHairline, lineWidth: 1)
                     }
+                    .sbFocusRing(filterFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     Button(followLogs ? "FOLLOW" : "TAIL") { followLogs.toggle() }
                         .buttonStyle(SBButtonStyle(tone: followLogs ? .primary : .normal, compact: true))
                         .help("Toggle streaming follow (--follow)")
@@ -873,7 +886,7 @@ private struct DeckLogsAndExecSplit: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.sbWell)
                     .onChange(of: entries.last?.id) { _, _ in
-                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(Self.execOutputEnd, anchor: .bottom) }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { proxy.scrollTo(Self.execOutputEnd, anchor: .bottom) }
                     }
                     .onChange(of: execBusy) { _, _ in
                         proxy.scrollTo(Self.execOutputEnd, anchor: .bottom)
@@ -916,6 +929,7 @@ private struct DeckLogsAndExecSplit: View {
                     .textFieldStyle(.plain)
                     .font(SBFont.mono)
                     .foregroundStyle(Color.sbInk)
+                    .focused($execFocused)
                     .disabled(execBusy)
                     .onSubmit { runExec(execDraft) }
                     .accessibilityIdentifier("deck.execInput")
@@ -953,7 +967,7 @@ private struct DeckLogsAndExecSplit: View {
                 .padding(.horizontal, 12)
                 .frame(height: 32)
                 .background(Color.sbSurface)
-                .overlay(alignment: .top) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+                .overlay(alignment: .top) { Rectangle().fill(execFocused ? Color.sbAccent : Color.sbHairline).frame(height: execFocused ? 1.5 : 1) }
             } else {
                 HStack(spacing: 6) {
                     Text(execStatus.unavailableMessage)
@@ -1171,6 +1185,7 @@ private struct DeckOverviewPane: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
         }
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .onChange(of: target) { _, _ in showEnvValues = false }
     }
 
@@ -1562,11 +1577,10 @@ private struct DeckInspectPane: View {
                     .truncationMode(.middle)
                 Spacer()
                 if isContainer {
-                    HStack(spacing: 2) {
+                    SBSegmentedGroup {
                         SBSegmentButton(label: "Raw JSON", active: !agentBundle) { agentBundle = false }
                         SBSegmentButton(label: "Agent context", active: agentBundle) { agentBundle = true }
                     }
-                    .sbSegmentedTrack()
                 }
                 searchField(matchCount: matches.count, current: current)
                 Button("Copy JSON") {
@@ -1699,8 +1713,9 @@ private struct DeckInspectPane: View {
         .background(Color.sbSurface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .strokeBorder(searchFocused ? Color.sbAccentLine : Color.sbHairline, lineWidth: 1)
+                .strokeBorder(Color.sbHairline, lineWidth: 1)
         }
+        .sbFocusRing(searchFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         .help("Search JSON (⌘F)")
     }
 
@@ -1815,6 +1830,7 @@ private struct ChangesDeckContent: View {
                     }
                     .padding(.horizontal, 14).padding(.vertical, 6)
                 }
+                .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             }
         }
     }
@@ -2013,6 +2029,7 @@ private struct DiskDeckContent: View {
                 }
                 .padding(.horizontal, 14).padding(.vertical, 12)
             }
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         }
     }
 
@@ -2027,7 +2044,7 @@ private struct DiskDeckContent: View {
         buttonLabel: String,
         action: @escaping () -> Void
     ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text(title).font(SBFont.bodySemibold).foregroundStyle(Color.sbInk).lineLimit(1)
@@ -2068,19 +2085,25 @@ private struct DiskDeckContent: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Color.sbSurface, in: shape)
         .overlay {
-            shape.strokeBorder(
+            shape.stroke(
                 hasReclaimable ? Color.sbBorder : Color.sbHairline,
                 style: hasReclaimable ? StrokeStyle(lineWidth: 1, dash: [4, 3]) : StrokeStyle(lineWidth: 1)
             )
         }
+        .clipShape(shape)
+        .containerShape(.rect(cornerRadius: 8))
     }
 }
 
 // MARK: - Utility Mode 3: New (Run / Pull / Build With Live Exact CLI Preview)
 
 private struct CreateDeckContent: View {
+    private enum Field: Hashable {
+        case image, name, hostPort, containerPort, volume, cpus, memory, env, pullRef, buildFolder, buildCommand
+    }
+
     @Environment(Store.self) private var store
-    @FocusState private var containerPortFocused: Bool
+    @FocusState private var focusedField: Field?
 
     private var runDraft: SwitchboardRunDraft {
         SwitchboardRunDraft(
@@ -2128,14 +2151,13 @@ private struct CreateDeckContent: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                HStack(spacing: 2) {
+                SBSegmentedGroup {
                     ForEach(CreateSubMode.allCases) { mode in
                         SBSegmentButton(label: mode.rawValue, active: store.createSubMode == mode) {
                             store.createSubMode = mode
                         }
                     }
                 }
-                .sbSegmentedTrack()
 
                 Text("Switchboard stays live above while you configure ports, mounts, env & limits")
                     .font(SBFont.secondary)
@@ -2207,13 +2229,17 @@ private struct CreateDeckContent: View {
                         }
                         .padding(11)
                         .frame(width: previewW, alignment: .leading)
-                        .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(Color.sbWell, in: ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.sbHairline, lineWidth: 1)
+                            ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
+                                .stroke(Color.sbHairline, lineWidth: 1)
                         }
+                        .clipShape(ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true))
+                        .containerShape(.rect(cornerRadius: 8))
                     }
                     .padding(.horizontal, 14).padding(.vertical, 10)
                 }
+                .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             }
         }
     }
@@ -2222,19 +2248,22 @@ private struct CreateDeckContent: View {
         @Bindable var bindable = store
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                deckField(label: "Image") {
+                deckField(label: "Image", focused: focusedField == .image) {
                     HStack(spacing: 4) {
                         TextField("Image", text: $bindable.runDraftImage, prompt: Text("nginx:alpine").foregroundStyle(Color.sbPlaceholder))
                             .textFieldStyle(.plain)
                             .font(SBFont.mono)
                             .foregroundStyle(Color.sbInk)
+                            .focused($focusedField, equals: .image)
                         if !store.images.isEmpty {
                             Menu {
                                 ForEach(store.images) { img in
                                     Button(img.reference) { store.runDraftImage = img.reference }
                                 }
                             } label: {
-                                Text("▾").font(SBFont.monoSmall).foregroundStyle(Color.sbInk2)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(Color.sbInk2)
                             }
                             .menuStyle(.button)
                             .buttonStyle(.plain)
@@ -2244,19 +2273,21 @@ private struct CreateDeckContent: View {
                         }
                     }
                 }
-                deckField(label: "Container name") {
+                deckField(label: "Container name", focused: focusedField == .name) {
                     TextField("Container name", text: $bindable.runDraftName, prompt: Text("edge-proxy").foregroundStyle(Color.sbPlaceholder))
                         .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                        .focused($focusedField, equals: .name)
                 }
-                deckField(label: "Host : container port") {
+                deckField(label: "Host : container port", focused: focusedField == .hostPort || focusedField == .containerPort) {
                     HStack(spacing: 4) {
                         TextField("Host port", text: $bindable.runDraftHostPort, prompt: Text("8080").foregroundStyle(Color.sbPlaceholder))
                             .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
                             .multilineTextAlignment(.trailing)
+                            .focused($focusedField, equals: .hostPort)
                         Text(":").font(SBFont.monoMedium).foregroundStyle(Color.sbInk2)
                         TextField("Container port", text: $bindable.runDraftContainerPort, prompt: Text("80").foregroundStyle(Color.sbPlaceholder))
                             .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
-                            .focused($containerPortFocused)
+                            .focused($focusedField, equals: .containerPort)
                             .onSubmit { if validationProblem == nil { submit() } }
                     }
                 }
@@ -2264,49 +2295,55 @@ private struct CreateDeckContent: View {
                 .onAppear {
                     if store.pendingContainerPortFocus {
                         store.pendingContainerPortFocus = false
-                        Task { @MainActor in containerPortFocused = true }
+                        Task { @MainActor in focusedField = .containerPort }
                     }
                 }
                 .onChange(of: store.runContainerPortFocusRequest) { _, _ in
                     store.pendingContainerPortFocus = false
-                    Task { @MainActor in containerPortFocused = true }
+                    Task { @MainActor in focusedField = .containerPort }
                 }
             }
 
             HStack(spacing: 8) {
-                deckField(label: "Volume mount (name:/path:mode)") {
+                deckField(label: "Volume mount (name:/path:mode)", focused: focusedField == .volume) {
                     HStack(spacing: 4) {
                         TextField("Volume mount", text: $bindable.runDraftVolume, prompt: Text("app-config:/etc/app:ro").foregroundStyle(Color.sbPlaceholder))
                             .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                            .focused($focusedField, equals: .volume)
                         if !store.volumes.isEmpty {
                             Menu {
                                 ForEach(store.volumes) { vol in
                                     Button(vol.name) { store.runDraftVolume = "\(vol.name):/data:rw" }
                                 }
                             } label: {
-                                Text("▾").font(SBFont.monoSmall).foregroundStyle(Color.sbInk2)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(Color.sbInk2)
                             }
                             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                             .accessibilityLabel("Choose named volume")
                         }
                     }
                 }
-                deckField(label: "CPUs") {
+                deckField(label: "CPUs", focused: focusedField == .cpus) {
                     TextField("CPUs", text: $bindable.runDraftCPUs, prompt: Text("2").foregroundStyle(Color.sbPlaceholder))
                         .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                        .focused($focusedField, equals: .cpus)
                 }
                 .frame(width: 84)
-                deckField(label: "Memory") {
+                deckField(label: "Memory", focused: focusedField == .memory) {
                     TextField("Memory", text: $bindable.runDraftMemory, prompt: Text("512m").foregroundStyle(Color.sbPlaceholder))
                         .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                        .focused($focusedField, equals: .memory)
                 }
                 .frame(width: 100)
             }
 
             HStack(alignment: .bottom, spacing: 10) {
-                deckField(label: "Environment variables (KEY=VAL, comma-separated)") {
+                deckField(label: "Environment variables (KEY=VAL, comma-separated)", focused: focusedField == .env) {
                     TextField("Environment", text: $bindable.runDraftEnv, prompt: Text("NODE_ENV=development, LOG_LEVEL=debug").foregroundStyle(Color.sbPlaceholder))
                         .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                        .focused($focusedField, equals: .env)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -2329,9 +2366,10 @@ private struct CreateDeckContent: View {
     private func pullFormFields() -> some View {
         @Bindable var bindable = store
         return HStack(alignment: .bottom, spacing: 12) {
-            deckField(label: "OCI image reference") {
+            deckField(label: "OCI image reference", focused: focusedField == .pullRef) {
                 TextField("Image reference", text: $bindable.pullDraftRef, prompt: Text("alpine:3.21").foregroundStyle(Color.sbPlaceholder))
                     .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                    .focused($focusedField, equals: .pullRef)
                     .onSubmit { if validationProblem == nil { submit() } }
             }
             Text("Pulls linux/arm64 into Apple Container using macOS Keychain credentials.")
@@ -2346,10 +2384,11 @@ private struct CreateDeckContent: View {
         let notes = buildDraft.notes
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                deckField(label: "Project folder") {
+                deckField(label: "Project folder", focused: focusedField == .buildFolder) {
                     HStack(spacing: 6) {
                         TextField("Project folder", text: $bindable.buildDraftFolder, prompt: Text("~/code/app").foregroundStyle(Color.sbPlaceholder))
                             .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                            .focused($focusedField, equals: .buildFolder)
                         Button("Choose…") { chooseBuildFolder() }
                             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     }
@@ -2375,11 +2414,12 @@ private struct CreateDeckContent: View {
                     .frame(maxWidth: 200, alignment: .leading)
                 }
             }
-            deckField(label: "Build command (docker build, buildx build or container build; paths are relative to the folder)") {
+            deckField(label: "Build command (docker build, buildx build or container build; paths are relative to the folder)", focused: focusedField == .buildCommand) {
                 TextField("Build command", text: $bindable.buildDraftCommand,
                           prompt: Text(buildDraft.resolvedFolder.isEmpty ? "docker build -t app:dev ." : SwitchboardBuildDraft.defaultCommand(for: buildDraft.resolvedFolder))
                             .foregroundStyle(Color.sbPlaceholder))
                     .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                    .focused($focusedField, equals: .buildCommand)
                     .onSubmit { if validationProblem == nil { submit() } }
             }
             if !notes.isEmpty {
@@ -2407,18 +2447,8 @@ private struct CreateDeckContent: View {
         store.buildDraftCommand = ""
     }
 
-    private func deckField<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1)
-            content()
-                .padding(.horizontal, 8)
-                .frame(height: 27)
-                .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.sbBorder, lineWidth: 1)
-                }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    private func deckField<Content: View>(label: String, focused: Bool, @ViewBuilder content: () -> Content) -> some View {
+        DeckFieldBox(label: label, focused: focused, content: content())
     }
 
     private var readyHint: String {
@@ -2467,5 +2497,29 @@ private struct CreateDeckContent: View {
                 store.showToast(error.localizedDescription)
             }
         }
+    }
+}
+
+private struct DeckFieldBox<Content: View>: View {
+    let label: String
+    let focused: Bool
+    let content: Content
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(5)), isUniform: true)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1)
+            content
+                .padding(.horizontal, 8)
+                .frame(height: 27)
+                .background(Color.sbWell, in: shape)
+                .overlay {
+                    shape.stroke(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1)
+                }
+                .clipShape(shape)
+                .sbFocusRing(focused, in: shape)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -42,6 +42,7 @@ enum SetupStepState { case pending, current, working, done }
 
 struct SetupGuide: View {
     @Environment(Store.self) private var store
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -126,7 +127,7 @@ struct SetupGuide: View {
             Menu("Other options") {
                 if store.homebrew != nil { Button("Install with Homebrew in Terminal") { store.installWithHomebrewInTerminal() } }
                 Link("Open the releases page", destination: InstallerPackage.releasesPage)
-                Button("Use an existing CLI…") { store.present(.settings) }
+                Button("Use an existing CLI…") { openSettings() }
             }
             .fixedSize()
         }
@@ -517,9 +518,10 @@ private struct UpdateCard: View {
     }
 }
 
-/// Settings modal: menu bar extra, notifications, update checks, and container CLI path.
+/// Native macOS Settings window: appearance, menu bar extra, notifications, update checks, and container CLI path.
 struct SettingsView: View {
     @Environment(Store.self) private var store
+    @Environment(\.openWindow) private var openWindow
     @ViewState<RuntimeConfig?> private var draft: RuntimeConfig?
     @AppStorage(Preference.menuBarExtra) private var showMenuBarExtra = true
     @AppStorage(Preference.notifications) private var notify = true
@@ -614,7 +616,7 @@ struct SettingsView: View {
                                 Text("Installing Apple Container…").font(SBFont.bodyMedium)
                                 Spacer()
                                 if let job = store.installJob {
-                                    Button("Show output") { store.present(.output(job)) }
+                                    Button("Show output") { openWindow(id: "main"); store.present(.output(job)) }
                                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                                 }
                             }
