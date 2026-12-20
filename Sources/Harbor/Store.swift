@@ -1260,7 +1260,7 @@ struct SlowRefreshScope: OptionSet {
         var nextMetrics = liveMetrics
         for stat in rows {
             let cpu = stat.cpuPercent
-            let mem = stat.memoryUsageBytes ?? 0
+            let mem = stat.memoryUsageBytes ?? nextMetrics[stat.id]?.memoryBytes ?? 0
             var hist = nextMetrics[stat.id]?.history ?? []
             if let cpu {
                 hist.append(cpu)
