@@ -2666,6 +2666,45 @@ struct SlowRefreshScope: OptionSet {
         let title = references.count == 1 ? "Delete \(references[0])" : "Delete \(references.count) images"
         perform(title, command: config.nativeCommand(["image", "delete"] + references), subject: "prune-images", timeout: 600)
     }
+    /// `arca image slim --all` over the current lists: tagged images holding other platforms' content. Without
+    /// `appRoot` the unpacked snapshots of those platforms are left out of the sizes.
+    func imageSlimPlan(readSnapshots: Bool = false) -> ImageSlimPlan {
+        let appRoot = systemStatus?.appRoot ?? ""
+        var plan = ImageSlimPlan.make(images: images, containers: containers, options: ImageSlimOptions(all: true),
+                                      snapshotBytes: { readSnapshots ? ImageSnapshotSizes.bytes(appRoot: appRoot, digestHex: $0) : nil },
+                                      imageHold: PrunePlan.imageHold(clusters: clusters))
+        plan.unlistedNote = imageWarning
+        return plan
+    }
+    /// Saves each image's kept platform, loads it back under the same tags and prunes, like `arca image slim`.
+    func slimImages(_ plan: ImageSlimPlan, commands: [[String]], folder: URL) {
+        guard !plan.isEmpty, commands.count == 2 * plan.entries.count + 1 else { return }
+        let snapshot = config
+        let title = plan.entries.count == 1 ? "Slim \(plan.entries[0].name)" : "Slim \(plan.entries.count) images"
+        let preview = commands.map(DiskOverview.formatCommand).joined(separator: " && ")
+        run(title, subject: "prune-images", cliPreview: preview) { [self] job in
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: folder) }
+            var failed: [String] = []
+            for (index, entry) in plan.entries.enumerated() {
+                do {
+                    // The tags only move once load succeeds, so a failure leaves the image as it was.
+                    try await stream(snapshot.nativeCommand(commands[2 * index]), into: job, timeout: 3600)
+                    try await stream(snapshot.nativeCommand(commands[2 * index + 1]), into: job, timeout: 3600)
+                } catch {
+                    // A canceled job stops here; what was slimmed so far is pruned only by the next image prune.
+                    if Task.isCancelled { throw error }
+                    failed.append(entry.name)
+                }
+                // Each archive goes as soon as its image is done (`image load --input <archive>`).
+                try? FileManager.default.removeItem(at: URL(fileURLWithPath: commands[2 * index + 1][3]))
+            }
+            if failed.count < plan.entries.count {
+                try await stream(snapshot.nativeCommand(commands[commands.count - 1]), into: job, timeout: 600)
+            }
+            if !failed.isEmpty { throw ArcaError.message("Unchanged: \(DiskOverview.formatItemList(failed)).") }
+        }
+    }
     func pruneImages(all: Bool) {
         perform(all ? "Prune unused images" : "Prune dangling images", command: config.nativeCommand(["image", "prune"] + (all ? ["--all"] : [])), subject: "prune-images", timeout: 600)
     }
