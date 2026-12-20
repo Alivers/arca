@@ -29,8 +29,8 @@ public enum StatsRetention: String, CaseIterable, Identifiable, Codable, Sendabl
 
     public var isEnabled: Bool { self != .off }
 
-    /// Raw 10 s samples are kept for the last 24 hours (so `arca stats` percentiles over a day are exact, ~0.7 MB per
-    /// container-week in total); 1-minute buckets for 24 h; 5-minute buckets for the retention period.
+    /// Raw 10 s samples are kept for the last 24 hours (so `arca stats` percentiles over a day are exact, ~0.9 MB per
+    /// container-week in total, measured by the 7-day probe); 1-minute buckets for 24 h; 5-minute buckets for the retention period.
     public static let rawRetentionSeconds: TimeInterval = 86_400
 
     /// 1-minute rollup buckets are kept for the last 24 hours before rolling up into 5-minute buckets.

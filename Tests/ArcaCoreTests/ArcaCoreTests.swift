@@ -1552,6 +1552,7 @@ final class ArcaCoreTests {
         XCTAssertThrowsError(try route(["stats", "web", "--interval", "1s", "--since", "1h"]))
         XCTAssertThrowsError(try route(["stats", "web", "--since", "soon"]))
         XCTAssertThrowsError(try route(["stats", "web", "--fields", "gpu"]))
+        XCTAssertThrowsError(try route(["stats", "web", "--every", "0.4"]))
         XCTAssertThrowsError(try route(["stats", "web", "--summary", "--format", "xml"]))
         XCTAssertEqual(try route(["stats", "--help"]).route, .text(StatsOptions.usage))
         guard case .usage(let usage) = try route(["usage", "--since", "3d", "--peak", "web"]).route else { return XCTFail("usage") }
@@ -1632,6 +1633,10 @@ final class ArcaCoreTests {
         XCTAssertEqual(rawSummary.line(.netRx)?.avg, 1_000); XCTAssertEqual(rawSummary.line(.pids)?.max, 5)
         let mixed = StatsSummary.make(containerID: "web", rows: rows, fields: [.mem])
         XCTAssertEqual(mixed.tier, .fiveMinute); XCTAssertEqual(mixed.lines.map(\.metric), [.mem]); XCTAssertEqual(mixed.line(.mem)?.max, Double(300 << 20))
+        let summaryCSV = StatsFormatter.summaryCSV([mixed]).split(separator: "\n").map(String.init)
+        XCTAssertEqual(summaryCSV[0], "container,metric,min,avg,max,p95,samples,resolution")
+        XCTAssertTrue(summaryCSV[1].hasPrefix("web,mem,")); XCTAssertTrue(summaryCSV[1].contains(",\(300 << 20),"))
+        XCTAssertFalse(summaryCSV[1].contains("e+")); XCTAssertTrue(summaryCSV[1].hasSuffix(",\(mixed.samples),5-minute averages"))
 
         // Usage lines: the exact cgroup peak wins when larger; savings against the limit.
         let line = try XCTUnwrap(UsageLine.make(summary: rawSummary))
@@ -2530,6 +2535,77 @@ final class ArcaCoreTests {
         await db.record(batch(120, memBase: 100 << 20), runs: ["web": newRun], retention: .sevenDays, now: now.addingTimeInterval(200))
         await db.flush(retention: .sevenDays, now: now.addingTimeInterval(200))
         XCTAssertEqual(StatsHistoryReader(url: dbURL)?.history(containerID: "web", from: now, until: now.addingTimeInterval(300))?.runs, [newRun])
+        #endif
+    }
+
+    /// The owner's database is v4 (app from PR #20 on): v5 must migrate it in place, keep every sample, bucket and
+    /// event, and the read-only reader must work on both versions and while the app writes.
+    func testStatsDatabaseV4ToV5Migration() async throws {
+        #if canImport(SQLite3)
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("arca-v4-v5-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let dbURL = dir.appendingPathComponent("stats.sqlite")
+        let now = Date(timeIntervalSince1970: 1_766_224_800)
+        let t = Int64(now.timeIntervalSince1970)
+
+        var rawHandle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &rawHandle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil), SQLITE_OK)
+        let handle = try XCTUnwrap(rawHandle)
+        let bucketColumns = "container_key INTEGER NOT NULL, t INTEGER NOT NULL, samples INTEGER NOT NULL, cpu_avg_bp INTEGER, cpu_max_bp INTEGER, mem_avg INTEGER NOT NULL, mem_max INTEGER NOT NULL, mem_limit INTEGER, net_rx_bps INTEGER, net_tx_bps INTEGER, blk_read_bps INTEGER, blk_write_bps INTEGER, pids_avg INTEGER, pids_max INTEGER, PRIMARY KEY (container_key, t)"
+        let v4SQL = """
+        PRAGMA auto_vacuum = INCREMENTAL;
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE stats_containers (id INTEGER PRIMARY KEY AUTOINCREMENT, container_id TEXT NOT NULL UNIQUE);
+        CREATE TABLE stats_raw (container_key INTEGER NOT NULL, t INTEGER NOT NULL, cpu_bp INTEGER, mem_bytes INTEGER NOT NULL, mem_limit INTEGER, net_rx INTEGER, net_tx INTEGER, blk_read INTEGER, blk_write INTEGER, pids INTEGER, PRIMARY KEY (container_key, t)) WITHOUT ROWID;
+        CREATE INDEX idx_stats_raw_t ON stats_raw (t);
+        CREATE TABLE stats_1m (\(bucketColumns)) WITHOUT ROWID;
+        CREATE INDEX idx_stats_1m_t ON stats_1m (t);
+        CREATE TABLE stats_5m (\(bucketColumns)) WITHOUT ROWID;
+        CREATE INDEX idx_stats_5m_t ON stats_5m (t);
+        CREATE TABLE stats_events (container_key INTEGER NOT NULL, t INTEGER NOT NULL, kind INTEGER NOT NULL, val INTEGER, dur INTEGER, peak INTEGER, PRIMARY KEY (container_key, t, kind)) WITHOUT ROWID;
+        CREATE INDEX idx_stats_events_t ON stats_events (t);
+        INSERT INTO stats_containers (id, container_id) VALUES (1, 'web'), (2, 'gone');
+        INSERT INTO stats_raw VALUES (1, \(t - 600), 2500, 104857600, 536870912, 10000, 5000, NULL, NULL, 8);
+        INSERT INTO stats_1m VALUES (1, \(t - 7_200), 6, 2000, 3000, 100000000, 120000000, 536870912, 100, 50, NULL, NULL, 8, 9);
+        INSERT INTO stats_5m VALUES (2, \(t - 3 * 86_400), 30, 1000, 4000, 200000000, 300000000, 536870912, NULL, NULL, NULL, NULL, 3, 4);
+        INSERT INTO stats_events VALUES (2, \(t - 3 * 86_400), 1, NULL, NULL, NULL);
+        PRAGMA user_version = 4;
+        """
+        XCTAssertEqual(sqlite3_exec(handle, v4SQL, nil, nil, nil), SQLITE_OK)
+        sqlite3_close_v2(handle)
+
+        // A v4 file (an older Arca still running) reads without stats_runs.
+        let v4Reader = try XCTUnwrap(StatsHistoryReader(url: dbURL))
+        let before = try XCTUnwrap(v4Reader.history(containerID: "web", from: now.addingTimeInterval(-86_400), until: now))
+        XCTAssertEqual(before.runs, []); XCTAssertEqual(before.raw.count, 1); XCTAssertEqual(before.minute.count, 1)
+
+        // The app opens it, migrates to v5 and records, while that reader stays open.
+        let db = StatsDatabase(url: dbURL, flushInterval: 60)
+        let created = now.addingTimeInterval(-3_600)
+        let sample = StatsSample(containerID: "web", timestamp: now.addingTimeInterval(-10), cpuPercent: 10,
+                                 memoryUsageBytes: 110 << 20, memoryLimitBytes: 1 << 29, numProcesses: 8)
+        await db.record([sample], runs: ["web": created], retention: .sevenDays, now: now)
+        await db.flush(retention: .sevenDays, now: now)
+        let counts = await db.tierRowCounts()
+        XCTAssertEqual(counts.raw, 2); XCTAssertEqual(counts.m1, 2); XCTAssertEqual(counts.m5, 1); XCTAssertEqual(counts.containers, 2)
+        let events = await db.eventRowCount()
+        XCTAssertEqual(events, 1)
+
+        var check: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &check, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(check, "PRAGMA user_version;", -1, &stmt, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW); XCTAssertEqual(sqlite3_column_int(stmt, 0), StatsDatabase.schemaVersion)
+        sqlite3_finalize(stmt); sqlite3_close_v2(check)
+
+        // The reader opened on v4 sees the new table and rows on its next read (WAL, no reopen).
+        let after = try XCTUnwrap(v4Reader.history(containerID: "web", from: now.addingTimeInterval(-86_400), until: now))
+        XCTAssertEqual(after.runs, [created]); XCTAssertEqual(after.raw.count, 2)
+        // A deleted container's history stays until it expires.
+        let gone = try XCTUnwrap(v4Reader.history(containerID: "gone", from: now.addingTimeInterval(-4 * 86_400), until: now))
+        XCTAssertEqual(gone.fiveMinute.count, 1)
         #endif
     }
 
@@ -4198,6 +4274,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try await suite.testStatsDatabasePersistence()
         try await suite.testStatsDatabaseSevenDaySizeProbe()
         try await suite.testStatsHistoryReaderAndRuns()
+        try await suite.testStatsDatabaseV4ToV5Migration()
         try suite.testVolumeUsageImageCatalogAndNetworkDetails()
         try suite.testDiskOverviewAndScanner()
         try suite.testResourceEventDetectorEpisodesAndLifecycle()
@@ -4210,6 +4287,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testPreparedStatsSeriesFilteringScalesAndEvents()
         suite.testDeckTabsCloseWhenResourcesAreGone()
         try suite.testLegacyHarborMigration()
-        print("PASS: 65 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
+        print("PASS: 66 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
     }
 }

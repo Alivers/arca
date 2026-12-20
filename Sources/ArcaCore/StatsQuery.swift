@@ -271,6 +271,7 @@ public struct StatsOptions: Equatable, Sendable {
             case "--every":
                 let text = try value(flag, inline)
                 options.every = text == "auto" ? nil : try duration(flag, text)
+                if let every = options.every, every < 1 { throw ArcaError.message("--every is at least 1s.") }
             case "--format":
                 let text = try value(flag, inline).lowercased()
                 guard let format = StatsOutputFormat(rawValue: text) else { throw ArcaError.message("--format is table, csv or json.") }
@@ -749,6 +750,19 @@ public enum StatsFormatter {
             }
         }
         return table(["CONTAINER", "METRIC", "MIN", "AVG", "MAX", "P95", ""], rows, rightAlignFrom: 2)
+    }
+
+    /// `--summary --format csv`: one line per container and metric, numbers as in the row csv (no exponents).
+    public static func summaryCSV(_ summaries: [StatsSummary]) -> String {
+        var lines = ["container,metric,min,avg,max,p95,samples,resolution"]
+        for summary in summaries {
+            for line in summary.lines {
+                lines.append(([csvField(summary.containerID), line.metric.rawValue]
+                    + [line.min, line.avg, line.max, line.p95].map { number($0) }
+                    + [String(summary.samples), summary.tier.label]).joined(separator: ","))
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     public static func summaryJSON(_ summary: StatsSummary, peak: CgroupPeaks?, timeZone: TimeZone = .current) -> [String: Any] {

@@ -260,13 +260,7 @@ func statsHistory(_ options: StatsOptions) async -> Never {
         case .json:
             write(StatsFormatter.json(summaries.map { StatsFormatter.summaryJSON($0, peak: peaks[$0.containerID]) }))
         case .csv:
-            write("container,metric,min,avg,max,p95,resolution")
-            for summary in summaries {
-                for line in summary.lines {
-                    write([summary.containerID, line.metric.rawValue, String(line.min), String(line.avg), String(line.max),
-                           String(line.p95), summary.tier.label].joined(separator: ","))
-                }
-            }
+            write(StatsFormatter.summaryCSV(summaries))
         }
         exit(0)
     }
