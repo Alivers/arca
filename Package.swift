@@ -10,8 +10,12 @@ let package = Package(
         // Arca.app by build-app.sh. Not named `arca`: on a case-insensitive disk that is the app's `Arca`.
         .executable(name: "arca-cli", targets: ["ArcaCLI"])
     ],
+    // The only external package: YAML for compose files (`arca up`). Kept to patch releases of one minor version.
+    dependencies: [
+        .package(url: "https://github.com/jpsim/Yams.git", .upToNextMinor(from: "6.4.1"))
+    ],
     targets: [
-        .target(name: "ArcaCore"),
+        .target(name: "ArcaCore", dependencies: [.product(name: "Yams", package: "Yams")]),
         .executableTarget(name: "Arca", dependencies: ["ArcaCore"]),
         .executableTarget(name: "ArcaCLI", dependencies: ["ArcaCore"]),
         .executableTarget(name: "ArcaChecks", dependencies: ["ArcaCore"], path: "Tests/ArcaCoreTests")
