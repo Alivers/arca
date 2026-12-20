@@ -518,10 +518,10 @@ enum SnapshotSampleData {
 /// Inert verification hook: only active when `HARBOR_SNAPSHOT_DIR` is set in the environment.
 /// - Live mode (`HARBOR_SNAPSHOT_DIR` only): sizes the main window to 1280x800 and 1440x900 in light and dark
 ///   appearances, waits for the first live refresh, writes the four PNGs, and exits.
-/// - Sample mode (`HARBOR_SNAPSHOT_DIR` + `HARBOR_SNAPSHOT_SAMPLE=1`): runs zero `container` commands, renders
-///   populated overview (header issues button + columns + full-width logs deck) at 1440x900 and 1280x800 plus
-///   active trace at 1440x900 in dark and light, writes `switchboard-sample-overview-{dark,light}.png`,
-///   `switchboard-sample-trace-{dark,light}.png`, and `switchboard-sample-overview-1280x800-{dark,light}.png`, and exits.
+/// - Sample mode (`HARBOR_SNAPSHOT_DIR` + `HARBOR_SNAPSHOT_SAMPLE=1`): runs zero `container` commands, writes no
+///   files outside `HARBOR_SNAPSHOT_DIR`, and renders populated overview (`1440x900` & `1280x800`), active trace
+///   (`1440x900`), and Deck Stats tab captures (`std-1h`, `tall-24h` with gap + synced hover crosshair, `tall-7d`,
+///   `min-1h`, `stopped` at `1440x900`, plus `std-1280x800`) in dark and light, then exits.
 private struct SnapshotHookModifier: ViewModifier {
     let store: Store
     @ViewState<Bool> private var started = false
@@ -607,6 +607,49 @@ private struct SnapshotHookModifier: ViewModifier {
         await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-trace-dark.png"))
         await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-trace-light.png"))
 
+        // State 3: Deck Stats tab — running container (web-api) at Std / 1H (1440x900 and 1280x800).
+        store.snapshotStatsHoverFraction = nil
+        store.snapshotStatsRange = .oneHour
+        store.focus(.container("web-api"), subTab: .stats, noTrace: true)
+        store.clearTrace()
+        store.deckHeight = .std
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-std-1h-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-std-1h-light.png"))
+        await capture(window: window, width: 1280, height: 800, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-std-1280x800-dark.png"))
+        await capture(window: window, width: 1280, height: 800, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-std-1280x800-light.png"))
+
+        // State 4: Deck Stats tab — Tall / 24H (2x2 grid, gap in line, synced hover crosshair + tooltip).
+        store.snapshotStatsRange = .twentyFourHours
+        store.snapshotStatsHoverFraction = 0.72
+        store.deckHeight = .tall
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-24h-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-24h-light.png"))
+
+        // State 5: Deck Stats tab — Tall / 7D (2x2 grid with weekday + time x-axis).
+        store.snapshotStatsHoverFraction = nil
+        store.snapshotStatsRange = .sevenDays
+        store.deckHeight = .tall
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-7d-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-tall-7d-light.png"))
+
+        // State 6: Deck Stats tab — Min / 1H.
+        store.snapshotStatsHoverFraction = nil
+        store.snapshotStatsRange = .oneHour
+        store.deckHeight = .min
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-min-1h-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-min-1h-light.png"))
+
+        // State 7: Deck Stats tab — stopped container (db-migrate) at Std showing stored history.
+        store.snapshotStatsHoverFraction = nil
+        store.snapshotStatsRange = .sixHours
+        store.focus(.container("db-migrate"), subTab: .stats, noTrace: true)
+        store.clearTrace()
+        store.deckHeight = .std
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-stopped-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stats-stopped-light.png"))
+
+        store.snapshotStatsRange = nil
+        store.snapshotStatsHoverFraction = nil
         NSApp.terminate(nil)
     }
 

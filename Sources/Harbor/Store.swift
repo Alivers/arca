@@ -276,6 +276,9 @@ struct SlowRefreshScope: OptionSet {
     private(set) var liveMetrics: [String: ContainerMetricSample] = [:]
     private(set) var statsHistoryRevision = 0
     var statsRetention: StatsRetention = Preference.currentStatsRetention
+    /// Snapshot-hook-only overrides for deterministic Stats tab captures (inert outside sample mode).
+    var snapshotStatsRange: StatsTimeRange? = nil
+    var snapshotStatsHoverFraction: Double? = nil
 
     private(set) var imageError: String?
     private(set) var imageWarning: String?

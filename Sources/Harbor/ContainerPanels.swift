@@ -84,9 +84,18 @@ struct ContainerStatsView: View {
     }
 
     private var snappedHoverPoint: StatsChartPoint? {
-        guard let hoveredDate, !activeSeries.points.isEmpty else { return nil }
-        let snapLimit = max(activeSeries.range.gapThresholdSeconds * 0.5, activeSeries.range.duration * 0.015)
-        return StatsHistory.nearestPoint(to: hoveredDate, in: activeSeries.points, maxDistance: snapLimit)
+        guard !activeSeries.points.isEmpty else { return nil }
+        if let hoveredDate {
+            let snapLimit = max(activeSeries.range.gapThresholdSeconds * 0.5, activeSeries.range.duration * 0.015)
+            return StatsHistory.nearestPoint(to: hoveredDate, in: activeSeries.points, maxDistance: snapLimit)
+        }
+        if SnapshotMode.isSampleMode, let frac = store.snapshotStatsHoverFraction {
+            let span = activeSeries.endDate.timeIntervalSince(activeSeries.startDate)
+            let targetDate = activeSeries.startDate.addingTimeInterval(span * frac)
+            let snapLimit = max(activeSeries.range.gapThresholdSeconds * 0.5, activeSeries.range.duration * 0.05)
+            return StatsHistory.nearestPoint(to: targetDate, in: activeSeries.points, maxDistance: snapLimit)
+        }
+        return nil
     }
 
     private var lineWidth: CGFloat { contrast == .increased ? 1.75 : 1.25 }
@@ -126,6 +135,13 @@ struct ContainerStatsView: View {
             retention: store.statsRetention
         )) {
             await refreshHistory()
+        }
+        .onChange(of: store.snapshotStatsRange) { _, overrideRange in
+            guard SnapshotMode.isSampleMode, let overrideRange else { return }
+            userChoseRange = true
+            hoveredDate = nil
+            hoveredChart = nil
+            selectedRange = overrideRange
         }
     }
 
@@ -810,7 +826,8 @@ struct ContainerStatsView: View {
                         }
                     }
 
-                if hoveredChart == kind,
+                let showSnapshotTooltip = SnapshotMode.isSampleMode && store.snapshotStatsHoverFraction != nil && kind == .cpu
+                if (hoveredChart == kind || showSnapshotTooltip),
                    let hp = snappedHoverPoint,
                    let plotFrame = proxy.plotFrame,
                    let xInPlot = proxy.position(forX: hp.timestamp) {
@@ -895,7 +912,10 @@ struct ContainerStatsView: View {
         if Task.isCancelled { return }
         latestRecordedDate = latest
 
-        if !userChoseRange {
+        if SnapshotMode.isSampleMode, let overrideRange = store.snapshotStatsRange {
+            userChoseRange = true
+            selectedRange = overrideRange
+        } else if !userChoseRange {
             if running {
                 selectedRange = .live
             } else if let latest {
