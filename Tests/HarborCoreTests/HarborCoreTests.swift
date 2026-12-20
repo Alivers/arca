@@ -1644,6 +1644,9 @@ final class HarborCoreTests {
         XCTAssertEqual(StatsHistory.formatRate(24_000), "24K/s")
         XCTAssertEqual(StatsHistory.formatCPU(27.4), "27.4%")
         XCTAssertEqual(StatsHistory.formatCPU(184.2), "184%")
+        XCTAssertEqual(StatsStorageSummary(sizeBytes: 1_258_291, containerCount: 9).label, "Stats history: 1.2 MB, 9 containers")
+        XCTAssertEqual(StatsStorageSummary(sizeBytes: 253_952, containerCount: 1).label, "Stats history: 248 KB, 1 container")
+        XCTAssertEqual(StatsStorageSummary(sizeBytes: 0, containerCount: 0).label, "No stored history")
 
         // 8) NativeParser.containers populates numeric cpus and memoryLimitBytes on ContainerDetails
         let ctrJSON = #"[{"configuration":{"id":"api","image":{"reference":"api:dev"},"resources":{"cpus":4,"memoryInBytes":1073741824}},"status":{"state":"running"}}]"#
@@ -1850,10 +1853,14 @@ final class HarborCoreTests {
 
         // 2) Flush and verify persistence by reopening the SQLite file from a new StatsDatabase instance.
         await db.flush(retention: .sevenDays, now: now)
-        let counts = await db.rowCounts()
+        XCTAssertEqual(await db.autoVacuumMode(), 2) // PRAGMA auto_vacuum = INCREMENTAL
+        let counts = await db.tierRowCounts()
         XCTAssertEqual(counts.raw, 11)
-        XCTAssertGreaterThan(counts.buckets, 0)
-        XCTAssertGreaterThan(await db.databaseSizeBytes(), 0)
+        XCTAssertGreaterThan(counts.m1, 0)
+        XCTAssertEqual(counts.containers, 2)
+        let summary = await db.storageSummary()
+        XCTAssertGreaterThan(summary.sizeBytes, 0)
+        XCTAssertEqual(summary.containerCount, 2)
 
         let reopened = StatsDatabase(url: dbURL, flushInterval: 60)
         let reopened1H = await reopened.query(containerID: "web-api", range: .oneHour, now: now)
@@ -1887,31 +1894,115 @@ final class HarborCoreTests {
         let recentRaw = await reopened.recentRawSamples(containerID: "tail-test", within: 300, now: Date(timeIntervalSince1970: Double(strideBase) + 180))
         XCTAssertEqual(recentRaw.count, 3)
 
-        // 4) Old samples (2 days ago) survive 7D retention, age out under 1D retention, and raw > 1h ages out while 1m stays.
+        // 4) Old samples (2 days ago) roll up into the 5-minute tier on prune, survive 7D retention, and age out under 1D retention.
         let twoDaysAgo = now.addingTimeInterval(-2 * 86_400)
         await reopened.record([
             StatsSample(containerID: "web-api", timestamp: twoDaysAgo, cpuPercent: 88, memoryUsageBytes: 210_000_000, numProcesses: 19)
         ], retention: .sevenDays, now: now)
-        await reopened.flush(retention: .sevenDays, now: now)
+        await reopened.applyRetention(.sevenDays, now: now)
 
+        let afterTierCounts = await reopened.tierRowCounts()
+        XCTAssertGreaterThan(afterTierCounts.m5, 0)
         let weekSeries = await reopened.query(containerID: "web-api", range: .sevenDays, now: now)
         XCTAssertEqual(weekSeries.cpuPeak, 88)
         XCTAssertTrue(weekSeries.hasGaps) // 2-day gap between twoDaysAgo and baseMinute
         XCTAssertTrue(weekSeries.points.count <= StatsTimeRange.sevenDays.maxPoints)
 
-        // Switching to 1-day retention prunes the 2-day-old bucket while keeping recent data.
+        // Switching to 1-day retention prunes the 2-day-old 5m bucket while keeping recent data.
         await reopened.applyRetention(.oneDay, now: now)
+        let afterPruneCounts = await reopened.tierRowCounts()
+        XCTAssertEqual(afterPruneCounts.m5, 0)
         let afterPrune7D = await reopened.query(containerID: "web-api", range: .sevenDays, now: now)
         XCTAssertLessThan(afterPrune7D.cpuPeak ?? 0, 80)
         XCTAssertFalse(afterPrune7D.isEmpty)
 
-        // 4) Clear stats history empties raw & rollup tables cleanly.
+        // 5) Clear stats history empties all tiers and container lookup table cleanly.
         await reopened.clearAll()
-        let clearedCounts = await reopened.rowCounts()
+        let clearedCounts = await reopened.tierRowCounts()
         XCTAssertEqual(clearedCounts.raw, 0)
-        XCTAssertEqual(clearedCounts.buckets, 0)
+        XCTAssertEqual(clearedCounts.m1, 0)
+        XCTAssertEqual(clearedCounts.m5, 0)
+        XCTAssertEqual(clearedCounts.containers, 0)
         XCTAssertTrue(await reopened.query(containerID: "web-api", range: .oneHour, now: now).isEmpty)
         XCTAssertNil(await reopened.latestTimestamp(containerID: "web-api"))
+        #endif
+    }
+
+    func testStatsDatabaseSevenDaySizeProbe() async throws {
+        #if canImport(SQLite3)
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("harbor-stats-7d-probe-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let dbURL = tempDir.appendingPathComponent("stats.sqlite")
+        let db = StatsDatabase(url: dbURL, flushInterval: 60, maxBufferedSamples: 500)
+
+        // Simulate 7 full days (168 hours = 60,480 samples at 10 s cadence) for one container
+        // through the real batched flush + hourly 1m->5m rollup + prune + incremental_vacuum + WAL checkpoint path.
+        let startEpoch: Int64 = 1_760_000_000 - (1_760_000_000 % 300) // 5-minute aligned
+        let totalHours = 7 * 24
+        var netRx: UInt64 = 0
+        var netTx: UInt64 = 0
+        var blkRead: UInt64 = 0
+        var blkWrite: UInt64 = 0
+
+        for hour in 0..<totalHours {
+            // Flush in 10-minute (60-sample) batches, triggering hourly rollup+prune+incremental_vacuum each simulated hour.
+            for chunk in 0..<6 {
+                var batch: [StatsSample] = []
+                batch.reserveCapacity(60)
+                let baseSec = startEpoch + Int64(hour) * 3_600 + Int64(chunk) * 600
+                for step in 0..<60 {
+                    let sec = baseSec + Int64(step) * 10
+                    let idx = hour * 360 + chunk * 60 + step
+                    let cpu = 18.5 + Double((idx * 17) % 65) + Double(idx % 9) * 0.25
+                    let mem = UInt64(180_000_000 + ((idx * 131_071) % 90_000_000))
+                    netRx &+= UInt64(40_000 + (idx % 23) * 4_000)
+                    netTx &+= UInt64(15_000 + (idx % 19) * 2_000)
+                    blkRead &+= UInt64(8_192 + (idx % 7) * 4_096)
+                    blkWrite &+= UInt64(4_096 + (idx % 5) * 2_048)
+                    let pids = UInt64(12 + (idx % 11))
+                    batch.append(StatsSample(
+                        containerID: "web-api",
+                        timestamp: Date(timeIntervalSince1970: TimeInterval(sec)),
+                        cpuPercent: cpu,
+                        memoryUsageBytes: mem,
+                        memoryLimitBytes: 536_870_912,
+                        networkRxBytes: netRx,
+                        networkTxBytes: netTx,
+                        blockReadBytes: blkRead,
+                        blockWriteBytes: blkWrite,
+                        numProcesses: pids
+                    ))
+                }
+                let batchNow = Date(timeIntervalSince1970: TimeInterval(baseSec + 590))
+                await db.record(batch, retention: .sevenDays, now: batchNow)
+                await db.flush(retention: .sevenDays, now: batchNow)
+            }
+        }
+
+        let endDate = Date(timeIntervalSince1970: TimeInterval(startEpoch + Int64(totalHours) * 3_600))
+        await db.applyRetention(.sevenDays, now: endDate)
+
+        let counts = await db.tierRowCounts()
+        let summary = await db.storageSummary()
+        print("PROBE: 7d@10s (1 container, 60,480 samples) -> \(summary.label) (\(summary.sizeBytes) bytes; raw=\(counts.raw), 1m=\(counts.m1), 5m=\(counts.m5))")
+
+        XCTAssertEqual(counts.containers, 1)
+        XCTAssertTrue((350...370).contains(counts.raw))
+        XCTAssertTrue((1_420...1_450).contains(counts.m1))
+        XCTAssertTrue((1_720...1_740).contains(counts.m5))
+        // Target: well under 1 MB per container-week.
+        XCTAssertLessThan(summary.sizeBytes, 1_000_000)
+
+        // All four history ranges query cleanly across raw / 1m / 5m tiers with <= maxPoints and zero gaps.
+        for range in StatsTimeRange.historyRanges {
+            let series = await db.query(containerID: "web-api", range: range, now: endDate)
+            XCTAssertFalse(series.isEmpty)
+            XCTAssertTrue(series.points.count <= range.maxPoints)
+            XCTAssertFalse(series.hasGaps)
+        }
         #endif
     }
 }
@@ -1991,6 +2082,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try await suite.testStatsSourceAbstraction()
         try await suite.testXPCStatsDecodingDeltaMathAndFallback()
         try await suite.testStatsDatabasePersistence()
-        print("PASS: 49 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL stats persistence")
+        try await suite.testStatsDatabaseSevenDaySizeProbe()
+        print("PASS: 50 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe")
     }
 }

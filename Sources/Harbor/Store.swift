@@ -1228,9 +1228,9 @@ struct SlowRefreshScope: OptionSet {
         showToast("Cleared stats history")
     }
 
-    func statsDatabaseSizeBytes() async -> Int64 {
-        guard let statsDatabase else { return 0 }
-        return await statsDatabase.databaseSizeBytes()
+    func statsStorageSummary() async -> StatsStorageSummary {
+        guard let statsDatabase else { return StatsStorageSummary() }
+        return await statsDatabase.storageSummary()
     }
 
     func queryStatsHistory(

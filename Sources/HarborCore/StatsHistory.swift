@@ -29,13 +29,19 @@ public enum StatsRetention: String, CaseIterable, Identifiable, Codable, Sendabl
 
     public var isEnabled: Bool { self != .off }
 
-    /// Raw 10 s samples are kept for the last hour; older history uses 1-minute rollup buckets.
+    /// Raw 10 s samples are kept for the last hour; 1-minute buckets for 24 h; 5-minute buckets for the retention period.
     public static let rawRetentionSeconds: TimeInterval = 3_600
+
+    /// 1-minute rollup buckets are kept for the last 24 hours before rolling up into 5-minute buckets.
+    public static let minuteTierRetentionSeconds: TimeInterval = 86_400
+
+    /// Stride in seconds for the coarse tier beyond 24 hours.
+    public static let fiveMinuteStrideSeconds: Int64 = 300
 
     /// Retention pruning runs at most once per hour during normal operation.
     public static let pruneIntervalSeconds: TimeInterval = 3_600
 
-    /// Retention duration for 1-minute rollup buckets.
+    /// Retention duration for rolled-up history buckets.
     public var rollupRetentionSeconds: TimeInterval {
         TimeInterval(days) * 86_400
     }
@@ -45,7 +51,13 @@ public enum StatsRetention: String, CaseIterable, Identifiable, Codable, Sendabl
         now.addingTimeInterval(-Self.rawRetentionSeconds)
     }
 
-    /// Timestamp before which 1-minute rollup buckets can be pruned.
+    /// Timestamp before which 1-minute buckets roll up into 5-minute buckets (5-minute aligned).
+    public func minuteTierCutoffEpoch(now: Date = Date()) -> Int64 {
+        let raw = Int64(floor(now.addingTimeInterval(-Self.minuteTierRetentionSeconds).timeIntervalSince1970))
+        return (raw / Self.fiveMinuteStrideSeconds) * Self.fiveMinuteStrideSeconds
+    }
+
+    /// Timestamp before which rolled-up buckets can be pruned.
     public func rollupCutoff(now: Date = Date()) -> Date {
         now.addingTimeInterval(-rollupRetentionSeconds)
     }
@@ -347,6 +359,34 @@ public struct StatsSeries: Equatable, Sendable {
             startDate: now.addingTimeInterval(-range.duration),
             endDate: now
         )
+    }
+}
+
+/// Disk footprint and container count summary for Settings.
+public struct StatsStorageSummary: Equatable, Sendable {
+    public var sizeBytes: Int64
+    public var containerCount: Int
+
+    public init(sizeBytes: Int64 = 0, containerCount: Int = 0) {
+        self.sizeBytes = max(0, sizeBytes)
+        self.containerCount = max(0, containerCount)
+    }
+
+    public var isEmpty: Bool { containerCount == 0 }
+
+    /// Human-readable Settings readout, e.g. `"Stats history: 1.2 MB, 9 containers"`.
+    public var label: String {
+        guard containerCount > 0 else { return "No stored history" }
+        let unit = containerCount == 1 ? "container" : "containers"
+        return "Stats history: \(Self.formatSize(sizeBytes)), \(containerCount) \(unit)"
+    }
+
+    public static func formatSize(_ bytes: Int64) -> String {
+        if bytes <= 0 { return "0 B" }
+        let d = Double(bytes)
+        if d >= 1_048_576 { return String(format: "%.1f MB", d / 1_048_576) }
+        if d >= 1_024 { return "\(Int((d / 1_024).rounded())) KB" }
+        return "\(bytes) B"
     }
 }
 

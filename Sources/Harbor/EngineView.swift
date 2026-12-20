@@ -695,7 +695,7 @@ private struct PathField: View {
 private struct StatsHistorySection: View {
     @Environment(Store.self) private var store
     @AppStorage(Preference.statsRetention) private var retentionRaw = StatsRetention.sevenDays.rawValue
-    @ViewState<Int64> private var storedBytes: Int64 = 0
+    @ViewState<StatsStorageSummary> private var storageSummary = StatsStorageSummary()
     @ViewState<Bool> private var confirmClear = false
     @ViewState<Bool> private var clearing = false
 
@@ -706,7 +706,7 @@ private struct StatsHistorySection: View {
     var body: some View {
         SBFormSection(
             title: "Stats history",
-            footer: "Sampled every 10 s while Harbor is running (including in menu-bar background mode). Raw samples keep 1 hour; older data is rolled up into 1-minute buckets."
+            footer: "Sampled every 10 s while Harbor is running (including in menu-bar background mode). Keeps 10 s samples for 1 hour, 1-minute buckets for 24 hours, and 5-minute buckets for the retention period."
         ) {
             HStack {
                 Text("Keep stats history").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
@@ -722,12 +722,9 @@ private struct StatsHistorySection: View {
             }
             Rectangle().fill(Color.sbHairline).frame(height: 1)
             HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Stored history").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
-                    Text(storedBytes > 0 ? "\(SystemDiskUsage.formatCompact(storedBytes)) on disk" : "No stored history")
-                        .font(SBFont.secondary)
-                        .foregroundStyle(Color.sbInk2)
-                }
+                Text(storageSummary.label)
+                    .font(SBFont.secondary)
+                    .foregroundStyle(Color.sbInk2)
                 Spacer()
                 Button(clearing ? "Clearing…" : "Clear stats history") {
                     confirmClear = true
@@ -737,7 +734,7 @@ private struct StatsHistorySection: View {
             }
         }
         .task(id: store.statsHistoryRevision) {
-            storedBytes = await store.statsDatabaseSizeBytes()
+            storageSummary = await store.statsStorageSummary()
         }
         .alert("Clear stats history?", isPresented: $confirmClear) {
             Button("Cancel", role: .cancel) {}
@@ -746,7 +743,7 @@ private struct StatsHistorySection: View {
                 clearing = true
                 Task {
                     await store.clearStatsHistory()
-                    storedBytes = await store.statsDatabaseSizeBytes()
+                    storageSummary = await store.statsStorageSummary()
                     clearing = false
                 }
             }
