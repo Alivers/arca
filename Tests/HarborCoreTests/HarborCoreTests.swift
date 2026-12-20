@@ -1506,7 +1506,6 @@ final class HarborCoreTests {
         XCTAssertEqual(bucket.memoryLimitBytes, 512_000_000)
         // First rate: (16000-10000)/6 = 1000, second rate: (28000-16000)/6 = 2000 -> avg 1500, max 2000
         XCTAssertEqual(bucket.netRxRateAvg, 1_500)
-        XCTAssertEqual(bucket.netRxRateMax, 2_000)
         XCTAssertEqual(bucket.netTxRateAvg, 500)
         XCTAssertEqual(bucket.blockReadRateAvg, 750)
         XCTAssertEqual(bucket.blockWriteRateAvg, 500)

@@ -864,8 +864,6 @@ public final class StatsDatabase: @unchecked Sendable {
 
         var rows: [StatsMinuteBucket] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            let rxAvg = readOptionalDouble(stmt, index: 7)
-            let txAvg = readOptionalDouble(stmt, index: 8)
             rows.append(StatsMinuteBucket(
                 containerID: containerID,
                 bucketStart: sqlite3_column_int64(stmt, 0),
@@ -875,10 +873,8 @@ public final class StatsDatabase: @unchecked Sendable {
                 memoryAvgBytes: UInt64(max(0, sqlite3_column_int64(stmt, 4))),
                 memoryMaxBytes: UInt64(max(0, sqlite3_column_int64(stmt, 5))),
                 memoryLimitBytes: readOptionalUInt64(stmt, index: 6),
-                netRxRateAvg: rxAvg,
-                netRxRateMax: rxAvg,
-                netTxRateAvg: txAvg,
-                netTxRateMax: txAvg,
+                netRxRateAvg: readOptionalDouble(stmt, index: 7),
+                netTxRateAvg: readOptionalDouble(stmt, index: 8),
                 blockReadRateAvg: readOptionalDouble(stmt, index: 9),
                 blockWriteRateAvg: readOptionalDouble(stmt, index: 10),
                 pidsAvg: readOptionalDouble(stmt, index: 11),
@@ -898,8 +894,6 @@ public final class StatsDatabase: @unchecked Sendable {
 
         var rows: [StatsMinuteBucket] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            let rxAvg = readOptionalInt64AsDouble(stmt, index: 7)
-            let txAvg = readOptionalInt64AsDouble(stmt, index: 8)
             rows.append(StatsMinuteBucket(
                 containerID: containerID,
                 bucketStart: sqlite3_column_int64(stmt, 0),
@@ -909,10 +903,8 @@ public final class StatsDatabase: @unchecked Sendable {
                 memoryAvgBytes: UInt64(max(0, sqlite3_column_int64(stmt, 4))),
                 memoryMaxBytes: UInt64(max(0, sqlite3_column_int64(stmt, 5))),
                 memoryLimitBytes: readOptionalUInt64(stmt, index: 6),
-                netRxRateAvg: rxAvg,
-                netRxRateMax: rxAvg,
-                netTxRateAvg: txAvg,
-                netTxRateMax: txAvg,
+                netRxRateAvg: readOptionalInt64AsDouble(stmt, index: 7),
+                netTxRateAvg: readOptionalInt64AsDouble(stmt, index: 8),
                 blockReadRateAvg: readOptionalInt64AsDouble(stmt, index: 9),
                 blockWriteRateAvg: readOptionalInt64AsDouble(stmt, index: 10),
                 pidsAvg: readOptionalInt64AsDouble(stmt, index: 11),
