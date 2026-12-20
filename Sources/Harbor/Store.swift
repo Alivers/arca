@@ -1443,11 +1443,8 @@ struct SlowRefreshScope: OptionSet {
     }
 
     private func rebuildTopology() {
-        var subnets: [String: String] = [:]
-        for net in networks where !net.subnet.isEmpty { subnets[net.name] = net.subnet }
         let next = TopologyGraph.build(
             containers: containers,
-            networkSubnets: subnets,
             markedAgentIDs: markedAgentIDs,
             takenOverIDs: takenOverIDs,
             snapshots: takeoverSnapshots

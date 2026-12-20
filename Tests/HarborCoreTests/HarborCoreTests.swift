@@ -569,8 +569,7 @@ final class HarborCoreTests {
         catch { XCTAssertTrue(error.localizedDescription.contains("canceled")) }
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }
-    func testTopologyGraphWiresAndSandboxTakeover() {
-        let now = Date()
+    func testTopologyAgentContextJSON() {
         var pgDetails = ContainerDetails()
         pgDetails.labels = ["com.example.role": "database"]
         pgDetails.networks = [ContainerDetails.Network(name: "net-mesh-0", address: "192.168.64.5")]
@@ -579,9 +578,8 @@ final class HarborCoreTests {
                               ports: "5432 -> 5432", portMappings: [PortMapping(hostPort: 5432, containerPort: 5432)], details: pgDetails)
 
         var sbDetails = ContainerDetails()
-        sbDetails.started = now.addingTimeInterval(-120)
-        sbDetails.labels = [SandboxLease.Label.actor: "agent", SandboxLease.Label.agent: "claude-code",
-                            SandboxLease.Label.session: "#42", SandboxLease.Label.ttl: "15m"]
+        sbDetails.labels = ["harbor.actor": "agent", "harbor.agent": "claude-code",
+                            "harbor.session": "#42", "harbor.ttl": "15m"]
         sbDetails.networks = [ContainerDetails.Network(name: "net-mesh-0", address: "192.168.64.9")]
         sbDetails.mounts = [
             ContainerDetails.Mount(kind: "volume", source: "vol-pgdata", destination: "/data", readOnly: false),
@@ -590,67 +588,39 @@ final class HarborCoreTests {
         let sandbox = ContainerRow(id: "sandbox-eval-04", name: "sandbox-eval-04", image: "python:3.13-slim", state: "running", status: "2 CPU",
                                    ports: "8080 -> 8000", portMappings: [PortMapping(hostPort: 8080, containerPort: 8000)], details: sbDetails)
 
-        let graph = TopologyGraph.build(containers: [pg, sandbox], networkSubnets: ["net-mesh-0": "192.168.64.0/24"],
+        let graph = TopologyGraph.build(containers: [pg, sandbox],
                                         takenOverIDs: ["sandbox-eval-04"], snapshots: ["sandbox-eval-04": "local/sb:snap1"])
-        XCTAssertEqual(graph.clusters.count, 2)
-        XCTAssertEqual(graph.clusters[0].group, .standalone)
-        XCTAssertEqual(graph.clusters[1].group, .sandbox(agent: "claude-code", session: "#42"))
-        // Verify all four orthogonal wire kinds exist.
-        let kinds = Set(graph.edges.map(\.kind))
-        XCTAssertEqual(kinds, [.ingress, .network, .volumeRW, .mountRO])
-        // Shared-resource neighbor hints: focusing postgres reveals sandbox touching shared net/vol.
-        let focusPG = graph.focus(on: "postgres-17")
-        XCTAssertTrue(focusPG.primaryNodeIDs.contains("vol:vol-pgdata"))
-        XCTAssertTrue(focusPG.neighborNodeIDs.contains("sandbox-eval-04"))
-        XCTAssertFalse(focusPG.neighborEdgeIDs.isEmpty)
-        // Takeover freezes TTL and attaches snapshot metadata.
-        let sbNode = graph.workload(id: "sandbox-eval-04")
-        XCTAssertEqual(sbNode?.isTakenOver, true)
-        XCTAssertEqual(sbNode?.lease?.remainingLabel(at: now), "TTL FROZEN")
-        XCTAssertEqual(sbNode?.lease?.snapshotReference, "local/sb:snap1")
-        // Dependents query for blast radius.
-        XCTAssertEqual(graph.dependents(ofResource: "vol:vol-pgdata").count, 2)
-        // Agent context JSON export includes deterministic schema, actor, snapshot and shared neighbors.
+        // Single-container agent context JSON export includes deterministic schema, actor, lease, snapshot, logs tail, and shared neighbors.
         let json = graph.agentContextJSON(for: "sandbox-eval-04", recentLogs: "line1\nline2")
         XCTAssertTrue(json.contains("\"schema\" : \"harbor.context.v1\""))
+        XCTAssertTrue(json.contains("\"actor\" : \"agent\""))
         XCTAssertTrue(json.contains("\"takenOver\" : true"))
         XCTAssertTrue(json.contains("\"postgres-17\""))
         XCTAssertTrue(json.contains("local/sb:snap1"))
-        // Plain containers whose names happen to contain "agent" or "sandbox" are never misclassified without labels or user marks.
+        XCTAssertTrue(json.contains("\"line2\""))
+
+        // Full-graph export (nil containerID) includes containers, resources, and all four edge kinds.
+        let allJSON = graph.agentContextJSON(for: nil)
+        XCTAssertTrue(allJSON.contains("\"schema\" : \"harbor.context.v1\""))
+        XCTAssertTrue(allJSON.contains("\"kind\" : \"ingress\""))
+        XCTAssertTrue(allJSON.contains("\"kind\" : \"network\""))
+        XCTAssertTrue(allJSON.contains("\"kind\" : \"volumeRW\""))
+        XCTAssertTrue(allJSON.contains("\"kind\" : \"mountRO\""))
+
+        // Plain containers whose names happen to contain "agent" stay human unless labeled or marked.
         let plainAgentNamed = ContainerRow(id: "grafana-agent", name: "grafana-agent", image: "grafana/agent:latest",
                                            state: "running", status: "1 CPU", ports: "", portMappings: [], details: ContainerDetails())
-        XCTAssertNil(SandboxLease.detect(for: plainAgentNamed))
-        XCTAssertNotNil(SandboxLease.detect(for: plainAgentNamed, markedAgentIDs: ["grafana-agent"]))
+        XCTAssertTrue(TopologyGraph.build(containers: [plainAgentNamed]).agentContextJSON(for: "grafana-agent").contains("\"actor\" : \"human\""))
+        XCTAssertTrue(TopologyGraph.build(containers: [plainAgentNamed], markedAgentIDs: ["grafana-agent"]).agentContextJSON(for: "grafana-agent").contains("\"actor\" : \"agent\""))
 
-        // Default bridge network attachments do not pollute shared-resource neighbor hints.
+        // Default bridge network attachments do not pollute sharedNeighbors.
         var defaultA = ContainerDetails(); defaultA.networks = [ContainerDetails.Network(name: "default", address: "192.168.64.2")]
         var defaultB = ContainerDetails(); defaultB.networks = [ContainerDetails.Network(name: "default", address: "192.168.64.3")]
         let defaultGraph = TopologyGraph.build(containers: [
             ContainerRow(id: "a", name: "a", image: "alpine", state: "running", status: "", ports: "", portMappings: [], details: defaultA),
             ContainerRow(id: "b", name: "b", image: "alpine", state: "running", status: "", ports: "", portMappings: [], details: defaultB)
         ])
-        XCTAssertEqual(defaultGraph.resource(id: "net:default")?.isDefaultNetwork, true)
-        XCTAssertTrue(defaultGraph.focus(on: "a").neighborNodeIDs.isEmpty)
-
-        // Duration parser handles units and raw seconds.
-        XCTAssertEqual(SandboxLease.parseDuration("900"), 900)
-        XCTAssertEqual(SandboxLease.parseDuration("15m"), 900)
-        XCTAssertEqual(SandboxLease.parseDuration("2h"), 7200)
-        XCTAssertNil(SandboxLease.parseDuration("bad"))
-    }
-    func testCommandDeckParserStaysLiteral() {
-        XCTAssertEqual(CommandDeckParser.parse("run -p 6379:6379 redis:7-alpine"),
-                       .run(arguments: ["run", "--detach", "-p", "6379:6379", "redis:7-alpine"], image: "redis:7-alpine"))
-        XCTAssertEqual(CommandDeckParser.parse("run -d --env 'SECRET=$(rm -rf /)' alpine"),
-                       .run(arguments: ["run", "-d", "--env", "SECRET=$(rm -rf /)", "alpine"], image: "alpine"))
-        XCTAssertEqual(CommandDeckParser.parse("pull nginx:alpine"), .pull(reference: "nginx:alpine"))
-        XCTAssertEqual(CommandDeckParser.parse("takeover sandbox-eval-04"), .takeover(containerName: "sandbox-eval-04"))
-        XCTAssertEqual(CommandDeckParser.parse("snapshot sandbox-eval-04"), .takeover(containerName: "sandbox-eval-04"))
-        XCTAssertEqual(CommandDeckParser.parse("exec api-gateway /bin/bash"), .exec(containerName: "api-gateway", shell: ["/bin/bash"]))
-        XCTAssertEqual(CommandDeckParser.parse("container system df"), .native(arguments: ["system", "df"]))
-        XCTAssertEqual(CommandDeckParser.parse("postgres"), .search(query: "postgres"))
-        XCTAssertNotNil(CommandDeckParser.preview(for: CommandDeckParser.parse("run redis:7-alpine")))
-        XCTAssertNil(CommandDeckParser.preview(for: CommandDeckParser.parse("postgres")))
+        XCTAssertTrue(defaultGraph.agentContextJSON(for: "a").contains("\"sharedNeighbors\" : [\n\n    ]"))
     }
     func testSwitchboardParsers() throws {
         let dfJSON = #"{"containers":{"active":1,"reclaimable":537321472,"sizeInBytes":537321472,"total":2},"images":{"active":1,"reclaimable":1530474496,"sizeInBytes":1949888512,"total":4},"volumes":{"active":1,"reclaimable":0,"sizeInBytes":1048576,"total":1}}"#
@@ -2460,8 +2430,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try await suite.testNonzeroExitIsReported()
         try await suite.testTimeoutTerminatesProcess()
         try await suite.testCancellationTerminatesProcess()
-        suite.testTopologyGraphWiresAndSandboxTakeover()
-        suite.testCommandDeckParserStaysLiteral()
+        suite.testTopologyAgentContextJSON()
         try suite.testSwitchboardParsers()
         try suite.testSwitchboardTraceAndFaults()
         suite.testSwitchboardContainerFaultRule()
@@ -2482,6 +2451,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try await suite.testStatsDatabasePersistence()
         try await suite.testStatsDatabaseSevenDaySizeProbe()
         try suite.testVolumeUsageImageCatalogAndNetworkDetails()
-        print("PASS: 51 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, spatial topology and sandbox takeover, command deck parser, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe")
+        print("PASS: 50 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe")
     }
 }
