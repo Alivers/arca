@@ -194,9 +194,16 @@ extension Store {
     }
 }
 
-/// The optional Terminal `docker` (`DockerCommand`): a `docker` link to the `arca-docker` helper inside
-/// Arca.app, made and removed with FileManager (no shell). Arca never replaces a `docker` that isn't its own.
-enum DockerHelperLink {
+/// Arca's Terminal commands: `arca` and the optional `docker` (`DockerCommand`), both links to the `arca-cli`
+/// executable inside Arca.app, made and removed with FileManager (no shell). Arca never replaces a command of
+/// the same name that isn't its own.
+struct TerminalLink {
+    /// The command name the link adds to PATH.
+    let name: String
+
+    static let arca = TerminalLink(name: ArcaCLI.name)
+    static let docker = TerminalLink(name: "docker")
+
     static var helper: String { Bundle.main.bundlePath + "/Contents/MacOS/" + DockerCommand.helperName }
     static var helperExists: Bool { FileManager.default.isExecutableFile(atPath: helper) }
     static var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
@@ -204,51 +211,53 @@ enum DockerHelperLink {
     static func linkTarget(_ path: String) -> String? { try? FileManager.default.destinationOfSymbolicLink(atPath: path) }
 
     /// The installed link, if any.
-    static var installed: String? { DockerCommand.installedLink(home: home, linkTarget: linkTarget) }
+    var installed: String? { DockerCommand.installedLink(name: name, home: Self.home, linkTarget: Self.linkTarget) }
 
-    /// Where Install will put the link; nil when every spot has another `docker`.
-    static var target: String? {
+    /// Where Install will put the link; nil when every spot has another command of this name.
+    var target: String? {
         let fm = FileManager.default
         return DockerCommand.installTarget(
-            home: home,
+            name: name,
+            home: Self.home,
             isWritableFolder: { fm.isWritableFile(atPath: $0) },
-            linkTarget: linkTarget,
-            exists: { fm.fileExists(atPath: $0) || linkTarget($0) != nil })
+            linkTarget: Self.linkTarget,
+            exists: { fm.fileExists(atPath: $0) || Self.linkTarget($0) != nil })
     }
 
-    /// Arca's link, but to another copy of the helper (Arca.app moved, or rebuilt elsewhere), or to nothing.
-    static func isStale(_ link: String) -> Bool {
-        guard let destination = linkTarget(link) else { return true }
-        return destination != helper || !FileManager.default.isExecutableFile(atPath: destination)
+    /// Arca's link, but to another copy of the command (Arca.app moved, rebuilt elsewhere, or an older build's
+    /// `arca-docker`/`harbor-docker`), or to nothing.
+    func isStale(_ link: String) -> Bool {
+        guard let destination = Self.linkTarget(link) else { return true }
+        return destination != Self.helper || !FileManager.default.isExecutableFile(atPath: destination)
     }
 
     /// A link in the home folder (`~/.local/bin`) works only once that folder is on PATH.
-    static func needsPathNote(for link: String) -> Bool { link.hasPrefix(home + "/") }
+    func needsPathNote(for link: String) -> Bool { link.hasPrefix(Self.home + "/") }
 
-    static func install() throws -> String {
-        guard helperExists else { throw ArcaError.message("This Arca build has no \(DockerCommand.helperName); rebuild it with scripts/build-app.sh.") }
+    func install() throws -> String {
+        guard Self.helperExists else { throw ArcaError.message("This Arca build has no \(DockerCommand.helperName) command; rebuild it with scripts/build-app.sh.") }
         guard let link = target else {
-            throw ArcaError.message("Another docker is already in /opt/homebrew/bin, /usr/local/bin and ~/.local/bin; Arca won't replace it.")
+            throw ArcaError.message("Another \(name) is already in /opt/homebrew/bin, /usr/local/bin and ~/.local/bin; Arca won't replace it.")
         }
         let fm = FileManager.default
         try fm.createDirectory(atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         // Only Arca's own link is replaced (say, one pointing at an older Arca.app).
-        if DockerCommand.isOurs(linkTarget(link)) { try fm.removeItem(atPath: link) }
-        try fm.createSymbolicLink(atPath: link, withDestinationPath: helper)
+        if DockerCommand.isOurs(Self.linkTarget(link)) { try fm.removeItem(atPath: link) }
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: Self.helper)
         return link
     }
 
-    static func remove() throws {
+    func remove() throws {
         guard let link = installed else { return }
         try FileManager.default.removeItem(atPath: link)
     }
 
-    /// A link the old Harbor.app made (to `harbor-docker`) is pointed at this app's helper, in the same place.
-    static func relinkLegacy() {
-        guard helperExists, let link = installed, DockerCommand.isLegacy(linkTarget(link)) else { return }
+    /// A link an older build made (to `harbor-docker` or `arca-docker`) is pointed at this app's command, in the same place.
+    func relinkLegacy() {
+        guard Self.helperExists, let link = installed, DockerCommand.isLegacy(Self.linkTarget(link)) else { return }
         let fm = FileManager.default
         try? fm.removeItem(atPath: link)
-        try? fm.createSymbolicLink(atPath: link, withDestinationPath: helper)
+        try? fm.createSymbolicLink(atPath: link, withDestinationPath: Self.helper)
     }
 }
 
@@ -271,6 +280,6 @@ enum AppMigration {
                 logger.error("Could not move Application Support/Harbor: \(error.localizedDescription, privacy: .public)")
             }
         }
-        DockerHelperLink.relinkLegacy()
+        TerminalLink.docker.relinkLegacy()
     }
 }

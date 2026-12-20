@@ -290,6 +290,7 @@ struct EngineModalView: View {
                 }
 
                 if store.engine.isInstalled {
+                    ContainerResourcesCard()
                     ContainerDNSDefaultsCard()
                     BuilderDebugCard()
                 }
@@ -412,6 +413,92 @@ private struct ContainerDNSDefaultsCard: View {
             try updated.write(to: target, atomically: true, encoding: .utf8)
             saved = value; failure = nil
             store.showToast("Saved DNS defaults to config.toml")
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+}
+
+/// `cpus` and `memory` under `[container]` in `config.toml`: the size of a container that sets neither flag.
+private struct ContainerResourcesCard: View {
+    @Environment(Store.self) private var store
+    @ViewState<String> private var cpus = ""
+    @ViewState<String> private var memory = ""
+    @ViewState<ContainerResourceDefaults.Values?> private var saved: ContainerResourceDefaults.Values?
+    @ViewState<String?> private var failure: String?
+    private let file = ContainerDNSDefaults.configFile()
+
+    private var edited: ContainerResourceDefaults.Values {
+        let c = cpus.trimmingCharacters(in: .whitespaces), m = memory.trimmingCharacters(in: .whitespaces)
+        return .init(cpus: c.isEmpty ? nil : Int(c), memory: m.isEmpty ? nil : m)
+    }
+    private var problem: String? { failure ?? ContainerResourceDefaults.problem(cpus: cpus, memory: memory) }
+    /// The file differs from what the running engine reports (missing keys count as the built-in defaults).
+    private var pendingRestart: Bool {
+        guard store.engine.isRunning, failure == nil, let saved else { return false }
+        let inUse = store.containerResourceDefaults
+        guard inUse.cpus != nil || inUse.memory != nil else { return false }
+        let savedMemory = saved.memory ?? ContainerResourceDefaults.builtInMemory
+        return (saved.cpus ?? ContainerResourceDefaults.builtInCPUs) != inUse.cpus
+            || !Self.sameSize(savedMemory, inUse.memory ?? "")
+    }
+
+    var body: some View {
+        SBFormSection(title: "Container defaults",
+                      footer: "Used by container run and create when no --cpus or --memory is given. Each container reserves its whole memory size while it runs, so a smaller default leaves more for everything else. Leave a field empty for Apple Container's default (\(ContainerResourceDefaults.builtInCPUs) CPUs, \(ContainerResourceDefaults.builtInMemory)).") {
+            SBFormRow("CPUs") { SBFormTextField("\(ContainerResourceDefaults.builtInCPUs)", text: $cpus, monospaced: true) }
+            SBFormRow("Memory") { SBFormTextField(ContainerResourceDefaults.builtInMemory, text: $memory, monospaced: true) }
+            HStack(spacing: 8) {
+                if let problem {
+                    Text(problem).font(SBFont.secondary).foregroundStyle(Color.sbWarn).lineLimit(2)
+                } else if pendingRestart {
+                    Text("Saved. Restart the engine to apply these defaults.")
+                        .font(SBFont.secondary).foregroundStyle(Color.sbAccent)
+                }
+                Spacer(minLength: 4)
+                Button("Save", action: save)
+                    .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+                    .disabled(problem != nil || edited == (saved ?? .init()))
+            }
+        }
+        .task(id: "\(store.engine.isRunning) \(store.changeCount)") { load() }
+    }
+
+    /// `1g`, `1gb` and `1024mb` name the same size; the engine reports sizes as `<n>gb`/`<n>mb`.
+    static func sameSize(_ a: String, _ b: String) -> Bool { bytes(a) != nil && bytes(a) == bytes(b) }
+    private static func bytes(_ text: String) -> Int64? {
+        let lower = text.lowercased()
+        guard let unitIndex = lower.firstIndex(where: { !$0.isNumber }), let value = Int64(lower[..<unitIndex]) else { return Int64(lower) }
+        let shifts: [Character: Int64] = ["b": 0, "k": 10, "m": 20, "g": 30, "t": 40]
+        guard let shift = shifts[lower[unitIndex]] else { return nil }
+        return value << shift
+    }
+
+    private func load() {
+        do {
+            let text = FileManager.default.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : ""
+            let current = try ContainerResourceDefaults.read(toml: text)
+            if saved != current {
+                saved = current
+                cpus = current.cpus.map(String.init) ?? ""
+                memory = current.memory ?? ""
+            }
+            failure = nil
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+
+    private func save() {
+        do {
+            let text = FileManager.default.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : ""
+            let value = edited
+            let updated = try ContainerResourceDefaults.applied(value, to: text)
+            let target = file.resolvingSymlinksInPath()
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try updated.write(to: target, atomically: true, encoding: .utf8)
+            saved = value; failure = nil
+            store.showToast("Container defaults saved to config.toml")
         } catch {
             failure = error.localizedDescription
         }
@@ -607,7 +694,7 @@ struct SettingsView: View {
 
             AlertsSettingsSection()
 
-            DockerHelperSection()
+            TerminalSection()
 
             SBFormSection(
                 title: "Apple Container CLI",
@@ -890,63 +977,103 @@ private struct AlertsSettingsSection: View {
     }
 }
 
-/// Settings → Terminal: the optional `docker` command that builds, pushes and tags with Apple Container.
-private struct DockerHelperSection: View {
-    @Environment(Store.self) private var store
-    @ViewState<String?> private var installed: String? = DockerHelperLink.installed
-    @ViewState<String?> private var problem: String? = nil
+/// Settings → Terminal: the `arca` command, the optional `docker` link, and the defaults both share with the app.
+private struct TerminalSection: View {
+    @AppStorage(CLIDefaults.pullAllPlatformsKey) private var pullAllPlatforms = false
+    @AppStorage(CLIDefaults.removeWhenStoppedKey) private var removeWhenStopped = false
 
     var body: some View {
         SBFormSection(
             title: "Terminal",
-            footer: "Turns docker build (and buildx build), docker push and docker tag into container commands, so images built from habit land in Apple Container. Other docker commands go to Docker when it is installed. Arca never replaces another docker; while the link is in /opt/homebrew/bin, `brew install docker` can't link its own, so remove this first."
+            footer: "arca is container with a few Docker habits: run --privileged, --sysctl and --size, pulls of this Mac's platform only, and prune that shows what it frees before asking. Every other command goes to container unchanged. The docker link turns docker build, push and tag into container commands and hands other docker commands to Docker when it is installed. Arca never replaces a command it didn't install; while its docker link is in /opt/homebrew/bin, `brew install docker` can't link its own, so remove it first."
         ) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("docker build uses Apple Container").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
-                    Text(status).font(SBFont.secondary).foregroundStyle(problem == nil ? Color.sbInk2 : Color.sbWarn)
-                        .fixedSize(horizontal: false, vertical: true)
+            TerminalLinkRow(link: .arca, title: "arca command", done: "arca is ready in Terminal", removed: "Removed the arca command")
+            Rectangle().fill(Color.sbHairline).frame(height: 1)
+            TerminalLinkRow(link: .docker, title: "docker build uses Apple Container", done: "docker build now uses Apple Container",
+                            removed: "Removed Arca's docker command")
+            Rectangle().fill(Color.sbHairline).frame(height: 1)
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Pull only this Mac's platform").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Text("Pull and arca pull fetch \(HostPlatform.platform) instead of every platform an image has")
+                        .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
                 }
                 Spacer()
-                if installed == nil {
-                    Button("Install") { change(install: true) }
-                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                        .disabled(!DockerHelperLink.helperExists || DockerHelperLink.target == nil)
-                } else {
-                    if let installed, DockerHelperLink.isStale(installed) {
-                        Button("Reinstall") { change(install: true) }
-                            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                            .disabled(!DockerHelperLink.helperExists)
-                    }
-                    Button("Remove") { change(install: false) }
-                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                Toggle("Pull only this Mac's platform", isOn: Binding(get: { !pullAllPlatforms }, set: { pullAllPlatforms = !$0 }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+            Rectangle().fill(Color.sbHairline).frame(height: 1)
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Remove containers when they stop").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Text("arca run and arca create add --rm; --keep opts out")
+                        .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
                 }
+                Spacer()
+                Toggle("Remove containers when they stop", isOn: $removeWhenStopped)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
         }
+    }
+}
+
+/// One Terminal link: install, reinstall when it points at another Arca.app, or remove.
+private struct TerminalLinkRow: View {
+    @Environment(Store.self) private var store
+    let link: TerminalLink
+    let title: String
+    let done: String
+    let removed: String
+    @ViewState<String?> private var installed: String? = nil
+    @ViewState<String?> private var problem: String? = nil
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                Text(status).font(SBFont.secondary).foregroundStyle(problem == nil ? Color.sbInk2 : Color.sbWarn)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            if installed == nil {
+                Button("Install") { change(install: true) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .disabled(!TerminalLink.helperExists || link.target == nil)
+            } else {
+                if let installed, link.isStale(installed) {
+                    Button("Reinstall") { change(install: true) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .disabled(!TerminalLink.helperExists)
+                }
+                Button("Remove") { change(install: false) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            }
+        }
+        .onAppear { installed = link.installed }
     }
 
     private var status: String {
         if let problem { return problem }
-        if let installed, DockerHelperLink.isStale(installed) {
-            return "\(installed) points at a copy of the app that moved or is gone (or the old Harbor.app). Reinstall links it to this one."
+        if let installed, link.isStale(installed) {
+            return "\(installed) points at a Arca.app that moved, is gone, or is older. Reinstall links it to this one."
         }
         if let installed {
-            return "Installed at \(installed)" + (DockerHelperLink.needsPathNote(for: installed)
-                ? ". Add \((installed as NSString).deletingLastPathComponent) to PATH, before any other docker." : ".")
+            return "Installed at \(installed)" + (link.needsPathNote(for: installed)
+                ? ". Add \((installed as NSString).deletingLastPathComponent) to PATH, before any other \(link.name)." : ".")
         }
-        if !DockerHelperLink.helperExists { return "Not part of this Arca build." }
-        guard let target = DockerHelperLink.target else { return "Not installed: another docker already sits in every folder Arca would use." }
-        return "Not installed. Install links docker at \(target)."
+        if !TerminalLink.helperExists { return "Not part of this Arca build." }
+        guard let target = link.target else { return "Not installed: another \(link.name) already sits in every folder Arca would use." }
+        return "Not installed. Install links \(link.name) at \(target)."
     }
 
     private func change(install: Bool) {
         do {
-            if install { _ = try DockerHelperLink.install() } else { try DockerHelperLink.remove() }
+            if install { _ = try link.install() } else { try link.remove() }
             problem = nil
-            store.showToast(install ? "docker build now uses Apple Container" : "Removed Arca's docker command")
+            store.showToast(install ? done : removed)
         } catch {
             problem = error.localizedDescription
         }
-        installed = DockerHelperLink.installed
+        installed = link.installed
     }
 }

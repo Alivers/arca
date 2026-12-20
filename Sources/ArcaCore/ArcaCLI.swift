@@ -1,0 +1,594 @@
+import Foundation
+
+/// The `arca` command: a thin layer over the `container` CLI. A handful of subcommands get Docker-style extras
+/// (`run`/`create` flags, single-platform pulls, `prune`); everything else is handed to `container` unchanged.
+/// It has no daemon and no state of its own: its defaults are Arca's app preferences, and every effect is a
+/// `container` command it prints before running.
+public enum ArcaCLI {
+    public static let name = "arca"
+
+    /// What one invocation does.
+    public enum Route: Equatable, Sendable {
+        /// Run `container` with these arguments (they replace this process).
+        case container([String])
+        /// `arca prune`.
+        case prune(PruneOptions)
+        /// Docker-syntax arguments for `DockerCommand` (`arca docker …`, or this binary linked as `docker`).
+        case docker([String])
+        case help
+        case version
+    }
+
+    /// Flags `arca` reads before the subcommand.
+    public struct Globals: Equatable, Sendable {
+        /// Print the `container` commands without running them.
+        public var dryRun = false
+        /// Don't print translated commands to stderr.
+        public var quiet = false
+        public init(dryRun: Bool = false, quiet: Bool = false) { self.dryRun = dryRun; self.quiet = quiet }
+    }
+
+    public struct Invocation: Equatable, Sendable {
+        public var globals: Globals
+        public var route: Route
+        /// Things `arca` changed or noticed, printed to stderr (unless quiet).
+        public var notes: [String]
+        /// Whether the arguments differ from what the user typed (so the translation is worth printing).
+        public var translated: Bool
+    }
+
+    /// Reads one command line. `arguments` excludes the program name.
+    public static func route(_ arguments: [String], defaults: CLIDefaults, environment: [String: String],
+                             hostArchitecture: String = HostPlatform.architecture) throws -> Invocation {
+        var globals = Globals()
+        var rest = arguments[...]
+        while let first = rest.first {
+            if first == "-n" || first == "--dry-run" { globals.dryRun = true; rest = rest.dropFirst() }
+            else if first == "-q" || first == "--quiet" { globals.quiet = true; rest = rest.dropFirst() }
+            else { break }
+        }
+        let args = Array(rest)
+        func plain(_ route: Route) -> Invocation { Invocation(globals: globals, route: route, notes: [], translated: false) }
+        guard let verb = args.first else { return plain(.help) }
+        switch verb {
+        case "-h", "--help", "help":
+            // `arca help run` is container's help for run.
+            return args.count > 1 && verb == "help" ? plain(.container(args)) : plain(.help)
+        case "--version", "version":
+            return plain(.version)
+        case "docker":
+            return plain(.docker(Array(args.dropFirst())))
+        case "run", "create":
+            let expanded = try RunFlags.expand(Array(args.dropFirst()), verb: verb, defaults: defaults)
+            return Invocation(globals: globals, route: .container([verb] + expanded.arguments), notes: expanded.notes,
+                              translated: expanded.arguments != Array(args.dropFirst()))
+        case "pull":
+            let pulled = PullPolicy.arguments(Array(args.dropFirst()), defaults: defaults, environment: environment,
+                                              hostArchitecture: hostArchitecture)
+            return Invocation(globals: globals, route: .container(["image", "pull"] + pulled.arguments), notes: pulled.notes,
+                              translated: true)
+        case "image" where args.count > 1 && args[1] == "pull", "i" where args.count > 1 && args[1] == "pull":
+            let pulled = PullPolicy.arguments(Array(args.dropFirst(2)), defaults: defaults, environment: environment,
+                                              hostArchitecture: hostArchitecture)
+            return Invocation(globals: globals, route: .container([verb, "pull"] + pulled.arguments), notes: pulled.notes,
+                              translated: pulled.arguments != Array(args.dropFirst(2)))
+        case "prune":
+            if args.contains("-h") || args.contains("--help") { return plain(.help) }
+            return plain(.prune(try PruneOptions.parse(Array(args.dropFirst()))))
+        default:
+            return plain(.container(args))
+        }
+    }
+
+    public static let usage = """
+        arca — Apple Container with a few Docker habits. Every other command goes to `container` unchanged.
+
+        Usage: arca [-n|--dry-run] [-q|--quiet] <command> [arguments]
+
+          arca run|create [flags] IMAGE [CMD]   container run/create, plus:
+              --privileged              --cap-add ALL --read-only-path NONE --masked-path NONE
+              --sysctl KEY=VALUE        set a kernel parameter at boot (--kernel-arg sysctl.KEY=VALUE)
+              --size NAME               CPU and memory preset (\(SizePreset.builtIn.map(\.name).joined(separator: ", ")))
+              --keep                    keep the container after it stops (overrides the default --rm)
+          arca pull IMAGE [--all-platforms]
+                                        pull only this Mac's platform (linux/\(HostPlatform.architecture)) unless
+                                        --platform, --arch or --os is given
+          arca prune [--containers] [--images] [--volumes] [--build-cache] [--all]
+                       [--older-than 7d] [-f|--force]
+                                        show what can be deleted and how much space it frees, then ask
+          arca docker build|push|tag …  Docker syntax, run with Apple Container
+          arca <anything else>         the same as `container <anything else>`
+
+          -n, --dry-run   print the container commands instead of running them
+          -q, --quiet     don't print translated commands
+
+        Defaults come from Arca → Settings → Terminal. ARCA_PLATFORM=all|native and ARCA_RM=1|0 override them.
+        """
+}
+
+// MARK: - Defaults
+
+/// The CLI defaults, shared with Arca's app preferences (`dev.local.arca`), so the app and Terminal agree.
+public struct CLIDefaults: Equatable, Sendable {
+    /// Pull every platform of an image instead of only this Mac's (the app's Pull uses this too).
+    public var pullAllPlatforms = false
+    /// Add `--rm` to `arca run`/`create` unless `--keep` is given.
+    public var removeWhenStopped = false
+    /// `--size` presets.
+    public var sizePresets: [SizePreset] = SizePreset.builtIn
+
+    public init(pullAllPlatforms: Bool = false, removeWhenStopped: Bool = false, sizePresets: [SizePreset] = SizePreset.builtIn) {
+        self.pullAllPlatforms = pullAllPlatforms; self.removeWhenStopped = removeWhenStopped; self.sizePresets = sizePresets
+    }
+
+    /// The app's bundle identifier, whose preferences the CLI reads.
+    public static let suiteName = "dev.local.arca"
+    public static let pullAllPlatformsKey = "cliPullAllPlatforms"
+    public static let removeWhenStoppedKey = "cliRemoveWhenStopped"
+    /// JSON `[SizePreset]`; replaces the built-in presets when present.
+    public static let sizePresetsKey = "cliSizePresets"
+
+    /// Reads the preferences, then applies `ARCA_PLATFORM` (`all`/`native`) and `ARCA_RM` (`1`/`0`).
+    public static func load(_ read: (String) -> Any?, environment: [String: String]) -> CLIDefaults {
+        var result = CLIDefaults()
+        if let value = read(pullAllPlatformsKey) as? Bool { result.pullAllPlatforms = value }
+        if let value = read(removeWhenStoppedKey) as? Bool { result.removeWhenStopped = value }
+        if let text = read(sizePresetsKey) as? String,
+           let presets = try? JSONDecoder().decode([SizePreset].self, from: Data(text.utf8)),
+           !presets.isEmpty, presets.allSatisfy({ $0.problem == nil }) {
+            result.sizePresets = presets
+        }
+        switch environment["ARCA_PLATFORM"]?.lowercased() {
+        case "all": result.pullAllPlatforms = true
+        case "native": result.pullAllPlatforms = false
+        default: break
+        }
+        switch environment["ARCA_RM"]?.lowercased() {
+        case "1", "true", "yes": result.removeWhenStopped = true
+        case "0", "false", "no": result.removeWhenStopped = false
+        default: break
+        }
+        return result
+    }
+
+    /// Reads Arca's preferences: the app's own defaults inside Arca (and for the `arca` executable in
+    /// Arca.app, which shares the bundle identifier), the `dev.local.arca` suite anywhere else.
+    public static func load(environment: [String: String] = ProcessInfo.processInfo.environment) -> CLIDefaults {
+        let defaults = Bundle.main.bundleIdentifier == suiteName ? UserDefaults.standard : UserDefaults(suiteName: suiteName)
+        return load({ defaults?.object(forKey: $0) }, environment: environment)
+    }
+}
+
+/// A named CPU and memory size for `--size`.
+public struct SizePreset: Codable, Equatable, Sendable {
+    public var name: String
+    public var cpus: Int
+    /// As `container` writes it: `512m`, `4g`.
+    public var memory: String
+    public init(name: String, cpus: Int, memory: String) { self.name = name; self.cpus = cpus; self.memory = memory }
+
+    public static let builtIn: [SizePreset] = [
+        SizePreset(name: "tiny", cpus: 1, memory: "512m"),
+        SizePreset(name: "small", cpus: 2, memory: "1g"),
+        SizePreset(name: "medium", cpus: 4, memory: "4g"),
+        SizePreset(name: "large", cpus: 8, memory: "8g"),
+    ]
+
+    public var problem: String? {
+        if name.range(of: #"^[a-z0-9][a-z0-9_-]*$"#, options: .regularExpression) == nil { return "“\(name)” is not a preset name." }
+        if cpus < 1 { return "Preset \(name) needs at least one CPU." }
+        if !Self.isMemory(memory) { return "Preset \(name): memory is written like 4g." }
+        return nil
+    }
+    static func isMemory(_ text: String) -> Bool { ContainerResourceDefaults.isMemory(text) }
+}
+
+/// This Mac's architecture as an OCI platform architecture.
+public enum HostPlatform {
+    public static var architecture: String {
+        #if arch(arm64)
+        "arm64"
+        #elseif arch(x86_64)
+        "amd64"
+        #else
+        "arm64"
+        #endif
+    }
+    public static var platform: String { "linux/" + architecture }
+}
+
+// MARK: - run / create
+
+/// `arca run` / `arca create`: expands Arca's flags into `container` flags and adds the default `--rm`.
+public enum RunFlags {
+    /// Options of `container run`/`create` (1.8.0) that take a separate value.
+    public static let valueOptions: Set<String> = [
+        "-e", "--env", "--env-file", "--gid", "-u", "--user", "--uid", "-w", "--workdir", "--cwd", "--ulimit",
+        "-c", "--cpus", "-m", "--memory", "-a", "--arch", "--cap-add", "--cap-drop", "--cidfile",
+        "--dns", "--dns-domain", "--dns-option", "--dns-search", "--entrypoint", "--init-image",
+        "-k", "--kernel", "--kernel-arg", "-l", "--label", "--masked-path", "--max-concurrent-downloads",
+        "--mount", "--name", "--network", "--os", "--platform", "-p", "--publish", "--publish-socket",
+        "--read-only-path", "--runtime", "--scheme", "--shm-size", "--tmpfs", "-v", "--volume", "--progress",
+    ]
+
+    /// What `--privileged` stands for: every capability and no read-only or masked paths, as `container machine`
+    /// configures its VMs. `/proc/sys` is writable because it is no longer in the read-only set.
+    public static let privilegedArguments = ["--cap-add", "ALL", "--read-only-path", "NONE", "--masked-path", "NONE"]
+
+    public struct Expansion: Equatable, Sendable {
+        public var arguments: [String]
+        public var notes: [String]
+    }
+
+    /// Expands the arguments after `run`/`create`. Arca's flags are only read before the image; everything from
+    /// the image on is passed through unchanged.
+    public static func expand(_ arguments: [String], verb: String = "run", defaults: CLIDefaults) throws -> Expansion {
+        var out: [String] = []
+        var added: [String] = []
+        var notes: [String] = []
+        var hasRemove = false, keep = false, explicitCPUs = false, explicitMemory = false
+        var size: SizePreset?
+        var i = 0
+        var imageIndex: Int?
+
+        func value(_ flag: String) throws -> String {
+            guard i + 1 < arguments.count else { throw ArcaError.message("\(flag) needs a value.") }
+            i += 1
+            return arguments[i]
+        }
+
+        while i < arguments.count {
+            let token = arguments[i]
+            if token == "-h" || token == "--help" { return Expansion(arguments: arguments, notes: []) }
+            if token == "--" { out.append(contentsOf: arguments[i...]); imageIndex = nil; i = arguments.count; break }
+            if !token.hasPrefix("-") || token == "-" { imageIndex = i; break }
+
+            let (flag, inline) = split(token)
+            switch flag {
+            case "--privileged":
+                guard inline == nil else { throw ArcaError.message("--privileged takes no value.") }
+                added += privilegedArguments
+            case "--sysctl":
+                let spec = try inline ?? value(flag)
+                let (args, note) = try sysctlArguments(spec)
+                added += args
+                if let note { notes.append(note) }
+            case "--size":
+                let name = try inline ?? value(flag)
+                guard let preset = defaults.sizePresets.first(where: { $0.name == name.lowercased() }) else {
+                    throw ArcaError.message("No size preset named “\(name)”. Presets: \(defaults.sizePresets.map(\.name).joined(separator: ", ")).")
+                }
+                size = preset
+            case "--keep":
+                guard inline == nil else { throw ArcaError.message("--keep takes no value.") }
+                keep = true
+            case "--rm", "--remove":
+                hasRemove = true
+                out.append(token)
+            default:
+                if flag == "-c" || flag == "--cpus" { explicitCPUs = true }
+                if flag == "-m" || flag == "--memory" { explicitMemory = true }
+                out.append(token)
+                if inline == nil, valueOptions.contains(flag) { out.append(try value(flag)) }
+            }
+            i += 1
+        }
+
+        if keep && hasRemove { throw ArcaError.message("--keep and --rm contradict each other.") }
+        if let size {
+            if !explicitCPUs { added += ["--cpus", String(size.cpus)] }
+            if !explicitMemory { added += ["--memory", size.memory] }
+        }
+        if defaults.removeWhenStopped && !hasRemove && !keep {
+            added.append("--rm")
+            notes.append("Added --rm (Arca's default); pass --keep to keep the container after it stops.")
+        }
+        out += added
+        if let imageIndex { out += arguments[imageIndex...] }
+        return Expansion(arguments: out, notes: notes)
+    }
+
+    /// `--sysctl key=value` → `--kernel-arg sysctl.key=value`. Each container is its own VM sharing the VM's
+    /// network namespace, so a boot-time kernel parameter is the container's sysctl. Per-interface keys
+    /// (`net.ipv4.conf.eth0.…`) don't exist yet at boot, so they become the `all` and `default` keys.
+    public static func sysctlArguments(_ spec: String) throws -> ([String], String?) {
+        guard let equals = spec.firstIndex(of: "=") else { throw ArcaError.message("--sysctl is written KEY=VALUE, like net.ipv4.ip_forward=1.") }
+        var key = String(spec[..<equals]).replacingOccurrences(of: "/", with: ".")
+        let value = String(spec[spec.index(after: equals)...])
+        guard key.range(of: #"^[A-Za-z0-9_]+(\.[A-Za-z0-9_-]+)+$"#, options: .regularExpression) != nil else {
+            throw ArcaError.message("“\(key)” is not a sysctl name such as net.ipv4.ip_forward.")
+        }
+        guard !value.isEmpty, !value.contains("\""), value.rangeOfCharacter(from: .newlines) == nil,
+              !value.contains("\t") else {
+            throw ArcaError.message("The value of \(key) must be non-empty and contain no quotes, tabs or newlines.")
+        }
+        // The kernel reads a quoted value on its command line as one parameter.
+        let rendered = value.contains(" ") ? "\"\(value)\"" : value
+        let parts = key.split(separator: ".").map(String.init)
+        if parts.count >= 5, parts[0] == "net", parts[1] == "ipv4" || parts[1] == "ipv6", parts[2] == "conf" || parts[2] == "neigh",
+           !["all", "default", "lo"].contains(parts[3]) {
+            let interface = parts[3]
+            var allKey = parts; allKey[3] = "all"
+            var defaultKey = parts; defaultKey[3] = "default"
+            key = allKey.joined(separator: ".")
+            return (["--kernel-arg", "sysctl.\(key)=\(rendered)", "--kernel-arg", "sysctl.\(defaultKey.joined(separator: "."))=\(rendered)"],
+                    "\(interface) doesn't exist when the kernel starts, so \(parts.joined(separator: ".")) is set as \(key) and \(defaultKey.joined(separator: ".")).")
+        }
+        return (["--kernel-arg", "sysctl.\(key)=\(rendered)"], nil)
+    }
+
+    /// `--name=value` → (`--name`, `value`); anything else → (token, nil).
+    static func split(_ token: String) -> (String, String?) {
+        guard token.hasPrefix("--"), let equals = token.firstIndex(of: "=") else { return (token, nil) }
+        return (String(token[..<equals]), String(token[token.index(after: equals)...]))
+    }
+}
+
+// MARK: - pull
+
+/// Which platforms a pull fetches. `container image pull` without a platform fetches every platform an image
+/// has (a multi-arch image can be ten times the size of the one this Mac runs); `container run` only fetches the
+/// one it needs. Arca pulls this Mac's platform unless told otherwise.
+public enum PullPolicy {
+    public struct Result: Equatable, Sendable {
+        public var arguments: [String]
+        public var notes: [String]
+    }
+
+    /// The arguments after `image pull`, with `--platform linux/<arch>` added when no platform was chosen.
+    /// `--all-platforms` is Arca's and is removed.
+    public static func arguments(_ arguments: [String], defaults: CLIDefaults, environment: [String: String],
+                                 hostArchitecture: String = HostPlatform.architecture) -> Result {
+        if arguments.contains("-h") || arguments.contains("--help") { return Result(arguments: arguments, notes: []) }
+        var args = arguments
+        let allPlatforms = args.contains("--all-platforms")
+        args.removeAll { $0 == "--all-platforms" }
+        let choosesPlatform = args.contains { token in
+            let flag = RunFlags.split(token).0
+            return flag == "--platform" || flag == "--arch" || flag == "-a" || flag == "--os"
+        }
+        if allPlatforms || choosesPlatform || defaults.pullAllPlatforms { return Result(arguments: args, notes: []) }
+        if let env = environment["CONTAINER_DEFAULT_PLATFORM"], !env.isEmpty { return Result(arguments: args, notes: []) }
+        let platform = "linux/" + hostArchitecture
+        return Result(arguments: ["--platform", platform] + args,
+                      notes: ["Pulling only \(platform); pass --all-platforms for every platform."])
+    }
+
+    /// The platform the app's Pull adds, or nil when it pulls every platform.
+    public static func appPlatform(defaults: CLIDefaults, environment: [String: String] = [:],
+                                   hostArchitecture: String = HostPlatform.architecture) -> String? {
+        let args = arguments(["x"], defaults: defaults, environment: environment, hostArchitecture: hostArchitecture).arguments
+        return args.first == "--platform" ? args[1] : nil
+    }
+
+    /// The app's Pull: `image pull [--platform linux/<arch>] reference`.
+    public static func appArguments(reference: String, defaults: CLIDefaults, environment: [String: String] = [:],
+                                    hostArchitecture: String = HostPlatform.architecture) -> [String] {
+        ["image", "pull"] + arguments([reference], defaults: defaults, environment: environment, hostArchitecture: hostArchitecture).arguments
+    }
+}
+
+// MARK: - prune
+
+public struct PruneOptions: Equatable, Sendable {
+    public var containers = false
+    /// Unused tagged images (dangling images and orphaned layers are always included with containers/images).
+    public var images = false
+    public var volumes = false
+    public var buildCache = false
+    /// Only stopped containers idle for at least this long.
+    public var olderThan: TimeInterval?
+    public var force = false
+    public init(containers: Bool = false, images: Bool = false, volumes: Bool = false, buildCache: Bool = false,
+                olderThan: TimeInterval? = nil, force: Bool = false) {
+        self.containers = containers; self.images = images; self.volumes = volumes; self.buildCache = buildCache
+        self.olderThan = olderThan; self.force = force
+    }
+
+    /// With no category flags: stopped containers plus dangling images and orphaned layers.
+    public static func parse(_ arguments: [String]) throws -> PruneOptions {
+        var options = PruneOptions()
+        var any = false
+        var i = 0
+        while i < arguments.count {
+            let (flag, inline) = RunFlags.split(arguments[i])
+            switch flag {
+            case "--containers": options.containers = true; any = true
+            case "--images": options.images = true; any = true
+            case "--volumes": options.volumes = true; any = true
+            case "--build-cache": options.buildCache = true; any = true
+            case "-a", "--all": options.containers = true; options.images = true; options.volumes = true; options.buildCache = true; any = true
+            case "-f", "--force": options.force = true
+            case "--older-than":
+                let text: String
+                if let inline { text = inline } else {
+                    guard i + 1 < arguments.count else { throw ArcaError.message("--older-than needs a duration such as 7d.") }
+                    i += 1; text = arguments[i]
+                }
+                guard let seconds = parseDuration(text) else { throw ArcaError.message("“\(text)” is not a duration such as 12h, 7d or 2w.") }
+                options.olderThan = seconds
+            default: throw ArcaError.message("arca prune doesn't know \(arguments[i]). See arca --help.")
+            }
+            i += 1
+        }
+        if !any { options.containers = true }
+        return options
+    }
+
+    /// `30m`, `12h`, `7d`, `2w`.
+    public static func parseDuration(_ text: String) -> TimeInterval? {
+        guard let unit = text.last, let number = Double(text.dropLast()), number > 0 else { return nil }
+        switch unit {
+        case "m": return number * 60
+        case "h": return number * 3600
+        case "d": return number * 86_400
+        case "w": return number * 604_800
+        default: return nil
+        }
+    }
+}
+
+/// What `arca prune` deletes, built from the same `DiskOverview` as the app's disk panel. Everything is deleted
+/// by exact id or name, never with `container prune` or `image prune --all` (which would take the builder or the
+/// hidden init image), and the commands run in order: containers first, so their images and volumes are free.
+public struct PrunePlan: Equatable, Sendable {
+    public struct Section: Equatable, Sendable {
+        public var title: String
+        public var items: [DiskOverview.Item]
+        public var bytes: Int64?
+        public var note: String?
+    }
+    public var sections: [Section]
+    public var commands: [[String]]
+    /// Stopped containers kept because they were active more recently than `--older-than`.
+    public var keptRecent: [String]
+
+    public var isEmpty: Bool { commands.isEmpty }
+    public var totalBytes: Int64 { sections.reduce(0) { $0 + max(0, $1.bytes ?? 0) } }
+
+    /// - Parameters:
+    ///   - lastActive: per container id, when it last ran or was created (newest known).
+    public static func make(overview: DiskOverview, containers: [ContainerRow], volumes: [VolumeRecord],
+                            options: PruneOptions, lastActive: [String: Date], now: Date = Date()) -> PrunePlan {
+        var sections: [Section] = []
+        var commands: [[String]] = []
+        var kept: [String] = []
+
+        func bytes(_ items: [DiskOverview.Item]) -> Int64? {
+            let known = items.compactMap(\.bytes)
+            return known.isEmpty ? nil : known.reduce(0) { $0 + max(0, $1) }
+        }
+
+        // Containers
+        var deleted = Set<String>()
+        if options.containers {
+            var picked: [DiskOverview.Item] = []
+            for item in overview.containers.selectableItems {
+                if let olderThan = options.olderThan {
+                    guard let last = lastActive[item.id], now.timeIntervalSince(last) >= olderThan else { kept.append(item.name); continue }
+                }
+                picked.append(item)
+            }
+            if !picked.isEmpty {
+                deleted = Set(picked.map(\.id))
+                sections.append(Section(title: "Stopped containers", items: picked, bytes: bytes(picked), note: nil))
+                commands.append(["delete"] + picked.map(\.id))
+            }
+        }
+
+        // Volumes: unattached ones, plus those only the deleted containers mount.
+        if options.volumes {
+            let summaries = SwitchboardVolumeSummary.build(volumes: volumes, containers: containers)
+            let freed = Set(summaries.filter { $0.isMounted && !$0.mounts.isEmpty && $0.mounts.allSatisfy { deleted.contains($0.containerID) } }
+                .map(\.volume.name))
+            let picked = overview.volumes.items.filter { $0.state == .unattached || freed.contains($0.id) }
+            if !picked.isEmpty {
+                sections.append(Section(title: "Unused volumes", items: picked, bytes: bytes(picked), note: nil))
+                commands.append(["volume", "delete"] + picked.map(\.id))
+            }
+        }
+
+        // Images: dangling ones always (with `image prune`, which also drops orphaned layers); unused tagged images
+        // and those only the deleted containers used, with --images.
+        var imageDeletes: [DiskOverview.Item] = []
+        if options.images {
+            let unused = overview.images.items.filter { $0.state == .unused }
+            let freedCandidates = overview.imagesFreedByDeletingStoppedContainers.filter { item in
+                let users = containers.filter { ImageReference.sameImage($0.image, item.id) }
+                return !users.isEmpty && users.allSatisfy { deleted.contains($0.id) }
+            }
+            var seen = Set<String>()
+            imageDeletes = (unused + freedCandidates).filter { seen.insert($0.id).inserted }
+            if !imageDeletes.isEmpty {
+                sections.append(Section(title: "Unused images", items: imageDeletes, bytes: bytes(imageDeletes),
+                                        note: "Images share layers, so the space freed can be less."))
+                commands.append(["image", "delete"] + imageDeletes.map(\.id))
+            }
+        }
+        let dangling = overview.images.danglingItems
+        if !dangling.isEmpty {
+            sections.append(Section(title: "Dangling images", items: dangling, bytes: bytes(dangling), note: nil))
+        }
+        if !dangling.isEmpty || !imageDeletes.isEmpty || (options.images && overview.images.reclaimableBytes > 0) {
+            commands.append(["image", "prune"])
+        }
+
+        // Build cache: the BuildKit builder's whole rootfs.
+        if options.buildCache, !overview.buildCache.items.isEmpty {
+            sections.append(Section(title: "Build cache", items: overview.buildCache.items, bytes: bytes(overview.buildCache.items),
+                                    note: "Deletes the builder; the next build starts a fresh one."))
+            commands.append(["builder", "delete", "--force"])
+        }
+
+        return PrunePlan(sections: sections, commands: commands, keptRecent: kept)
+    }
+
+    /// The report printed before asking.
+    public func report() -> String {
+        guard !isEmpty else {
+            var text = "Nothing to prune."
+            if !keptRecent.isEmpty { text += " Kept \(keptRecent.count) recently used stopped container\(keptRecent.count == 1 ? "" : "s")." }
+            return text
+        }
+        var lines: [String] = []
+        for section in sections {
+            let size = section.bytes.map { DiskOverview.formatBytes($0) } ?? "size unknown"
+            lines.append("\(section.title) (\(section.items.count), \(size))")
+            for item in section.items {
+                lines.append("  " + item.name + (item.bytes.map { "  " + DiskOverview.formatBytes($0) } ?? ""))
+            }
+            if let note = section.note { lines.append("  " + note) }
+        }
+        if !keptRecent.isEmpty {
+            lines.append("Kept, active more recently: " + DiskOverview.formatItemList(keptRecent))
+        }
+        lines.append("Frees about \(DiskOverview.formatBytes(totalBytes)).")
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Everything `arca prune` reads, with the same commands and parsers as the app's Disk panel.
+public struct PruneInventory: Sendable {
+    public var overview: DiskOverview
+    public var containers: [ContainerRow]
+    public var volumes: [VolumeRecord]
+
+    /// Reads the engine's lists. Containers, images and volumes must be readable; the rest only refine the plan
+    /// (without `system status` there are no per-container sizes, without builder status no build cache).
+    public static func read(_ config: RuntimeConfig) async throws -> PruneInventory {
+        @Sendable func json(_ args: [String]) async -> String? { try? await Runner.checked(config.nativeCommand(args), timeout: 20) }
+        let containerJSON = try await Runner.checked(config.nativeCommand(["list", "--all", "--format", "json"]), timeout: 20)
+        let imageResult = try await Runner.run(config.nativeCommand(["image", "list", "--format", "json"]), timeout: 20)
+        let volumeJSON = try await Runner.checked(config.nativeCommand(["volume", "list", "--format", "json"]), timeout: 20)
+        async let dfJSON = json(["system", "df", "--format", "json"])
+        async let statusJSON = json(["system", "status", "--format", "json"])
+        async let clusterJSON = json(["cluster", "list", "--format", "json"])
+        async let machineJSON = json(["machine", "list", "--format", "json"])
+        let builderResult = try? await Runner.run(config.nativeCommand(["builder", "status", "--format", "json"]), timeout: 20)
+
+        let containers = try NativeParser.containers(containerJSON)
+        let images = try NativeParser.imageListing(output: imageResult.output, errorOutput: imageResult.errorOutput,
+                                                   status: imageResult.status).rows
+        let volumes = VolumeRecord.withAllocatedSizes(try VolumeRecord.parseJSON(volumeJSON))
+        let df = await dfJSON.flatMap { try? SystemDiskUsage.parse($0) }
+        let status = await statusJSON.flatMap { try? SystemStatusInfo.parse($0) }
+        let clusters = await clusterJSON.flatMap { try? NativeParser.clusters($0) } ?? []
+        let machines = await machineJSON.flatMap { try? MachineRecord.parseJSON($0) } ?? []
+        let builder = builderResult.flatMap { $0.status == 0 ? (try? BuilderStatus.parseJSON($0.output)) ?? nil : nil }
+        let scan = (status?.appRoot).map { $0.isEmpty ? DiskStorageSnapshot() : DiskStorageScanner.scan(appRoot: $0) } ?? DiskStorageSnapshot()
+        let overview = DiskOverview.build(diskUsage: df, containers: containers, volumes: volumes, images: images,
+                                          clusters: clusters, machines: machines, builder: builder,
+                                          bundleSizes: scan.bundleSizes, hostDisk: nil)
+        return PruneInventory(overview: overview, containers: containers, volumes: volumes)
+    }
+
+    /// When each container was last active: the newest of its creation, its last start and the app's stats history.
+    public func lastActive(history: [String: Date]) -> [String: Date] {
+        var result: [String: Date] = [:]
+        for row in containers {
+            let dates = [row.details?.created, row.details?.started, history[row.id]].compactMap { $0 }
+            if let newest = dates.max() { result[row.id] = newest }
+        }
+        return result
+    }
+}

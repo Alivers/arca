@@ -242,3 +242,125 @@ public enum BuilderDebugDefault {
         }
     }
 }
+
+/// `cpus` and `memory` in the `[container]` table of the user's `config.toml`: what `run` and `create` give a container
+/// that sets no `--cpus`/`--memory`. Apple Container reserves the whole memory size for the container's VM when it starts
+/// (1.8.0 has no memory balloon), so this default decides what every small container costs. The engine reads the file when
+/// it starts.
+public enum ContainerResourceDefaults {
+    /// Apple Container 1.8.0's own defaults (`ContainerConfig.defaultCPUs`, `defaultMemory`).
+    public static let builtInCPUs = 4
+    public static let builtInMemory = "1g"
+
+    public struct Values: Equatable, Sendable {
+        public var cpus: Int?
+        public var memory: String?
+        public init(cpus: Int? = nil, memory: String? = nil) { self.cpus = cpus; self.memory = memory }
+    }
+
+    /// What the running engine uses, from `container system property list --format json` (`container.cpus`,
+    /// `container.memory`); nil fields when the reply lacks them.
+    public static func inUse(properties json: String) -> Values {
+        guard let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let section = root["container"] as? [String: Any] else { return Values() }
+        let cpus = (section["cpus"] as? NSNumber).map(\.intValue)
+        return Values(cpus: cpus, memory: section["memory"] as? String)
+    }
+
+    /// The message to show for typed values, or nil when both are usable. Empty text means "not set".
+    public static func problem(cpus: String, memory: String) -> String? {
+        let cpus = cpus.trimmingCharacters(in: .whitespaces), memory = memory.trimmingCharacters(in: .whitespaces)
+        if !cpus.isEmpty, Int(cpus).map({ $0 < 1 || $0 > 256 }) ?? true { return "CPUs is a whole number from 1 to 256." }
+        if !memory.isEmpty, !isMemory(memory) { return "Memory is a size with a unit, like 512m or 2g." }
+        return nil
+    }
+
+    /// `512m`, `2g`, `2gb`, `2GiB`: a positive whole number and a unit of k, m, g or t (bare numbers would mean bytes).
+    public static func isMemory(_ text: String) -> Bool {
+        text.range(of: "^[1-9][0-9]{0,8}[kKmMgGtT]([iI]?[bB])?$", options: .regularExpression) != nil
+    }
+
+    /// The two keys of `[container]`; nil for a key the file does not set. Throws when either is set some other way
+    /// (`container.cpus = …` at the top, `container = { … }`, quoted keys) or to a value Arca cannot read back.
+    public static func read(toml: String) throws -> Values {
+        let lines = toml.components(separatedBy: "\n")
+        try checkNoOtherSpelling(lines)
+        var values = Values()
+        if let index = keyLine("cpus", in: lines) {
+            guard let cpus = Int(value(lines[index])) else { throw unreadable }
+            values.cpus = cpus
+        }
+        if let index = keyLine("memory", in: lines) {
+            let raw = value(lines[index])
+            guard raw.count >= 2, let first = raw.first, first == raw.last, first == "\"" || first == "'" else { throw unreadable }
+            let body = String(raw.dropFirst().dropLast())
+            guard !body.contains("\\") else { throw unreadable }
+            values.memory = body
+        }
+        return values
+    }
+
+    /// `toml` with the keys set (a nil value removes the key, so the built-in default applies); the `[container]` table is
+    /// appended when missing and needed. Every other line stays as written.
+    public static func applied(_ values: Values, to toml: String) throws -> String {
+        _ = try read(toml: toml)
+        if let cpus = values.cpus, cpus < 1 { throw ArcaError.message("CPUs must be at least 1.") }
+        if let memory = values.memory, !isMemory(memory) { throw ArcaError.message("Memory is a size with a unit, like 512m or 2g.") }
+        var lines = toml.isEmpty ? [] : toml.components(separatedBy: "\n")
+        let wanted: [(String, String?)] = [("cpus", values.cpus.map(String.init)), ("memory", values.memory.map { "\"\($0)\"" })]
+        for (key, text) in wanted {
+            if let index = keyLine(key, in: lines) {
+                if let text { lines[index] = "\(key) = \(text)" } else { lines.remove(at: index) }
+            } else if let text {
+                if let header = lines.firstIndex(where: isContainerHeader) {
+                    // After the table's last key, so `cpus` stays above `memory` and blank lines/comments below stay put.
+                    let end = lines[(header + 1)...].firstIndex { stripped($0).hasPrefix("[") } ?? lines.count
+                    let last = lines[(header + 1)..<end].lastIndex { !stripped($0).isEmpty } ?? header
+                    lines.insert("\(key) = \(text)", at: last + 1)
+                } else {
+                    while let tail = lines.last, tail.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
+                    if !lines.isEmpty { lines.append("") }
+                    lines += ["[container]", "\(key) = \(text)", ""]
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static var unreadable: ArcaError {
+        ArcaError.message("config.toml sets container.cpus or container.memory in a way Arca cannot read back. Edit it in a text editor.")
+    }
+    /// The line without a trailing `# comment` outside quotes, trimmed.
+    private static func stripped(_ line: String) -> String {
+        var quote: Character?, result = ""
+        for c in line {
+            if let q = quote { if c == q { quote = nil } }
+            else if c == "\"" || c == "'" { quote = c }
+            else if c == "#" { break }
+            result.append(c)
+        }
+        return result.trimmingCharacters(in: .whitespaces)
+    }
+    private static func key(_ line: String) -> String { stripped(line).prefix { $0 != "=" }.filter { !$0.isWhitespace } }
+    private static func value(_ line: String) -> String {
+        let text = stripped(line)
+        guard let equals = text.firstIndex(of: "=") else { return "" }
+        return text[text.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+    }
+    private static func isContainerHeader(_ line: String) -> Bool { stripped(line).filter { !$0.isWhitespace } == "[container]" }
+    private static func keyLine(_ name: String, in lines: [String]) -> Int? {
+        guard let header = lines.firstIndex(where: isContainerHeader) else { return nil }
+        let end = lines[(header + 1)...].firstIndex { stripped($0).hasPrefix("[") } ?? lines.count
+        return lines[(header + 1)..<end].firstIndex { key($0) == name }
+    }
+    private static func checkNoOtherSpelling(_ lines: [String]) throws {
+        var table = ""
+        for line in lines {
+            let text = stripped(line)
+            if text.hasPrefix("[") { table = text.filter { !$0.isWhitespace }; continue }
+            let name = key(line)
+            if table == "" && (name == "container" || name == "container.cpus" || name == "container.memory") { throw unreadable }
+            if table == "[container]" && ["\"cpus\"", "'cpus'", "\"memory\"", "'memory'"].contains(name) { throw unreadable }
+        }
+    }
+}
