@@ -5,31 +5,27 @@ import HarborCore
 /// Environment gate for the inert verification snapshot hook.
 /// Both flags stay completely inert in normal app execution.
 enum SnapshotMode {
-    static var outputDirectory: String? {
-        let dir = ProcessInfo.processInfo.environment["HARBOR_SNAPSHOT_DIR"] ?? ""
+    private static let env = ProcessInfo.processInfo.environment
+
+    static let outputDirectory: String? = {
+        let dir = env["HARBOR_SNAPSHOT_DIR"] ?? ""
         return dir.isEmpty ? nil : dir
-    }
+    }()
 
     /// Sample mode requires BOTH `HARBOR_SNAPSHOT_DIR` and `HARBOR_SNAPSHOT_SAMPLE=1`.
     /// When enabled, the app never invokes `container` CLI commands or network checks.
-    static var isSampleMode: Bool {
-        outputDirectory != nil && ProcessInfo.processInfo.environment["HARBOR_SNAPSHOT_SAMPLE"] == "1"
-    }
+    static let isSampleMode: Bool = outputDirectory != nil && env["HARBOR_SNAPSHOT_SAMPLE"] == "1"
 
     /// Live sample window: sample mode plus `HARBOR_SNAPSHOT_LIVE=1` opens the sample overview at 1440x900 and
     /// keeps it running (no captures, no exit), so real Liquid Glass can be inspected or screenshotted by hand.
-    static var isLiveSample: Bool {
-        isSampleMode && ProcessInfo.processInfo.environment["HARBOR_SNAPSHOT_LIVE"] == "1"
-    }
+    static let isLiveSample: Bool = isSampleMode && env["HARBOR_SNAPSHOT_LIVE"] == "1"
 
     /// The hook is capturing PNGs (and controls the appearance itself).
-    static var isCapturing: Bool {
-        outputDirectory != nil && !isLiveSample
-    }
+    static let isCapturing: Bool = outputDirectory != nil && !isLiveSample
 
     /// Offscreen captures (`cacheDisplay`) cannot rasterize `.glassEffect`, so they draw the opaque fallback;
     /// normal execution and the live sample window use real glass.
-    static var usesOpaqueFallback: Bool { isCapturing }
+    static let usesOpaqueFallback: Bool = isCapturing
 }
 
 /// Snapshot-only sample data payload (lives strictly inside the Harbor app target).

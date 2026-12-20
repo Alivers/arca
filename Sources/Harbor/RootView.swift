@@ -6,17 +6,51 @@ import HarborCore
 /// conditional Signal Trace bar + docked bottom Workbench Deck + native popovers, sheets, and alerts.
 struct RootView: View {
     @Environment(Store.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openWindow) private var openWindow
     @AppStorage(Preference.appearance) private var appearanceRaw = AppAppearance.system.rawValue
 
-    private var commandDropdownVisible: Bool {
-        guard !store.commandDropdownDismissed else { return false }
-        return !CommandDropdownSearch.entries(store: store).isEmpty
+    var body: some View {
+        @Bindable var bindable = store
+        SwitchboardShellContent()
+            .foregroundStyle(Color.sbInk)
+            .background(Color.sbCanvas)
+            .background(MainWindowReader { store.mainWindow = $0 })
+            .toolbar { SwitchboardToolbar() }
+            .sheet(item: $bindable.sheet) { route in
+                SwitchboardSheetContent(route: route)
+                    .environment(store)
+                    .interactiveDismissDisabled(!route.dismissesOnBackdropTap)
+                    .modifier(ConfirmationAlertModifier(active: true))
+            }
+            .modifier(ConfirmationAlertModifier(active: store.sheet == nil))
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await store.refresh(includeSlowDue: true) }
+            }
+            .onAppear {
+                store.onOpenMainWindow = { openWindow(id: "main") }
+                (AppAppearance(rawValue: appearanceRaw) ?? .system).apply()
+            }
+            .onChange(of: appearanceRaw) { _, newValue in
+                (AppAppearance(rawValue: newValue) ?? .system).apply()
+            }
+            .dropDestination(for: URL.self) { urls, _ in store.open(urls) }
+            .snapshotHook(store: store)
+            .perfHarness(store: store)
+    }
+}
+
+/// Workspace body kept separate from `RootView` so engine, trace-visibility, and ⌘K dropdown changes
+/// never re-evaluate `RootView` or rebuild the AppKit toolbar bridge.
+private struct SwitchboardShellContent: View {
+    @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isEngineStopped: Bool {
+        if case .stopped = store.engine { return true }
+        return false
     }
 
     var body: some View {
-        @Bindable var bindable = store
         GeometryReader { geo in
             ZStack {
                 VStack(spacing: 0) {
@@ -25,69 +59,57 @@ struct RootView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(Color.sbCanvas)
                     } else {
-                        SwitchboardColumnsView()
+                        SwitchboardColumnsView(availableWidth: geo.size.width)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
 
                     SeamTraceBar()
                     WorkbenchDeckView(availableHeight: geo.size.height)
                 }
+                .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.isTraceVisible)
 
-                // Click-outside dismissal layer for the inline ⌘K Command dropdown
-                if commandDropdownVisible {
-                    Color.clear
-                        .contentShape(.rect)
-                        .onTapGesture {
-                            store.commandStartersOpen = false
-                            store.commandSelectedIndex = nil
-                            if !store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                // Dismiss the dropdown while keeping the live Switchboard filter active.
-                                store.commandDropdownDismissed = true
-                            }
-                            NSApp.keyWindow?.makeFirstResponder(nil)
-                        }
-                        .zIndex(20)
-
-                    CommandDropdownOverlay()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, 6)
-                        .transition(.opacity)
-                        .zIndex(28)
-                }
+                CommandDropdownLayer()
+                    .zIndex(20)
             }
             .coordinateSpace(name: "switchboardWindow")
         }
-        .foregroundStyle(Color.sbInk)
-        .background(Color.sbCanvas)
-        .background(MainWindowReader { store.mainWindow = $0 })
-        .toolbar { SwitchboardToolbar() }
-        .sheet(item: $bindable.sheet) { route in
-            SwitchboardSheetContent(route: route)
-                .environment(store)
-                .interactiveDismissDisabled(!route.dismissesOnBackdropTap)
-                .modifier(ConfirmationAlertModifier(active: true))
-        }
-        .modifier(ConfirmationAlertModifier(active: store.sheet == nil))
-        .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.activeTrace != nil)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.toastMessage)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await store.refresh(includeSlowDue: true) }
-        }
-        .onAppear {
-            store.onOpenMainWindow = { openWindow(id: "main") }
-            (AppAppearance(rawValue: appearanceRaw) ?? .system).apply()
-        }
-        .onChange(of: appearanceRaw) { _, newValue in
-            (AppAppearance(rawValue: newValue) ?? .system).apply()
-        }
-        .dropDestination(for: URL.self) { urls, _ in store.open(urls) }
-        .snapshotHook(store: store)
-        .perfHarness(store: store)
     }
+}
 
-    private var isEngineStopped: Bool {
-        if case .stopped = store.engine { return true }
-        return false
+/// Dedicated layer for the ⌘K dropdown and its click-outside backdrop so typing in the toolbar search field
+/// never invalidates `RootView`, the toolbar, or the Switchboard shell.
+private struct CommandDropdownLayer: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        if !store.commandDropdownDismissed {
+            let trimmed = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty || store.commandStartersOpen {
+                let snapshot = CommandDropdownSearch.snapshot(store: store)
+                if !snapshot.isEmpty {
+                    ZStack {
+                        Color.clear
+                            .contentShape(.rect)
+                            .onTapGesture {
+                                store.commandStartersOpen = false
+                                store.commandSelectedIndex = nil
+                                if !store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    // Dismiss the dropdown while keeping the live Switchboard filter active.
+                                    store.commandDropdownDismissed = true
+                                }
+                                NSApp.keyWindow?.makeFirstResponder(nil)
+                            }
+                            .zIndex(20)
+
+                        CommandDropdownOverlay(snapshot: snapshot)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .padding(.top, 6)
+                            .transition(.opacity)
+                            .zIndex(28)
+                    }
+                }
+            }
+        }
     }
 }
 

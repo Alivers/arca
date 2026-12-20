@@ -360,13 +360,29 @@ struct SlowRefreshScope: OptionSet {
     var imagesFolded = false
     var unusedImagesExpanded = false
 
-    var activeTarget: SwitchboardResourceID = .engine
+    var activeTarget: SwitchboardResourceID = .engine {
+        didSet { syncDerivedFlags() }
+    }
     var pinnedTabs: [SwitchboardResourceID] = [.engine]
-    var traceActive = false
-    var tracedTarget: SwitchboardResourceID?
+    var traceActive = false {
+        didSet { syncDerivedFlags() }
+    }
+    var tracedTarget: SwitchboardResourceID? {
+        didSet { syncDerivedFlags() }
+    }
 
-    var deckMode: DeckMode = .resource
-    var deckHeight: DeckHeight = .std
+    var deckMode: DeckMode = .resource {
+        didSet { syncDerivedFlags() }
+    }
+    var deckHeight: DeckHeight = .std {
+        didSet { syncDerivedFlags() }
+    }
+    /// Narrow observable flags updated only when their boolean/host value actually flips,
+    /// preventing selection/trace target changes from invalidating RootView, toolbar items, or deck dividers.
+    private(set) var isTraceVisible = false
+    private(set) var highlightedHostTarget: SwitchboardResourceID? = nil
+    private(set) var isChangesDeckActive = false
+    private(set) var isDiskDeckActive = false
     var deckSubTab: DeckSubTab = .logsExec
     /// Last sub-tab explicitly chosen by the user; kept across targets that do not support it.
     var preferredDeckSubTab: DeckSubTab? = nil
@@ -475,6 +491,119 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var xpcExitWaiter: XPCExitWaiter?
     @ObservationIgnored private var notificationRouter: AlertNotificationRouter?
     @ObservationIgnored var onOpenMainWindow: (@MainActor () -> Void)?
+
+    // Memoization caches for derived Switchboard state (all inputs are read before lookup so Observation tracks them).
+    @ObservationIgnored private var volumeSummariesMemo = ValueMemo<VolumeSummariesKey, [SwitchboardVolumeSummary]>()
+    @ObservationIgnored private var imageCatalogMemo = ValueMemo<ImageCatalogKey, SwitchboardImageCatalog>()
+    @ObservationIgnored private var activeFaultsMemo = ValueMemo<ActiveFaultsKey, [SwitchboardFault]>()
+    @ObservationIgnored private var traceMemo = ValueMemo<TraceKey, SwitchboardTrace.Result>()
+    @ObservationIgnored private var relatedStorageMemo = ValueMemo<RelatedStorageKey, Set<SwitchboardResourceID>>()
+    @ObservationIgnored private var parsedCommandMemo = ValueMemo<ParsedCommandKey, SwitchboardCommandParser.Parsed?>()
+    @ObservationIgnored private var diskOverviewMemo = ValueMemo<DiskOverviewKey, DiskOverview>()
+    @ObservationIgnored private var effectiveNetworksMemo = ValueMemo<EffectiveNetworksKey, [NetworkRecord]>()
+    @ObservationIgnored private var containersByNetworkMemo = ValueMemo<[ContainerRow], [String: [ContainerRow]]>()
+    @ObservationIgnored private var visualContextMemo = ValueMemo<VisualContextKey, SwitchboardVisualContext>()
+    @ObservationIgnored private var imagesByCanonicalMemo = ValueMemo<[ImageRow], [String: ImageRow]>()
+    @ObservationIgnored private var containerImageMetaMemo = ValueMemo<ContainerImageMetaKey, [String: ContainerImageMeta]>()
+    @ObservationIgnored private var networkTrafficCache: [NetworkTrafficCacheKey: NetworkTrafficSummary] = [:]
+
+    private struct VolumeSummariesKey: Equatable {
+        let volumes: [VolumeRecord]
+        let containers: [ContainerRow]
+    }
+    private struct ImageCatalogKey: Equatable {
+        let images: [ImageRow]
+        let containers: [ContainerRow]
+        let clusters: [ClusterRecord]
+        let builder: BuilderStatus?
+    }
+    private struct ActiveFaultsKey: Equatable {
+        let engine: EngineState
+        let unsupportedVersion: String?
+        let containers: [ContainerRow]
+        let clusters: [ClusterRecord]
+        let containerError: String?
+        let imageError: String?
+    }
+    private struct TraceKey: Equatable {
+        let origin: SwitchboardResourceID
+        let containers: [ContainerRow]
+        let networks: [NetworkRecord]
+        let volumes: [VolumeRecord]
+        let images: [ImageRow]
+        let clusters: [ClusterRecord]
+        let machines: [MachineRecord]
+        let builder: BuilderStatus?
+        let dnsDomains: [DNSDomainRecord]
+        let registries: [RegistryRecord]
+    }
+    private struct RelatedStorageKey: Equatable {
+        let target: SwitchboardResourceID
+        let containers: [ContainerRow]
+        let images: [ImageRow]
+    }
+    private struct ParsedCommandKey: Equatable {
+        let query: String
+        let context: SwitchboardCommandParser.Context
+    }
+    private struct DiskOverviewKey: Equatable {
+        let diskUsage: SystemDiskUsage?
+        let containers: [ContainerRow]
+        let volumes: [VolumeRecord]
+        let images: [ImageRow]
+        let clusters: [ClusterRecord]
+        let machines: [MachineRecord]
+        let builder: BuilderStatus?
+        let bundleSizes: [String: Int64]
+        let hostDisk: HostDiskCapacity?
+    }
+    private struct EffectiveNetworksKey: Equatable {
+        let engineRunning: Bool
+        let networks: [NetworkRecord]
+        let containers: [ContainerRow]
+    }
+    private struct VisualContextKey: Equatable {
+        let focusedTarget: SwitchboardResourceID?
+        let trace: SwitchboardTrace.Result?
+        let relatedStorage: Set<SwitchboardResourceID>
+        let commandQuery: String
+        let hasParsedCommand: Bool
+    }
+    private struct ContainerImageMetaKey: Equatable {
+        let containers: [ContainerRow]
+        let images: [ImageRow]
+    }
+    struct ContainerImageMeta: Equatable {
+        let shortName: String
+        let matchingReference: String?
+    }
+    private struct NetworkTrafficCacheKey: Hashable {
+        let networkName: String
+        let range: StatsTimeRange
+        let revision: Int
+        let memberIDs: [String]
+        let sampleMode: Bool
+    }
+
+    private static let hhmmFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        return fmt
+    }()
+
+    private func syncDerivedFlags() {
+        let traceVis = traceActive && tracedTarget != nil
+        if isTraceVisible != traceVis { isTraceVisible = traceVis }
+
+        let hostTarget: SwitchboardResourceID? = (deckMode == .resource && traceActive && activeTarget.isHostResource) ? activeTarget : nil
+        if highlightedHostTarget != hostTarget { highlightedHostTarget = hostTarget }
+
+        let changesActive = deckMode == .changes && deckHeight != .min
+        if isChangesDeckActive != changesActive { isChangesDeckActive = changesActive }
+
+        let diskActive = deckMode == .disk
+        if isDiskDeckActive != diskActive { isDiskDeckActive = diskActive }
+    }
 
     private static let statsLogger = Logger(subsystem: "dev.local.harbor", category: "stats")
 
@@ -621,30 +750,50 @@ struct SlowRefreshScope: OptionSet {
     // MARK: Computed Switchboard Derivations
 
     var volumeSummaries: [SwitchboardVolumeSummary] {
-        SwitchboardVolumeSummary.build(volumes: volumes, containers: containers)
+        let key = VolumeSummariesKey(volumes: volumes, containers: containers)
+        return volumeSummariesMemo.get(for: key) {
+            SwitchboardVolumeSummary.build(volumes: key.volumes, containers: key.containers)
+        }
     }
 
     var imageCatalog: SwitchboardImageCatalog {
-        SwitchboardImageCatalog.build(images: images, containers: containers, clusters: clusters, builder: builderStatus)
+        let key = ImageCatalogKey(images: images, containers: containers, clusters: clusters, builder: builderStatus)
+        return imageCatalogMemo.get(for: key) {
+            SwitchboardImageCatalog.build(
+                images: key.images,
+                containers: key.containers,
+                clusters: key.clusters,
+                builder: key.builder
+            )
+        }
     }
 
     var activeFaults: [SwitchboardFault] {
-        let stopReason: String? = if case .stopped(let msg) = engine { msg } else { nil }
-        return SwitchboardFault.detect(
-            engineRunning: engine.isRunning,
-            engineInstalled: engine.isInstalled || engine == .checking,
-            engineStopReason: stopReason,
+        let key = ActiveFaultsKey(
+            engine: engine,
             unsupportedVersion: unsupportedVersion,
             containers: containers,
             clusters: clusters,
             containerError: containerError,
             imageError: imageError
         )
+        return activeFaultsMemo.get(for: key) {
+            let stopReason: String? = if case .stopped(let msg) = key.engine { msg } else { nil }
+            return SwitchboardFault.detect(
+                engineRunning: key.engine.isRunning,
+                engineInstalled: key.engine.isInstalled || key.engine == .checking,
+                engineStopReason: stopReason,
+                unsupportedVersion: key.unsupportedVersion,
+                containers: key.containers,
+                clusters: key.clusters,
+                containerError: key.containerError,
+                imageError: key.imageError
+            )
+        }
     }
 
-    var activeTrace: SwitchboardTrace.Result? {
-        guard traceActive, let origin = tracedTarget else { return nil }
-        return SwitchboardTrace.compute(
+    func trace(for origin: SwitchboardResourceID) -> SwitchboardTrace.Result {
+        let key = TraceKey(
             origin: origin,
             containers: containers,
             networks: networks,
@@ -656,12 +805,36 @@ struct SlowRefreshScope: OptionSet {
             dnsDomains: dnsDomains,
             registries: registries
         )
+        return traceMemo.get(for: key) {
+            SwitchboardTrace.compute(
+                origin: key.origin,
+                containers: key.containers,
+                networks: key.networks,
+                volumes: key.volumes,
+                images: key.images,
+                clusters: key.clusters,
+                machines: key.machines,
+                builder: key.builder,
+                dnsDomains: key.dnsDomains,
+                registries: key.registries
+            )
+        }
+    }
+
+    var activeTrace: SwitchboardTrace.Result? {
+        guard traceActive, let origin = tracedTarget else { return nil }
+        return trace(for: origin)
     }
 
     /// Volumes & Images (Column 02) resources related to the currently selected container (used for soft selection tint).
     var relatedSelectedStorage: Set<SwitchboardResourceID> {
         guard deckMode == .resource else { return [] }
-        return SwitchboardTrace.relatedStorageIDs(for: activeTarget, containers: containers, images: images)
+        let target = activeTarget
+        guard case .container = target else { return [] }
+        let key = RelatedStorageKey(target: target, containers: containers, images: images)
+        return relatedStorageMemo.get(for: key) {
+            SwitchboardTrace.relatedStorageIDs(for: key.target, containers: key.containers, images: key.images)
+        }
     }
 
     var commandContext: SwitchboardCommandParser.Context {
@@ -670,7 +843,36 @@ struct SlowRefreshScope: OptionSet {
     }
 
     var parsedCommand: SwitchboardCommandParser.Parsed? {
-        SwitchboardCommandParser.parse(commandQuery, context: commandContext)
+        let query = commandQuery
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let key = ParsedCommandKey(query: query, context: commandContext)
+        return parsedCommandMemo.get(for: key) {
+            SwitchboardCommandParser.parse(key.query, context: key.context)
+        }
+    }
+
+    var visualContext: SwitchboardVisualContext {
+        let focusedTarget: SwitchboardResourceID? = deckMode == .resource ? activeTarget : nil
+        let trace = activeTrace
+        let related = relatedSelectedStorage
+        let query = commandQuery
+        let hasParsed = parsedCommand != nil
+        let key = VisualContextKey(
+            focusedTarget: focusedTarget,
+            trace: trace,
+            relatedStorage: related,
+            commandQuery: query,
+            hasParsedCommand: hasParsed
+        )
+        return visualContextMemo.get(for: key) {
+            SwitchboardVisualContext(
+                focusedTarget: key.focusedTarget,
+                trace: key.trace,
+                relatedStorage: key.relatedStorage,
+                commandQuery: key.commandQuery,
+                hasParsedCommand: key.hasParsedCommand
+            )
+        }
     }
 
     var unseenChangeCount: Int {
@@ -678,13 +880,11 @@ struct SlowRefreshScope: OptionSet {
     }
 
     var lastVisitTimeLabel: String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        return fmt.string(from: lastVisitDate)
+        Self.hhmmFormatter.string(from: lastVisitDate)
     }
 
     var diskOverview: DiskOverview {
-        DiskOverview.build(
+        let key = DiskOverviewKey(
             diskUsage: diskUsage,
             containers: containers,
             volumes: volumes,
@@ -695,6 +895,19 @@ struct SlowRefreshScope: OptionSet {
             bundleSizes: bundleSizes,
             hostDisk: hostDisk
         )
+        return diskOverviewMemo.get(for: key) {
+            DiskOverview.build(
+                diskUsage: key.diskUsage,
+                containers: key.containers,
+                volumes: key.volumes,
+                images: key.images,
+                clusters: key.clusters,
+                machines: key.machines,
+                builder: key.builder,
+                bundleSizes: key.bundleSizes,
+                hostDisk: key.hostDisk
+            )
+        }
     }
 
     var totalReclaimableBytes: Int64 {
@@ -712,23 +925,27 @@ struct SlowRefreshScope: OptionSet {
 
     /// All network groups in Column 01: configured networks plus any network referenced by containers.
     var effectiveNetworks: [NetworkRecord] {
-        guard engine.isRunning else { return [] }
-        var result = networks
-        var seen = Set(result.map(\.name))
-        if !seen.contains("default") {
-            result.insert(NetworkRecord(name: "default", subnet: "", isBuiltin: true), at: 0)
-            seen.insert("default")
-        }
-        for ctr in containers {
-            for n in ctr.details?.networks ?? [] where !n.name.isEmpty && !seen.contains(n.name) {
-                result.append(NetworkRecord(name: n.name, subnet: "", isBuiltin: false))
-                seen.insert(n.name)
+        let running = engine.isRunning
+        guard running else { return [] }
+        let key = EffectiveNetworksKey(engineRunning: running, networks: networks, containers: containers)
+        return effectiveNetworksMemo.get(for: key) {
+            var result = key.networks
+            var seen = Set(result.map(\.name))
+            if !seen.contains("default") {
+                result.insert(NetworkRecord(name: "default", subnet: "", isBuiltin: true), at: 0)
+                seen.insert("default")
             }
-        }
-        return result.sorted { lhs, rhs in
-            if lhs.name == "default" { return true }
-            if rhs.name == "default" { return false }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            for ctr in key.containers {
+                for n in ctr.details?.networks ?? [] where !n.name.isEmpty && !seen.contains(n.name) {
+                    result.append(NetworkRecord(name: n.name, subnet: "", isBuiltin: false))
+                    seen.insert(n.name)
+                }
+            }
+            return result.sorted { lhs, rhs in
+                if lhs.name == "default" { return true }
+                if rhs.name == "default" { return false }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
         }
     }
 
@@ -749,17 +966,64 @@ struct SlowRefreshScope: OptionSet {
         return (rxTotal, txTotal)
     }
 
+    private var containersByNetwork: [String: [ContainerRow]] {
+        let current = containers
+        return containersByNetworkMemo.get(for: current) {
+            var grouped: [String: [ContainerRow]] = [:]
+            for ctr in current {
+                let nets = ctr.details?.networks.map(\.name) ?? []
+                if nets.isEmpty {
+                    grouped["default", default: []].append(ctr)
+                } else {
+                    var seen = Set<String>()
+                    for name in nets where seen.insert(name).inserted {
+                        grouped[name, default: []].append(ctr)
+                    }
+                }
+            }
+            for key in grouped.keys {
+                grouped[key]?.sort { lhs, rhs in
+                    let lf = SwitchboardFault.containerCauseText(state: lhs.state) != nil
+                    let rf = SwitchboardFault.containerCauseText(state: rhs.state) != nil
+                    if lf != rf { return lf }
+                    if lhs.running != rhs.running { return lhs.running }
+                    return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+                }
+            }
+            return grouped
+        }
+    }
+
     func containers(on networkName: String) -> [ContainerRow] {
-        containers.filter { ctr in
-            let nets = ctr.details?.networks.map(\.name) ?? []
-            if nets.isEmpty { return networkName == "default" }
-            return nets.contains(networkName)
-        }.sorted { lhs, rhs in
-            let lf = SwitchboardFault.containerCauseText(state: lhs.state) != nil
-            let rf = SwitchboardFault.containerCauseText(state: rhs.state) != nil
-            if lf != rf { return lf }
-            if lhs.running != rhs.running { return lhs.running }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        containersByNetwork[networkName] ?? []
+    }
+
+    private var imagesByCanonical: [String: ImageRow] {
+        let current = images
+        return imagesByCanonicalMemo.get(for: current) {
+            var map: [String: ImageRow] = [:]
+            map.reserveCapacity(current.count)
+            for img in current {
+                let canon = ImageReference.canonical(img.reference)
+                if map[canon] == nil { map[canon] = img }
+            }
+            return map
+        }
+    }
+
+    var containerImageMeta: [String: ContainerImageMeta] {
+        let key = ContainerImageMetaKey(containers: containers, images: images)
+        return containerImageMetaMemo.get(for: key) {
+            let byCanonical = imagesByCanonical
+            var map: [String: ContainerImageMeta] = [:]
+            map.reserveCapacity(key.containers.count)
+            for ctr in key.containers {
+                let match = byCanonical[ImageReference.canonical(ctr.image)]
+                let display = ImageReference.displayParts(ctr.image, digest: match?.digest ?? "")
+                let short = display.isDigestBadge ? display.name : "\(display.name):\(display.badge)"
+                map[ctr.id] = ContainerImageMeta(shortName: short, matchingReference: match?.reference)
+            }
+            return map
         }
     }
 
@@ -776,11 +1040,20 @@ struct SlowRefreshScope: OptionSet {
         case .machine(let n): return n
         case .volume(let n): return n
         case .image(let ref):
-            let img = images.first { ImageReference.sameImage($0.reference, ref) }
+            let img = imagesByCanonical[ImageReference.canonical(ref)]
             let parts = ImageReference.displayParts(img?.reference ?? ref, digest: img?.digest ?? "")
             return parts.isDigestBadge ? parts.name : "\(parts.name):\(parts.badge)"
         case .unusedImages: return "+\(imageCatalog.unused.count) unused images"
         }
+    }
+
+    func confirmPruneUnusedImages() {
+        confirm(
+            title: "Prune all unused images?",
+            message: "Deletes every image not referenced by a container (container image prune --all). Active images stay protected. This also removes Apple Container's hidden init image (and the builder image if no builder exists); they are downloaded again the next time a container or build starts.",
+            confirmTitle: "Prune images",
+            destructive: true
+        ) { self.pruneImages(all: true) }
     }
 
     func statusKind(for target: SwitchboardResourceID) -> SBStatusKind {
@@ -1610,14 +1883,41 @@ struct SlowRefreshScope: OptionSet {
         return await statsDatabase.queryEvents(containerID: containerID, from: startDate, to: endDate)
     }
 
+    func cachedNetworkTraffic(
+        networkName: String,
+        range: StatsTimeRange,
+        memberIDs: [String]
+    ) -> NetworkTrafficSummary? {
+        let key = NetworkTrafficCacheKey(
+            networkName: networkName,
+            range: range,
+            revision: statsHistoryRevision,
+            memberIDs: memberIDs,
+            sampleMode: SnapshotMode.isSampleMode
+        )
+        return networkTrafficCache[key]
+    }
+
     func queryNetworkTraffic(
         networkName: String,
         range: StatsTimeRange,
         now: Date = Date()
     ) async -> NetworkTrafficSummary {
         let members = NetworkTrafficAggregator.members(of: networkName, in: containers)
+        let cacheKey = NetworkTrafficCacheKey(
+            networkName: networkName,
+            range: range,
+            revision: statsHistoryRevision,
+            memberIDs: members.map(\.id),
+            sampleMode: SnapshotMode.isSampleMode
+        )
+        if let cached = networkTrafficCache[cacheKey] {
+            return cached
+        }
         if SnapshotMode.isSampleMode {
-            return SnapshotSampleData.networkTraffic(networkName: networkName, members: members, range: range, now: now)
+            let summary = SnapshotSampleData.networkTraffic(networkName: networkName, members: members, range: range, now: now)
+            storeNetworkTrafficCache(summary, for: cacheKey)
+            return summary
         }
         guard !members.isEmpty else {
             return .empty(networkName: networkName, range: range, now: now)
@@ -1635,15 +1935,27 @@ struct SlowRefreshScope: OptionSet {
                 liveMap[member.id] = (rate.rx, rate.tx)
             }
         }
-        return NetworkTrafficAggregator.aggregate(
-            networkName: networkName,
-            members: members,
-            memberSeries: memberSeries,
-            liveRates: liveMap,
-            range: range,
-            startDate: startDate,
-            endDate: now
-        )
+        let summary = await Task.detached(priority: .userInitiated) {
+            NetworkTrafficAggregator.aggregate(
+                networkName: networkName,
+                members: members,
+                memberSeries: memberSeries,
+                liveRates: liveMap,
+                range: range,
+                startDate: startDate,
+                endDate: now
+            )
+        }.value
+        storeNetworkTrafficCache(summary, for: cacheKey)
+        return summary
+    }
+
+    private func storeNetworkTrafficCache(_ summary: NetworkTrafficSummary, for key: NetworkTrafficCacheKey) {
+        if networkTrafficCache.count >= 24 {
+            networkTrafficCache = networkTrafficCache.filter { $0.key.revision == key.revision }
+            if networkTrafficCache.count >= 24 { networkTrafficCache.removeAll(keepingCapacity: true) }
+        }
+        networkTrafficCache[key] = summary
     }
 
     // MARK: Persistent Stats History API

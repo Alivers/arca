@@ -3325,6 +3325,235 @@ final class HarborCoreTests {
         XCTAssertEqual(StatsTimeRange.resolve(preferred: .live, running: false, latestRecordedDate: nil, now: now), .live)
         XCTAssertEqual(StatsTimeRange.resolve(preferred: .live, running: true, latestRecordedDate: twoHoursAgo, now: now), .live)
     }
+
+    func testValueMemoAndVisualContextResolution() {
+        // 1) ValueMemo caches per equal key and recomputes on key change or invalidation.
+        var memo = ValueMemo<[Int], Int>()
+        var calls = 0
+        let first = memo.get(for: [1, 2, 3]) { calls += 1; return 6 }
+        let second = memo.get(for: [1, 2, 3]) { calls += 1; return 99 }
+        XCTAssertEqual(first, 6)
+        XCTAssertEqual(second, 6)
+        XCTAssertEqual(calls, 1)
+
+        let third = memo.get(for: [1, 2, 4]) { calls += 1; return 7 }
+        XCTAssertEqual(third, 7)
+        XCTAssertEqual(calls, 2)
+
+        memo.invalidate()
+        let fourth = memo.get(for: [1, 2, 4]) { calls += 1; return 70 }
+        XCTAssertEqual(fourth, 70)
+        XCTAssertEqual(calls, 3)
+
+        // 2) Host resource classification.
+        XCTAssertTrue(SwitchboardResourceID.engine.isHostResource)
+        XCTAssertTrue(SwitchboardResourceID.builder.isHostResource)
+        XCTAssertTrue(SwitchboardResourceID.dns.isHostResource)
+        XCTAssertTrue(SwitchboardResourceID.registry("ghcr.io").isHostResource)
+        XCTAssertFalse(SwitchboardResourceID.container("web").isHostResource)
+        XCTAssertFalse(SwitchboardResourceID.network("default").isHostResource)
+        XCTAssertFalse(SwitchboardResourceID.volume("pgdata").isHostResource)
+        XCTAssertFalse(SwitchboardResourceID.image("nginx:latest").isHostResource)
+
+        // 3) Selection without trace tints related storage and does not evaluate searchableFields lazily.
+        var evaluatedFields = false
+        let selectedCtx = SwitchboardVisualContext(
+            focusedTarget: .container("web"),
+            trace: nil,
+            relatedStorage: [.volume("pgdata"), .image("nginx:latest")],
+            commandQuery: "",
+            hasParsedCommand: false
+        )
+        let webState = selectedCtx.rowState(for: .container("web"), searchableFields: { evaluatedFields = true; return ["web"] }())
+        XCTAssertEqual(webState, SwitchboardRowVisualState(highlight: .selected, dimmed: false, relation: nil, isSelected: true))
+        XCTAssertFalse(evaluatedFields)
+
+        let volState = selectedCtx.rowState(for: .volume("pgdata"))
+        XCTAssertEqual(volState, SwitchboardRowVisualState(highlight: .related, dimmed: false, relation: nil, isSelected: false))
+
+        let otherState = selectedCtx.rowState(for: .container("redis"))
+        XCTAssertEqual(otherState, SwitchboardRowVisualState(highlight: .normal, dimmed: false, relation: nil, isSelected: false))
+
+        // 4) Active trace marks origin, related neighbors with relation tags, and dims unrelated rows and networks.
+        let trace = SwitchboardTrace.Result(
+            origin: .container("web"),
+            originName: "web",
+            relations: [
+                .network("default"): "network",
+                .volume("pgdata"): "mounts /data"
+            ],
+            links: []
+        )
+        let traceCtx = SwitchboardVisualContext(
+            focusedTarget: .container("web"),
+            trace: trace,
+            relatedStorage: [.volume("pgdata")],
+            commandQuery: "",
+            hasParsedCommand: false
+        )
+        XCTAssertEqual(
+            traceCtx.rowState(for: .container("web")),
+            SwitchboardRowVisualState(highlight: .tracedOrigin, dimmed: false, relation: nil, isSelected: true)
+        )
+        XCTAssertEqual(
+            traceCtx.rowState(for: .volume("pgdata")),
+            SwitchboardRowVisualState(highlight: .traced, dimmed: false, relation: "mounts /data", isSelected: false)
+        )
+        let dimmedRow = traceCtx.rowState(for: .container("redis"))
+        XCTAssertEqual(dimmedRow, SwitchboardRowVisualState(highlight: .normal, dimmed: true, relation: nil, isSelected: false))
+        XCTAssertEqual(dimmedRow.opacity, 0.40)
+
+        let defaultNetState = traceCtx.networkState(name: "default", memberContainerIDs: ["web", "redis"])
+        XCTAssertEqual(defaultNetState, SwitchboardNetworkVisualState(isTraced: true, isSelected: false, dimmed: false))
+        let childOnlyNetState = traceCtx.networkState(name: "backend", memberContainerIDs: ["web"])
+        XCTAssertEqual(childOnlyNetState, SwitchboardNetworkVisualState(isTraced: false, isSelected: false, dimmed: false))
+        let unrelatedNetState = traceCtx.networkState(name: "isolated", memberContainerIDs: ["redis"])
+        XCTAssertEqual(unrelatedNetState, SwitchboardNetworkVisualState(isTraced: false, isSelected: false, dimmed: true))
+        XCTAssertEqual(unrelatedNetState.opacity, 0.44)
+
+        // 5) Free-text filter highlights hits and dims misses; parsed commands disable text filtering.
+        let filterCtx = SwitchboardVisualContext(
+            focusedTarget: .container("web"),
+            trace: nil,
+            relatedStorage: [.volume("pgdata")],
+            commandQuery: "red",
+            hasParsedCommand: false
+        )
+        XCTAssertEqual(
+            filterCtx.rowState(for: .container("redis"), searchableFields: ["redis", "redis:7"]),
+            SwitchboardRowVisualState(highlight: .traced, dimmed: false, relation: nil, isSelected: false)
+        )
+        XCTAssertEqual(
+            filterCtx.rowState(for: .container("web"), searchableFields: ["web", "nginx"]),
+            SwitchboardRowVisualState(highlight: .selected, dimmed: true, relation: nil, isSelected: true)
+        )
+        XCTAssertEqual(
+            filterCtx.rowState(for: .volume("pgdata"), searchableFields: ["pgdata"]),
+            SwitchboardRowVisualState(highlight: .normal, dimmed: true, relation: nil, isSelected: false)
+        )
+
+        let parsedCmdCtx = SwitchboardVisualContext(
+            focusedTarget: nil,
+            trace: nil,
+            relatedStorage: [],
+            commandQuery: "logs web",
+            hasParsedCommand: true
+        )
+        XCTAssertFalse(parsedCmdCtx.filterByQuery)
+        XCTAssertEqual(
+            parsedCmdCtx.rowState(for: .container("redis"), searchableFields: ["redis"]),
+            SwitchboardRowVisualState(highlight: .normal, dimmed: false, relation: nil, isSelected: false)
+        )
+
+        // 6) label: filter matches only containers with matching labels, even when parsedCommand is present.
+        let labelCtx = SwitchboardVisualContext(
+            focusedTarget: nil,
+            trace: nil,
+            relatedStorage: [],
+            commandQuery: "label:env=prod",
+            hasParsedCommand: true
+        )
+        XCTAssertTrue(labelCtx.filterByQuery)
+        XCTAssertEqual(
+            labelCtx.rowState(for: .container("web"), searchableFields: ["web"], labels: ["env": "prod"]),
+            SwitchboardRowVisualState(highlight: .traced, dimmed: false, relation: nil, isSelected: false)
+        )
+        XCTAssertEqual(
+            labelCtx.rowState(for: .container("dev"), searchableFields: ["dev"], labels: ["env": "dev"]),
+            SwitchboardRowVisualState(highlight: .normal, dimmed: true, relation: nil, isSelected: false)
+        )
+        XCTAssertEqual(
+            labelCtx.rowState(for: .volume("pgdata"), searchableFields: ["pgdata", "env=prod"]),
+            SwitchboardRowVisualState(highlight: .normal, dimmed: true, relation: nil, isSelected: false)
+        )
+    }
+
+    func testPreparedStatsSeriesFilteringScalesAndEvents() {
+        let start = Date(timeIntervalSince1970: 1_750_000_000)
+        let end = start.addingTimeInterval(3_600)
+        let p0 = StatsChartPoint(
+            timestamp: start.addingTimeInterval(60),
+            segmentID: 0,
+            cpuPercent: nil,
+            memoryUsageBytes: 128 * 1_048_576,
+            networkRxRate: nil,
+            networkTxRate: 4_096,
+            numProcesses: 12
+        )
+        let p1 = StatsChartPoint(
+            timestamp: start.addingTimeInterval(120),
+            segmentID: 0,
+            cpuPercent: 140,
+            memoryUsageBytes: 256 * 1_048_576,
+            networkRxRate: 100_000,
+            networkTxRate: 20_000,
+            numProcesses: 16
+        )
+        let p2 = StatsChartPoint(
+            timestamp: start.addingTimeInterval(1_800),
+            segmentID: 1,
+            cpuPercent: 25,
+            memoryUsageBytes: 64 * 1_048_576,
+            networkRxRate: 2_000,
+            networkTxRate: nil,
+            numProcesses: nil
+        )
+        let series = StatsSeries(
+            points: [p0, p1, p2],
+            range: .oneHour,
+            startDate: start,
+            endDate: end,
+            cpuAvg: 82.5,
+            cpuPeak: 140,
+            memoryAvgBytes: 149 * 1_048_576,
+            memoryPeakBytes: 256 * 1_048_576,
+            memoryLimitBytes: 512 * 1_048_576,
+            networkRxAvg: 51_000,
+            networkRxPeak: 100_000,
+            networkTxAvg: 12_000,
+            networkTxPeak: 20_000,
+            pidsAvg: 14,
+            pidsPeak: 16,
+            hasGaps: true,
+            singlePointSegments: [1]
+        )
+
+        let events: [ResourceEvent] = [
+            ResourceEvent(containerID: "web", timestamp: start.addingTimeInterval(-30), kind: .started),
+            ResourceEvent(containerID: "web", timestamp: start.addingTimeInterval(300), kind: .restarted),
+            ResourceEvent(containerID: "web", timestamp: start.addingTimeInterval(600), kind: .cpuSpike, durationSeconds: 45, peakValue: 9_500),
+            ResourceEvent(containerID: "web", timestamp: start.addingTimeInterval(3_590), kind: .memoryAtLimit, durationSeconds: 120, peakValue: 500_000_000)
+        ]
+
+        let prepared = PreparedStatsSeries.build(series: series, events: events, cpuCores: 2, memoryLimitBytes: 512 * 1_048_576)
+
+        XCTAssertEqual(prepared.cpuPoints.count, 2)
+        XCTAssertEqual(prepared.singleCPUPoints.count, 1)
+        XCTAssertEqual(prepared.singleCPUPoints[0].timestamp, p2.timestamp)
+        XCTAssertEqual(prepared.memoryPoints.count, 3)
+        XCTAssertEqual(prepared.singleMemoryPoints.count, 1)
+        XCTAssertEqual(prepared.networkRxPoints.count, 2)
+        XCTAssertEqual(prepared.singleNetworkRxPoints.count, 1)
+        XCTAssertEqual(prepared.networkTxPoints.count, 2)
+        XCTAssertEqual(prepared.singleNetworkTxPoints.count, 0)
+        XCTAssertTrue(prepared.hasNetworkRatePoints)
+        XCTAssertEqual(prepared.pidPoints.count, 2)
+        XCTAssertEqual(prepared.singlePIDPoints.count, 0)
+
+        XCTAssertEqual(prepared.cpuYMax, 200)
+        XCTAssertEqual(prepared.cpuYTicks, [0, 100, 200])
+        XCTAssertLessThan(abs(prepared.networkYMax - 115_000), 0.01)
+        XCTAssertEqual(prepared.pidsYMax, 20)
+        XCTAssertEqual(prepared.visibleLifecycleEvents.count, 1)
+        XCTAssertEqual(prepared.visibleLifecycleEvents[0].kind, ResourceEventKind.restarted)
+        XCTAssertEqual(prepared.cpuSpikeBands.count, 1)
+        XCTAssertEqual(prepared.memoryLimitBands.count, 1)
+        XCTAssertEqual(prepared.memoryLimitBands[0].end, end)
+        XCTAssertEqual(prepared.sortedEventsDescending.first?.kind, ResourceEventKind.memoryAtLimit)
+        XCTAssertEqual(prepared.sortedEventsDescending.last?.kind, ResourceEventKind.started)
+        XCTAssertEqual(prepared.xTicks(compact: true), StatsHistory.xAxisTicks(from: start, to: end, range: .oneHour, compact: true))
+        XCTAssertEqual(prepared.xTicks(compact: false), StatsHistory.xAxisTicks(from: start, to: end, range: .oneHour, compact: false))
+    }
 }
 
 final class Chunks: @unchecked Sendable {
@@ -3410,6 +3639,8 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testXPCExitWaitReplyDecoding()
         try await suite.testStatsDatabaseEventsMigrationRetentionAndClear()
         suite.testSwitchboardDeckTabAndStatsRangeResolution()
-        print("PASS: 57 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Harbor-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution")
+        suite.testValueMemoAndVisualContextResolution()
+        suite.testPreparedStatsSeriesFilteringScalesAndEvents()
+        print("PASS: 59 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Harbor-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events")
     }
 }

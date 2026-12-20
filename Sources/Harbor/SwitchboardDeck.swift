@@ -49,7 +49,7 @@ struct WorkbenchDeckView: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: store.deckHeight)
         .sbChromeMaterial(fallback: .sbWell)
         .overlay(alignment: .top) {
-            if store.activeTrace == nil {
+            if !store.isTraceVisible {
                 Rectangle().fill(Color.sbDivider).frame(height: 1)
             }
         }
@@ -1079,18 +1079,7 @@ private struct DeckOverviewPane: View {
 
     @ViewBuilder
     private var standardOverviewBody: some View {
-        let trace = SwitchboardTrace.compute(
-            origin: target,
-            containers: store.containers,
-            networks: store.networks,
-            volumes: store.volumes,
-            images: store.images,
-            clusters: store.clusters,
-            machines: store.machines,
-            builder: store.builderStatus,
-            dnsDomains: store.dnsDomains,
-            registries: store.registries
-        )
+        let trace = store.trace(for: target)
 
         ScrollView {
             HStack(alignment: .top, spacing: 16) {
@@ -1454,6 +1443,26 @@ private struct DeckOverviewPane: View {
     }
 }
 
+/// Observable model for `NetworkOverviewPane`'s Traffic & Top talkers so async traffic updates
+/// never re-evaluate Runtime details or `StatsRangePicker` and `PreparedStatsSeries` is built once per load.
+@MainActor @Observable
+private final class NetworkTrafficViewModel {
+    var summary: NetworkTrafficSummary
+    var prepared: PreparedStatsSeries
+
+    init() {
+        let empty = NetworkTrafficSummary.empty(networkName: "", range: .oneHour)
+        self.summary = empty
+        self.prepared = PreparedStatsSeries.build(series: empty.series)
+    }
+
+    func apply(_ next: NetworkTrafficSummary) {
+        guard summary != next else { return }
+        summary = next
+        prepared = PreparedStatsSeries.build(series: next.series)
+    }
+}
+
 private struct NetworkOverviewPane: View {
     @Environment(Store.self) private var store
     @Environment(\.colorSchemeContrast) private var contrast
@@ -1467,44 +1476,17 @@ private struct NetworkOverviewPane: View {
     }
 
     @ViewState<StatsTimeRange> private var selectedRange: StatsTimeRange = .oneHour
-    @ViewState<NetworkTrafficSummary> private var summary: NetworkTrafficSummary = .empty(networkName: "", range: .oneHour)
+    @ViewState<NetworkTrafficViewModel> private var trafficModel = NetworkTrafficViewModel()
     @ViewState<StatsHoverModel> private var hoverModel = StatsHoverModel()
 
     private var separatorColor: Color { contrast == .increased ? .sbBorder : .sbHairline }
 
     var body: some View {
-        let net = store.effectiveNetworks.first { $0.name == networkName }
-        let leaseCount = net.map(store.ipv4Leases(on:)) ?? 0
         let members = store.containers(on: networkName)
         let memberIDs = members.map(\.id)
-        let liveRate = store.networkLiveRate(for: networkName)
-        let displayLiveRx = SnapshotMode.isSampleMode ? (liveRate.rx > 0 ? liveRate.rx : summary.liveRxRate) : liveRate.rx
-        let displayLiveTx = SnapshotMode.isSampleMode ? (liveRate.tx > 0 ? liveRate.tx : summary.liveTxRate) : liveRate.tx
 
         HStack(spacing: 0) {
-            // Left column: Network runtime details
-            ScrollView {
-                VStack(alignment: .leading, spacing: 5) {
-                    SBSectionHeader("Runtime details")
-                        .frame(height: 20)
-                    detailRow("mode", net?.mode.isEmpty == false ? net!.mode : "—")
-                    detailRow("IPv4 subnet", net?.subnet.isEmpty == false ? net!.subnet : "—")
-                    detailRow("gateway", net?.gateway.isEmpty == false ? net!.gateway : "—")
-                    detailRow("IPv6 subnet", net?.ipv6Subnet.isEmpty == false ? net!.ipv6Subnet : "—", muted: net?.ipv6Subnet.isEmpty ?? true)
-                    detailRow(
-                        "IPs used",
-                        net?.usableIPv4Hosts.map { "\(leaseCount) / \($0)" } ?? "\(leaseCount)",
-                        meterFraction: net?.ipPoolFraction(used: leaseCount)
-                    )
-                    detailRow("created", net?.creationDate?.formatted(date: .abbreviated, time: .shortened) ?? "—", muted: true)
-                    detailRow("plugin", net?.plugin.isEmpty == false ? net!.plugin : "—", muted: true)
-                    detailRow("builtin", (net?.isBuiltin ?? (networkName == "default")) ? "yes" : "no", muted: true)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-            }
-            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-            .frame(minWidth: 230, idealWidth: 270, maxWidth: 310)
+            NetworkDetailsColumn(networkName: networkName)
 
             Rectangle().fill(separatorColor).frame(width: 1)
 
@@ -1512,16 +1494,7 @@ private struct NetworkOverviewPane: View {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     SBSectionHeader("Traffic")
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text("↓\(StatsHistory.formatRate(displayLiveRx))")
-                            .font(SBFont.monoSmallMedium)
-                            .foregroundStyle(Color.sbAccent)
-                        Text("↑\(StatsHistory.formatRate(displayLiveTx))")
-                            .font(SBFont.monoSmall)
-                            .foregroundStyle(Color.sbInk2)
-                    }
-                    .fixedSize()
-                    .help("Live combined rate across running members on \(networkName)")
+                    NetworkLiveRateLabel(networkName: networkName, trafficModel: trafficModel)
                     Spacer(minLength: 6)
                     StatsRangePicker(selectedRange: $selectedRange) { _ in
                         hoverModel.clear()
@@ -1533,79 +1506,23 @@ private struct NetworkOverviewPane: View {
 
                 Rectangle().fill(separatorColor).frame(height: 1)
 
-                StatsNetworkChartView(
-                    series: summary.series,
-                    hoverModel: hoverModel,
-                    compact: true,
-                    title: "THROUGHPUT (\(selectedRange.rawValue))",
-                    emptyLabel: members.isEmpty
-                        ? "No containers attached to \(networkName)."
-                        : (!store.statsRetention.isEnabled && !SnapshotMode.isSampleMode
-                           ? "Stats history is turned off in Settings. Enable retention to chart network traffic."
-                           : "No traffic recorded in the last \(selectedRange.longLabel)."),
-                    tooltipMode: .networkOnly
+                NetworkTrafficChartColumn(
+                    networkName: networkName,
+                    selectedRange: selectedRange,
+                    hasMembers: !members.isEmpty,
+                    trafficModel: trafficModel,
+                    hoverModel: hoverModel
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Rectangle().fill(separatorColor).frame(width: 1)
 
-            // Right column: Top talkers sorted by traffic in the selected range
-            VStack(spacing: 0) {
-                HStack(spacing: 6) {
-                    SBSectionHeader("Top talkers")
-                    Spacer(minLength: 4)
-                    if summary.totalBytes > 0 {
-                        Text("↓\(StatsHistory.formatBytesCompact(summary.totalRxBytes)) ↑\(StatsHistory.formatBytesCompact(summary.totalTxBytes))")
-                            .font(SBFont.chartAxis)
-                            .foregroundStyle(Color.sbInk3)
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 30)
-                .background(Color.sbWell)
-
-                Rectangle().fill(separatorColor).frame(height: 1)
-
-                ScrollView {
-                    if summary.topTalkers.isEmpty && members.isEmpty {
-                        Text("No containers attached to \(networkName).")
-                            .font(SBFont.secondary)
-                            .foregroundStyle(Color.sbInk2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                    } else {
-                        let list = summary.topTalkers.isEmpty
-                            ? members.map {
-                                NetworkTrafficMember(
-                                    containerID: $0.id,
-                                    containerName: $0.name,
-                                    running: $0.running,
-                                    networkCount: NetworkTrafficAggregator.networkCount(for: $0)
-                                )
-                            }
-                            : summary.topTalkers
-                        VStack(spacing: 0) {
-                            ForEach(list) { talker in
-                                let ctr = members.first { $0.id == talker.containerID }
-                                NetworkTalkerRow(
-                                    member: talker,
-                                    container: ctr,
-                                    networkName: networkName,
-                                    networkTotalBytes: summary.totalBytes
-                                )
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                    }
-                }
-                .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-            }
-            .frame(minWidth: 240, idealWidth: 310, maxWidth: 370)
+            NetworkTopTalkersColumn(
+                networkName: networkName,
+                members: members,
+                trafficModel: trafficModel
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: QueryKey(
@@ -1618,9 +1535,13 @@ private struct NetworkOverviewPane: View {
                 selectedRange = override
                 return
             }
+            if let cached = store.cachedNetworkTraffic(networkName: networkName, range: selectedRange, memberIDs: memberIDs) {
+                trafficModel.apply(cached)
+                return
+            }
             let loaded = await store.queryNetworkTraffic(networkName: networkName, range: selectedRange)
             if !Task.isCancelled {
-                summary = loaded
+                trafficModel.apply(loaded)
             }
         }
         .onChange(of: store.snapshotNetworkRange) { _, next in
@@ -1631,6 +1552,39 @@ private struct NetworkOverviewPane: View {
         .onChange(of: networkName) { _, _ in
             hoverModel.clear()
         }
+    }
+}
+
+private struct NetworkDetailsColumn: View {
+    @Environment(Store.self) private var store
+    let networkName: String
+
+    var body: some View {
+        let net = store.effectiveNetworks.first { $0.name == networkName }
+        let leaseCount = net.map(store.ipv4Leases(on:)) ?? 0
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 5) {
+                SBSectionHeader("Runtime details")
+                    .frame(height: 20)
+                detailRow("mode", net?.mode.isEmpty == false ? net!.mode : "—")
+                detailRow("IPv4 subnet", net?.subnet.isEmpty == false ? net!.subnet : "—")
+                detailRow("gateway", net?.gateway.isEmpty == false ? net!.gateway : "—")
+                detailRow("IPv6 subnet", net?.ipv6Subnet.isEmpty == false ? net!.ipv6Subnet : "—", muted: net?.ipv6Subnet.isEmpty ?? true)
+                detailRow(
+                    "IPs used",
+                    net?.usableIPv4Hosts.map { "\(leaseCount) / \($0)" } ?? "\(leaseCount)",
+                    meterFraction: net?.ipPoolFraction(used: leaseCount)
+                )
+                detailRow("created", net?.creationDate?.formatted(date: .abbreviated, time: .shortened) ?? "—", muted: true)
+                detailRow("plugin", net?.plugin.isEmpty == false ? net!.plugin : "—", muted: true)
+                detailRow("builtin", (net?.isBuiltin ?? (networkName == "default")) ? "yes" : "no", muted: true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        .frame(minWidth: 230, idealWidth: 270, maxWidth: 310)
     }
 
     private func detailRow(_ key: String, _ value: String, muted: Bool = false, meterFraction: Double? = nil) -> some View {
@@ -1655,6 +1609,121 @@ private struct NetworkOverviewPane: View {
         }
         .padding(.vertical, 3)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
+    }
+}
+
+private struct NetworkLiveRateLabel: View {
+    @Environment(Store.self) private var store
+    let networkName: String
+    let trafficModel: NetworkTrafficViewModel
+
+    var body: some View {
+        let liveRate = store.networkLiveRate(for: networkName)
+        let displayLiveRx = SnapshotMode.isSampleMode ? (liveRate.rx > 0 ? liveRate.rx : trafficModel.summary.liveRxRate) : liveRate.rx
+        let displayLiveTx = SnapshotMode.isSampleMode ? (liveRate.tx > 0 ? liveRate.tx : trafficModel.summary.liveTxRate) : liveRate.tx
+
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text("↓\(StatsHistory.formatRate(displayLiveRx))")
+                .font(SBFont.monoSmallMedium)
+                .foregroundStyle(Color.sbAccent)
+            Text("↑\(StatsHistory.formatRate(displayLiveTx))")
+                .font(SBFont.monoSmall)
+                .foregroundStyle(Color.sbInk2)
+        }
+        .fixedSize()
+        .help("Live combined rate across running members on \(networkName)")
+    }
+}
+
+private struct NetworkTrafficChartColumn: View {
+    @Environment(Store.self) private var store
+    let networkName: String
+    let selectedRange: StatsTimeRange
+    let hasMembers: Bool
+    let trafficModel: NetworkTrafficViewModel
+    let hoverModel: StatsHoverModel
+
+    var body: some View {
+        StatsNetworkChartView(
+            prepared: trafficModel.prepared,
+            hoverModel: hoverModel,
+            compact: true,
+            title: "THROUGHPUT (\(selectedRange.rawValue))",
+            emptyLabel: !hasMembers
+                ? "No containers attached to \(networkName)."
+                : (!store.statsRetention.isEnabled && !SnapshotMode.isSampleMode
+                   ? "Stats history is turned off in Settings. Enable retention to chart network traffic."
+                   : "No traffic recorded in the last \(selectedRange.longLabel)."),
+            tooltipMode: .networkOnly
+        )
+    }
+}
+
+private struct NetworkTopTalkersColumn: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let networkName: String
+    let members: [ContainerRow]
+    let trafficModel: NetworkTrafficViewModel
+
+    private var separatorColor: Color { contrast == .increased ? .sbBorder : .sbHairline }
+
+    var body: some View {
+        let summary = trafficModel.summary
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                SBSectionHeader("Top talkers")
+                Spacer(minLength: 4)
+                if summary.totalBytes > 0 {
+                    Text("↓\(StatsHistory.formatBytesCompact(summary.totalRxBytes)) ↑\(StatsHistory.formatBytesCompact(summary.totalTxBytes))")
+                        .font(SBFont.chartAxis)
+                        .foregroundStyle(Color.sbInk3)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(Color.sbWell)
+
+            Rectangle().fill(separatorColor).frame(height: 1)
+
+            ScrollView {
+                if summary.topTalkers.isEmpty && members.isEmpty {
+                    Text("No containers attached to \(networkName).")
+                        .font(SBFont.secondary)
+                        .foregroundStyle(Color.sbInk2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                } else {
+                    let list = summary.topTalkers.isEmpty
+                        ? members.map {
+                            NetworkTrafficMember(
+                                containerID: $0.id,
+                                containerName: $0.name,
+                                running: $0.running,
+                                networkCount: NetworkTrafficAggregator.networkCount(for: $0)
+                            )
+                        }
+                        : summary.topTalkers
+                    VStack(spacing: 0) {
+                        ForEach(list) { talker in
+                            let ctr = members.first { $0.id == talker.containerID }
+                            NetworkTalkerRow(
+                                member: talker,
+                                container: ctr,
+                                networkName: networkName,
+                                networkTotalBytes: summary.totalBytes
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                }
+            }
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        }
+        .frame(minWidth: 240, idealWidth: 310, maxWidth: 370)
     }
 }
 
@@ -1881,12 +1950,52 @@ private func inspectCommandString(for target: SwitchboardResourceID) -> String {
     "container " + inspectCommandArgs(for: target).map(Command.quote).joined(separator: " ")
 }
 
+/// Memoizes Inspect's Agent Context JSON, search match ranges, and jq path across view body updates.
+@MainActor
+private final class InspectDocumentCache {
+    private struct AgentKey: Equatable {
+        let id: String
+        let topology: TopologyGraph
+    }
+    private struct SearchKey: Equatable {
+        let query: String
+        let text: String
+    }
+    private struct PathKey: Equatable {
+        let offset: Int
+        let text: String
+    }
+
+    private var agentMemo = ValueMemo<AgentKey, String>()
+    private var searchMemo = ValueMemo<SearchKey, [NSRange]>()
+    private var pathMemo = ValueMemo<PathKey, String?>()
+
+    func agentJSON(for id: String, topology: TopologyGraph) -> String {
+        agentMemo.get(for: AgentKey(id: id, topology: topology)) {
+            topology.agentContextJSON(for: id)
+        }
+    }
+
+    func ranges(of query: String, in text: String) -> [NSRange] {
+        searchMemo.get(for: SearchKey(query: query, text: text)) {
+            TextSearch.ranges(of: query, in: text)
+        }
+    }
+
+    func jsonPath(at utf16Offset: Int, in text: String) -> String? {
+        pathMemo.get(for: PathKey(offset: utf16Offset, text: text)) {
+            JSONPath.at(utf16Offset: utf16Offset, in: text)
+        }
+    }
+}
+
 private struct DeckInspectPane: View {
     @Environment(Store.self) private var store
     let target: SwitchboardResourceID
     @ViewState<String> private var rawJSON = ""
     @ViewState<Bool> private var agentBundle = false
     @ViewState<Int?> private var currentMatch: Int? = nil
+    @ViewState<InspectDocumentCache> private var cache = InspectDocumentCache()
     @FocusState private var searchFocused: Bool
 
     private var isContainer: Bool {
@@ -1898,14 +2007,14 @@ private struct DeckInspectPane: View {
 
     private var displayedJSON: String {
         if agentBundle, case .container(let id) = target {
-            return store.topology.agentContextJSON(for: id)
+            return cache.agentJSON(for: id, topology: store.topology)
         }
         return rawJSON
     }
 
     var body: some View {
         let json = displayedJSON
-        let matches = TextSearch.ranges(of: query, in: json)
+        let matches = cache.ranges(of: query, in: json)
         let current = Self.resolved(currentMatch, count: matches.count)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -1949,7 +2058,7 @@ private struct DeckInspectPane: View {
                 }
             }
 
-            if let current, let path = JSONPath.at(utf16Offset: matches[current].location, in: json) {
+            if let current, let path = cache.jsonPath(at: matches[current].location, in: json) {
                 matchPathBar(path)
             }
         }
@@ -1989,7 +2098,7 @@ private struct DeckInspectPane: View {
     /// field's `onSubmit` closure is not always refreshed between presses, so Return after Shift-Return stepped
     /// from an older index.
     private func step(_ delta: Int) {
-        let count = TextSearch.ranges(of: store.inspectQuery, in: displayedJSON).count
+        let count = cache.ranges(of: store.inspectQuery, in: displayedJSON).count
         currentMatch = TextSearch.step(Self.resolved(currentMatch, count: count), by: delta, count: count)
     }
 
@@ -2099,6 +2208,12 @@ private struct DeckInspectPane: View {
 private struct ChangesDeckContent: View {
     @Environment(Store.self) private var store
 
+    private static let timeFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        return fmt
+    }()
+
     var body: some View {
         let unseen = store.unseenChangeCount
         VStack(spacing: 0) {
@@ -2175,10 +2290,8 @@ private struct ChangesDeckContent: View {
     }
 
     private func changeRow(_ ev: ChangeEvent) -> some View {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        return HStack(spacing: 9) {
-            Text(fmt.string(from: ev.time))
+        HStack(spacing: 9) {
+            Text(Self.timeFormatter.string(from: ev.time))
                 .font(SBFont.monoSmall)
                 .foregroundStyle(Color.sbInk2)
                 .frame(width: 40, alignment: .leading)
