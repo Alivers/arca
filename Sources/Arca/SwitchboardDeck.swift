@@ -74,7 +74,7 @@ private struct DeckTabBar: View {
             DeckUtilityAndHeightControls()
         }
         .padding(.trailing, 12)
-        .frame(height: 34)
+        .frame(height: PinnedTabItem.barHeight)
         // The whole Deck already sits on `sbChromeMaterial`; a second layer here would tint the tab bar differently.
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.sbDivider).frame(height: 1)
@@ -97,6 +97,8 @@ private struct DeckPinnedTabsStrip: View {
         let hoveredTabID = hoverState.hoveredTabID
 
         ScrollView(.horizontal) {
+            // No stack spacing: each tab pads itself out to half the gap and the full bar height, so the gaps and
+            // the strips above/below the chips stay clickable and hover never drops to nil between two tabs.
             HStack(alignment: .center, spacing: 0) {
                 ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tabID in
                     let isSelected = selectedTabID == tabID
@@ -117,6 +119,7 @@ private struct DeckPinnedTabsStrip: View {
                     )
                 }
             }
+            .padding(.horizontal, 6 - PinnedTabItem.spacing / 2)
         }
         .scrollIndicators(.never)
         .scrollEdgeEffectStyle(.soft, for: [.leading, .trailing])
@@ -182,8 +185,17 @@ private struct DeckUtilityAndHeightControls: View {
     }
 }
 
+/// Rounded pinned tab chip, inset in the 34 pt tab bar like the app's other controls (list rows, segmented
+/// tracks, buttons). Selected = `sbSelected` fill + `sbAccentLine` outline; hover = `sbControlFill`.
 private struct PinnedTabItem: View {
+    static let height: CGFloat = 26
+    static let barHeight: CGFloat = 34
+    static let cornerRadius: CGFloat = 7
+    static let spacing: CGFloat = 4
+    static let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
     @Environment(Store.self) private var store
+    @Environment(\.colorSchemeContrast) private var contrast
     let target: SwitchboardResourceID
     let title: String
     let status: SBStatusKind
@@ -221,10 +233,10 @@ private struct PinnedTabItem: View {
                         .foregroundStyle(isSelected || isHovered ? Color.sbInk : Color.sbInk2)
                         .lineLimit(1)
                 }
-                .padding(.leading, 10)
-                .padding(.trailing, showClose ? 4 : 10)
-                .frame(height: 34)
-                .contentShape(.rect)
+                .padding(.leading, 9)
+                .padding(.trailing, showClose ? 3 : 9)
+                .frame(height: Self.height)
+                .contentShape(Self.shape)
             }
             .buttonStyle(.plain)
             .focused($tabFocused)
@@ -250,30 +262,28 @@ private struct PinnedTabItem: View {
                 .focused($closeFocused)
                 .focusEffectDisabled()
                 .onHover { closeHovering = $0 }
-                .padding(.trailing, 6)
+                .padding(.trailing, 4)
                 .accessibilityLabel("Close \(title) tab")
             }
         }
-        .frame(height: 34)
-        .background(isSelected ? Color.sbSelected : (isHovered ? Color.sbControlFill : Color.clear))
-        .sbFocusRing(tabFocused, in: RoundedRectangle(cornerRadius: 2, style: .continuous))
-        .overlay(alignment: .leading) {
+        .frame(height: Self.height)
+        .background(isSelected ? Color.sbSelected : (isHovered ? Color.sbControlFill : Color.clear), in: Self.shape)
+        .overlay {
             if isSelected {
-                Rectangle().fill(Color.sbHairline).frame(width: 1)
+                Self.shape.strokeBorder(contrast == .increased ? Color.sbAccent : Color.sbAccentLine, lineWidth: 1)
+            } else if isHovered && contrast == .increased {
+                Self.shape.strokeBorder(Color.sbWire, lineWidth: 1)
             }
         }
+        .sbFocusRing(tabFocused, in: Self.shape)
+        // Hit area = the whole 34 pt bar height plus half the gap on each side, like the old full-height cells.
+        .padding(.horizontal, Self.spacing / 2)
+        .padding(.vertical, (Self.barHeight - Self.height) / 2)
         .overlay(alignment: .trailing) {
-            if isSelected {
-                Rectangle().fill(Color.sbHairline).frame(width: 1)
-            } else if showTrailingDivider {
-                Rectangle().fill(Color.sbDivider).frame(width: 1, height: 16)
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if isSelected {
-                Rectangle().fill(Color.sbFill).frame(height: 2)
-            } else if isHovered {
-                Rectangle().fill(Color.sbRail).frame(height: 2)
+            if showTrailingDivider {
+                // Sits in the middle of the gap to the next resting tab.
+                Rectangle().fill(Color.sbDivider).frame(width: 1, height: 14)
+                    .offset(x: 0.5)
             }
         }
         .sbRowTap(cornerRadius: 0, activateTab)
