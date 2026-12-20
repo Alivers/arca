@@ -100,9 +100,27 @@ if dockerMode { docker(arguments) }
 
 // MARK: arca
 
+#if canImport(SQLite3)
+/// The app's stats history (`ARCA_STATS_DB` points elsewhere, as for the app).
+let statsURL = environment["ARCA_STATS_DB"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } ?? StatsDatabase.defaultURL()
+#endif
+
+/// `--memory auto`: the 7-day peak of containers that had this name.
+func memoryAdvice(_ name: String) -> MemoryAdvice.Resolution? {
+    #if canImport(SQLite3)
+    let window: TimeInterval = 7 * 86_400
+    guard let reader = StatsHistoryReader(url: statsURL) else { return nil }
+    let stored = reader.memoryPeak(containerID: name, since: Date().addingTimeInterval(-window))
+    return MemoryAdvice.resolve(peakBytes: stored?.peak, limitBytes: stored?.limit, window: window)
+    #else
+    return nil
+    #endif
+}
+
 let invocation: ArcaCLI.Invocation
 do {
-    invocation = try ArcaCLI.route(arguments, defaults: CLIDefaults.load(environment: environment), environment: environment)
+    invocation = try ArcaCLI.route(arguments, defaults: CLIDefaults.load(environment: environment), environment: environment,
+                                   memoryAdvisor: memoryAdvice)
 } catch {
     fail(error.localizedDescription, code: 125)
 }
@@ -119,8 +137,7 @@ func prune(_ options: PruneOptions) async -> Never {
     var history: [String: Date] = [:]
     #if canImport(SQLite3)
     if options.olderThan != nil {
-        let path = environment["ARCA_STATS_DB"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } ?? StatsDatabase.defaultURL()
-        history = StatsDatabase.lastActivity(url: path)
+        history = StatsDatabase.lastActivity(url: statsURL)
     }
     #endif
     let plan = PrunePlan.make(overview: inventory.overview, containers: inventory.containers, volumes: inventory.volumes,
@@ -147,9 +164,237 @@ func prune(_ options: PruneOptions) async -> Never {
     exit(0)
 }
 
+// MARK: stats and usage
+
+func write(_ text: String) {
+    FileHandle.standardOutput.write(Data((text + "\n").utf8))
+}
+
+func localTime(_ date: Date) -> String {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    return formatter.string(from: date)
+}
+
+/// Names of running containers, or nil when the engine can't be read.
+func runningContainers() async -> Set<String>? {
+    guard let json = try? await Runner.checked(RuntimeConfig(container: container).nativeCommand(["list", "--format", "json"]), timeout: 15),
+          let rows = try? NativeParser.containers(json) else { return nil }
+    return Set(rows.filter(\.running).map(\.id))
+}
+
+/// `memory.peak` and `pids.peak` of each running container in `ids` (`container exec … cat`).
+func cgroupPeaks(_ ids: [String]) async -> [String: CgroupPeaks] {
+    guard let running = await runningContainers() else {
+        say("could not list containers, so no exact peaks were read.")
+        return [:]
+    }
+    var out: [String: CgroupPeaks] = [:]
+    for id in ids where running.contains(id) {
+        let command = CgroupPeaks.command(container: id)
+        if !globals.quiet { show(command) }
+        if let text = try? await Runner.checked(RuntimeConfig(container: container).nativeCommand(command), timeout: 15),
+           let peaks = CgroupPeaks.parse(text) {
+            out[id] = peaks
+        } else {
+            say("could not read the exact peaks of \(id) (the image needs cat, and the kernel cgroup v2 memory.peak).")
+        }
+    }
+    return out
+}
+
+#if canImport(SQLite3)
+func openHistory() -> StatsHistoryReader {
+    let opened: StatsHistoryReader?
+    do { opened = try StatsHistoryReader.open(url: statsURL) } catch { fail(error.localizedDescription) }
+    guard let reader = opened else {
+        fail("there is no stats history at \(statsURL.path). Arca records it while it runs (Settings → Stats history).")
+    }
+    return reader
+}
+
+/// Where averaged rows end and 10-second samples begin, for the notes under the output.
+func averagesNote(_ rows: [StatsRow]) -> String? {
+    guard let coarse = rows.filter({ $0.tier != .raw }).map(\.tier).max() else { return nil }
+    let label = coarse == .fiveMinute ? "1-minute and 5-minute averages" : "1-minute averages"
+    if let firstRaw = rows.filter({ $0.tier == .raw }).map(\.start).min() {
+        return "before \(localTime(firstRaw)) the history holds only \(label)"
+    }
+    return "this window holds only \(label)"
+}
+
+/// The window's rows for each container asked for (or every container with rows in it).
+func historyRows(_ reader: StatsHistoryReader, ids asked: [String], from: Date, until: Date,
+                 run: StatsRunSelection) -> [(id: String, rows: [StatsRow])] {
+    var out: [(id: String, rows: [StatsRow])] = []
+    for id in asked.isEmpty ? reader.containerIDs() : asked {
+        guard let set = reader.history(containerID: id, from: from, until: until) else {
+            if !asked.isEmpty { say("no stats history for \(id).") }
+            continue
+        }
+        let rows = StatsQuery.window(set.finestRows(), from: from, until: until, runStart: set.runStart(run))
+        if rows.isEmpty {
+            if !asked.isEmpty {
+                let last = set.lastSeen.map { " Its newest sample is from \(localTime($0)); Arca records only while it runs." } ?? ""
+                let runNote = run == .latest && set.runs.count > 1 ? " (--run all also reads earlier containers named \(id))" : ""
+                say("no samples of \(id) between \(localTime(from)) and \(localTime(until))\(runNote).\(last)")
+            }
+            continue
+        }
+        out.append((id, rows))
+    }
+    return out
+}
+#endif
+
+func peakNote(_ id: String, _ peak: CgroupPeaks) -> String {
+    let memory = peak.memoryBytes.map { StatsHistory.formatBytesCompact(Double($0)) } ?? "-"
+    let noCache = peak.workingSetBytes.map { ", without page cache now \(StatsHistory.formatBytesCompact(Double($0)))" } ?? ""
+    return "\(id): exact peak since start: memory \(memory) (incl. page cache)\(noCache), processes \(peak.pids.map(String.init) ?? "-")."
+}
+
+func statsHistory(_ options: StatsOptions) async -> Never {
+    #if canImport(SQLite3)
+    let reader = openHistory()
+    let now = Date()
+    guard let from = (options.since ?? .ago(3600)).resolve(now: now) else { fail("--since is not a date that exists.") }
+    guard let until = (options.until ?? .ago(0)).resolve(now: now) else { fail("--until is not a date that exists.") }
+    guard from < until else { fail("--since must be before --until.") }
+    let found = historyRows(reader, ids: options.containers, from: from, until: until, run: options.run)
+    guard !found.isEmpty else {
+        if options.containers.isEmpty { fail("no container has stats history between \(localTime(from)) and \(localTime(until)).") }
+        // Without history, --peak can still read what the kernel of a running container keeps.
+        if options.peak {
+            let peaks = await cgroupPeaks(options.containers)
+            for (id, peak) in peaks.sorted(by: { $0.key < $1.key }) { say(peakNote(id, peak)) }
+            if !peaks.isEmpty { exit(0) }
+        }
+        exit(1)
+    }
+    let peaks = options.peak ? await cgroupPeaks(found.map(\.id)) : [:]
+    let overview = options.containers.isEmpty && options.format == .table
+    if options.summary || overview {
+        let fields: [StatsField] = overview && !options.summary && !options.fieldsGiven ? [.cpu, .mem] : options.fields
+        let summaries = found.map { StatsSummary.make(containerID: $0.id, rows: $0.rows, fields: fields) }
+        switch options.format {
+        case .table:
+            write(StatsFormatter.summaryTable(summaries, peaks: peaks))
+            for item in found {
+                if let note = averagesNote(item.rows) { say("\(item.id): \(note), so min and p95 there are figures of averages.") }
+            }
+        case .json:
+            write(StatsFormatter.json(summaries.map { StatsFormatter.summaryJSON($0, peak: peaks[$0.containerID]) }))
+        case .csv:
+            write(StatsFormatter.summaryCSV(summaries))
+        }
+        exit(0)
+    }
+
+    let finest = found.flatMap(\.rows).map(\.tier).min() ?? .raw
+    let every = options.every.map { Int($0.rounded()) }
+        ?? (options.format == .table ? StatsQuery.autoEvery(window: until.timeIntervalSince(from), finest: finest) : nil)
+    let output = found.map { item in (id: item.id, rows: every.map { StatsQuery.aggregate(item.rows, every: $0) } ?? item.rows) }
+    switch options.format {
+    case .table:
+        let format = StatsFormatter.timeFormat(from: from, until: until, every: every ?? StatsTier.raw.seconds)
+        let many = output.count > 1
+        let rows = output.flatMap { item in
+            item.rows.map { StatsFormatter.tableCells($0, fields: options.fields, container: many ? item.id : nil, timeFormat: format) }
+        }
+        write(StatsFormatter.table(StatsFormatter.tableHeader(options.fields, container: many), rows, rightAlignFrom: many ? 2 : 1))
+        if let every { say("one row per \(StatsQuery.formatDuration(TimeInterval(every))); --every changes it, --format csv lists every sample.") }
+    case .csv:
+        write(StatsFormatter.csvHeader(options.fields))
+        for item in output { for row in item.rows { write(StatsFormatter.csvLine(container: item.id, row: row, fields: options.fields)) } }
+    case .json:
+        write(StatsFormatter.json(output.flatMap { item in
+            item.rows.map { StatsFormatter.jsonObject(container: item.id, row: $0, fields: options.fields) }
+        }))
+    }
+    if let note = averagesNote(found.flatMap(\.rows)) {
+        say("\(note); CPU MAX, MEM MAX and PIDS MAX are still the largest sample.")
+    }
+    for (id, peak) in peaks.sorted(by: { $0.key < $1.key }) { say(peakNote(id, peak)) }
+    exit(0)
+    #else
+    fail("stats history is only kept on macOS.")
+    #endif
+}
+
+func watchStats(_ options: StatsOptions) async -> Never {
+    let config = RuntimeConfig(container: container)
+    let source: any StatsSource
+    #if canImport(XPC)
+    let xpc = XPCStatsSource()
+    source = FallbackStatsSource(primary: xpc, fallback: { CLIStatsSource(config: config) }, onPrimaryReset: { xpc.reset() },
+                                 onFallback: { _ in })
+    #else
+    source = CLIStatsSource(config: config)
+    #endif
+    let fields = options.fields
+    let header = StatsFormatter.tableHeader(fields, container: true)
+    var widths = header.map { max($0.count, 8) }
+    widths[0] = max(widths[0], options.containers.map(\.count).max() ?? 0)
+    switch options.format {
+    case .table: write(StatsFormatter.row(header, widths: widths, rightAlignFrom: 2))
+    case .csv: write(StatsFormatter.csvHeader(fields))
+    case .json: break
+    }
+    let end = options.watchFor.map { Date().addingTimeInterval($0) }
+    var state = StatsWatchState()
+    var failures = 0
+    while end.map({ Date() < $0 }) ?? true {
+        let tick = Date()
+        do {
+            let stats = try await source.readStats(ids: options.containers, consumer: .live)
+            failures = stats.isEmpty ? failures + 1 : 0
+            for (id, row) in state.ingest(stats, at: tick, interval: options.interval) {
+                switch options.format {
+                case .table:
+                    write(StatsFormatter.row(StatsFormatter.tableCells(row, fields: fields, container: id, timeFormat: "HH:mm:ss"),
+                                             widths: widths, rightAlignFrom: 2))
+                case .csv: write(StatsFormatter.csvLine(container: id, row: row, fields: fields))
+                case .json: write(StatsFormatter.jsonLine(StatsFormatter.jsonObject(container: id, row: row, fields: fields)))
+                }
+            }
+        } catch {
+            failures += 1
+            if failures == 1 { say("could not read stats: \(error.localizedDescription)") }
+        }
+        if failures >= 5 { fail("none of \(options.containers.joined(separator: ", ")) answered five times in a row; are they running?") }
+        let wait = tick.addingTimeInterval(options.interval).timeIntervalSinceNow
+        if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+    }
+    exit(0)
+}
+
+func usage(_ options: UsageOptions) async -> Never {
+    #if canImport(SQLite3)
+    let reader = openHistory()
+    let now = Date()
+    guard let from = options.since.resolve(now: now), from < now else { fail("--since must be in the past.") }
+    let found = historyRows(reader, ids: options.containers, from: from, until: now, run: options.run)
+    guard !found.isEmpty else { fail("no container has stats history since \(localTime(from)).") }
+    let peaks = options.peak ? await cgroupPeaks(found.map(\.id)) : [:]
+    let lines = found.compactMap { item in
+        UsageLine.make(summary: StatsSummary.make(containerID: item.id, rows: item.rows, fields: [.cpu, .mem]),
+                       cgroup: peaks[item.id])
+    }.sorted { ($0.savingBytes ?? 0, $1.containerID) > ($1.savingBytes ?? 0, $0.containerID) }
+    switch options.format {
+    case .json: write(StatsFormatter.json(UsageReport.json(lines)))
+    default: write(UsageReport.table(lines))
+    }
+    exit(0)
+    #else
+    fail("stats history is only kept on macOS.")
+    #endif
+}
+
 switch invocation.route {
 case .help:
     print(ArcaCLI.usage)
+case .text(let text):
+    print(text)
 case .version:
     let info = Bundle.main.infoDictionary
     let version = (info?["CFBundleShortVersionString"] as? String) ?? "development build"
@@ -163,7 +408,19 @@ case .container(let args):
         exit(0)
     }
     if invocation.translated && !globals.quiet { show(args) }
+    if let hint = invocation.hintOnFailure {
+        // Run as a child so a failure can be explained; Ctrl-C still reaches it (same process group).
+        signal(SIGINT) { _ in }
+        let status = run(container, ["container"] + args)
+        if status != 0 && !globals.quiet { say(hint) }
+        exit(status)
+    }
     exec(container, ["container"] + args)
 case .prune(let options):
     await prune(options)
+case .stats(let options):
+    if options.watch { await watchStats(options) }
+    await statsHistory(options)
+case .usage(let options):
+    await usage(options)
 }

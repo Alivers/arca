@@ -4,18 +4,21 @@ import SQLite3
 
 /// Off-main-actor SQLite WAL persistence for per-container statistics history.
 ///
-/// Compact integer-only schema (schema version 3):
+/// Compact integer-only schema (schema version 5):
 /// - `stats_containers(id INTEGER PRIMARY KEY AUTOINCREMENT, container_id TEXT NOT NULL UNIQUE)`
-/// - `stats_raw(container_key, t, ...)` WITHOUT ROWID — raw 10 s samples for the last ~1 hour; all INTEGER columns
+/// - `stats_raw(container_key, t, ...)` WITHOUT ROWID — raw 10 s samples for the last 24 hours; all INTEGER columns
 ///   (nullable CPU in basis points of a core, bytes & cumulative counters as integers).
 /// - `stats_1m(container_key, t, ...)` WITHOUT ROWID — 1-minute rollups for the last 24 hours; all INTEGER columns.
 /// - `stats_5m(container_key, t, ...)` WITHOUT ROWID — 5-minute rollups older than 24 hours up to retention; all INTEGER columns.
+/// - `stats_events(container_key, t, kind, ...)` WITHOUT ROWID — resource and lifecycle events (v4).
+/// - `stats_runs(container_key, created)` WITHOUT ROWID — creation dates seen for each container name, so a container
+///   recreated under the same name can be told apart from the earlier one (v5).
 ///
 /// Uses `PRAGMA auto_vacuum = INCREMENTAL` set before table creation, `PRAGMA incremental_vacuum` after hourly pruning,
 /// WAL mode with a passive checkpoint after flushes, default `page_size`, batched transactions (~every 60 s and on quit),
 /// and reused prepared statements.
 public final class StatsDatabase: @unchecked Sendable {
-    public static let schemaVersion: Int32 = 4
+    public static let schemaVersion: Int32 = 5
 
     public let url: URL
     public let flushInterval: TimeInterval
@@ -28,6 +31,10 @@ public final class StatsDatabase: @unchecked Sendable {
     private var lastFlush: Date = .distantPast
     private var lastPrune: Date = .distantPast
     private var containerKeyCache: [String: Int64] = [:]
+    /// Creation dates (epoch seconds) waiting to be written to `stats_runs`, and the ones already written.
+    private struct RunKey: Hashable { let containerID: String; let created: Int64 }
+    private var runBuffer: Set<RunKey> = []
+    private var recordedRuns: [String: Int64] = [:]
 
     // Reused prepared statements (finalized before closing `db`).
     private var stmtSelectContainerKey: OpaquePointer?
@@ -48,6 +55,9 @@ public final class StatsDatabase: @unchecked Sendable {
     private var stmtMax5mTime: OpaquePointer?
     private var stmtInsertEvent: OpaquePointer?
     private var stmtSelectEventsRange: OpaquePointer?
+    private var stmtInsertRun: OpaquePointer?
+    private var stmtPruneRuns: OpaquePointer?
+    private var stmtPruneOrphanRuns: OpaquePointer?
 
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
@@ -79,12 +89,17 @@ public final class StatsDatabase: @unchecked Sendable {
     // MARK: - Async API (All SQLite work runs off the main actor on `queue`)
 
     /// Appends samples to the in-memory buffer and flushes to SQLite when due (~every 60 s or buffer full).
-    public func record(_ samples: [StatsSample], retention: StatsRetention, now: Date = Date()) async {
+    /// `runs` maps sampled container ids to their creation dates, so history can be split per run of a name.
+    public func record(_ samples: [StatsSample], runs: [String: Date] = [:], retention: StatsRetention, now: Date = Date()) async {
         guard retention.isEnabled, !samples.isEmpty else { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             queue.async { [self] in
                 if lastFlush == .distantPast { lastFlush = now }
                 buffer.append(contentsOf: samples)
+                for (id, created) in runs {
+                    let epoch = Int64(created.timeIntervalSince1970.rounded(.down))
+                    if recordedRuns[id] != epoch { runBuffer.insert(RunKey(containerID: id, created: epoch)) }
+                }
                 if now.timeIntervalSince(lastFlush) >= flushInterval || buffer.count >= maxBufferedSamples {
                     flushLocked(now: now, retention: retention)
                 }
@@ -212,9 +227,11 @@ public final class StatsDatabase: @unchecked Sendable {
     private func clearAllLocked() {
         buffer.removeAll(keepingCapacity: false)
         eventBuffer.removeAll(keepingCapacity: false)
+        runBuffer.removeAll(keepingCapacity: false)
+        recordedRuns.removeAll(keepingCapacity: false)
         containerKeyCache.removeAll(keepingCapacity: false)
         guard openIfNeededLocked() else { return }
-        _ = execLocked("DELETE FROM stats_raw; DELETE FROM stats_1m; DELETE FROM stats_5m; DELETE FROM stats_events; DELETE FROM stats_containers;")
+        _ = execLocked("DELETE FROM stats_raw; DELETE FROM stats_1m; DELETE FROM stats_5m; DELETE FROM stats_events; DELETE FROM stats_runs; DELETE FROM stats_containers;")
         _ = execLocked("PRAGMA incremental_vacuum;")
         checkpointLocked(mode: SQLITE_CHECKPOINT_TRUNCATE)
         _ = execLocked("VACUUM;")
@@ -346,7 +363,7 @@ public final class StatsDatabase: @unchecked Sendable {
         let currentVersion = Int32(scalarIntLocked("PRAGMA user_version;") ?? 0)
         if currentVersion < 3 {
             // Drop any legacy v1/v2 tables and establish `auto_vacuum = INCREMENTAL` before creating compact tables.
-            // Existing v3 databases migrate in place to v4 by adding `stats_events` without losing samples.
+            // Existing v3/v4 databases migrate in place by adding `stats_events` and `stats_runs` without losing samples.
             _ = execLocked("DROP TABLE IF EXISTS stats_raw; DROP TABLE IF EXISTS stats_1m; DROP TABLE IF EXISTS stats_5m; DROP TABLE IF EXISTS stats_events; DROP TABLE IF EXISTS stats_containers;")
             _ = execLocked("PRAGMA auto_vacuum = INCREMENTAL;")
             let pageCount = scalarIntLocked("PRAGMA page_count;") ?? 0
@@ -429,6 +446,12 @@ public final class StatsDatabase: @unchecked Sendable {
             PRIMARY KEY (container_key, t, kind)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS idx_stats_events_t ON stats_events (t);
+
+        CREATE TABLE IF NOT EXISTS stats_runs (
+            container_key INTEGER NOT NULL,
+            created INTEGER NOT NULL,
+            PRIMARY KEY (container_key, created)
+        ) WITHOUT ROWID;
         """
         guard execLocked(schema),
               execLocked("PRAGMA user_version = \(Self.schemaVersion);"),
@@ -587,6 +610,17 @@ public final class StatsDatabase: @unchecked Sendable {
                 WHERE container_key = ?1 AND (t + COALESCE(dur, 0)) >= ?2 AND t <= ?3
                 ORDER BY t ASC, kind ASC;
                 """, into: &stmtSelectEventsRange)
+            && prepare("INSERT OR IGNORE INTO stats_runs (container_key, created) VALUES (?1, ?2);", into: &stmtInsertRun)
+            // Runs older than the retention go, except each container's newest one (it still names the current run).
+            && prepare("""
+                DELETE FROM stats_runs
+                WHERE created < ?1
+                  AND created < (SELECT MAX(r.created) FROM stats_runs r WHERE r.container_key = stats_runs.container_key);
+                """, into: &stmtPruneRuns)
+            && prepare("""
+                DELETE FROM stats_runs
+                WHERE NOT EXISTS (SELECT 1 FROM stats_containers WHERE stats_containers.id = stats_runs.container_key);
+                """, into: &stmtPruneOrphanRuns)
 
         if !ok { finalizeStatementsLocked() }
         return ok
@@ -597,7 +631,8 @@ public final class StatsDatabase: @unchecked Sendable {
             stmtSelectContainerKey, stmtInsertContainerKey, stmtInsertRaw, stmtSelectRawRange,
             stmtUpsert1m, stmtRollup1mTo5m, stmtPruneRaw, stmtPrune1m, stmtPrune5m, stmtPruneEvents,
             stmtPruneContainers, stmtQueryDownsampled, stmtQuery1mExactRange,
-            stmtMaxRawTime, stmtMax1mTime, stmtMax5mTime, stmtInsertEvent, stmtSelectEventsRange
+            stmtMaxRawTime, stmtMax1mTime, stmtMax5mTime, stmtInsertEvent, stmtSelectEventsRange,
+            stmtInsertRun, stmtPruneRuns, stmtPruneOrphanRuns
         ]
         for stmt in stmts {
             if let stmt { sqlite3_finalize(stmt) }
@@ -608,6 +643,7 @@ public final class StatsDatabase: @unchecked Sendable {
         stmtPruneContainers = nil; stmtQueryDownsampled = nil; stmtQuery1mExactRange = nil
         stmtMaxRawTime = nil; stmtMax1mTime = nil; stmtMax5mTime = nil
         stmtInsertEvent = nil; stmtSelectEventsRange = nil
+        stmtInsertRun = nil; stmtPruneRuns = nil; stmtPruneOrphanRuns = nil
     }
 
     private func closeLocked(checkpointMode: Int32?) {
@@ -676,20 +712,24 @@ public final class StatsDatabase: @unchecked Sendable {
         guard openIfNeededLocked() else { return }
 
         var didWrite = false
-        if !buffer.isEmpty || !eventBuffer.isEmpty {
+        if !buffer.isEmpty || !eventBuffer.isEmpty || !runBuffer.isEmpty {
             let batch = buffer
             let eventsBatch = Array(eventBuffer.values)
+            let runsBatch = runBuffer
             if execLocked("BEGIN IMMEDIATE TRANSACTION;") {
                 var touched: Set<BucketKey> = []
                 let samplesOK = batch.isEmpty || insertRawBatchLocked(batch, touched: &touched)
                 let eventsOK = eventsBatch.isEmpty || insertEventsBatchLocked(eventsBatch)
-                if samplesOK && eventsOK {
+                let runsOK = runsBatch.isEmpty || insertRunsLocked(runsBatch)
+                if samplesOK && eventsOK && runsOK {
                     if !touched.isEmpty {
                         upsertMinuteBucketsLocked(touched)
                     }
                     if execLocked("COMMIT;") {
                         buffer.removeAll(keepingCapacity: true)
                         eventBuffer.removeAll(keepingCapacity: true)
+                        for run in runsBatch { recordedRuns[run.containerID] = max(recordedRuns[run.containerID] ?? run.created, run.created) }
+                        runBuffer.removeAll(keepingCapacity: true)
                         lastFlush = now
                         didWrite = true
                     } else {
@@ -706,6 +746,9 @@ public final class StatsDatabase: @unchecked Sendable {
             }
             if eventBuffer.count > 500 {
                 eventBuffer.removeAll(keepingCapacity: true)
+            }
+            if runBuffer.count > 500 {
+                runBuffer.removeAll(keepingCapacity: true)
             }
         }
 
@@ -753,6 +796,20 @@ public final class StatsDatabase: @unchecked Sendable {
         return true
     }
 
+    private func insertRunsLocked(_ runs: Set<RunKey>) -> Bool {
+        guard let stmt = stmtInsertRun else { return false }
+        defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+        for run in runs {
+            guard let key = ensureContainerKeyLocked(run.containerID) else { return false }
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+            sqlite3_bind_int64(stmt, 1, key)
+            sqlite3_bind_int64(stmt, 2, run.created)
+            if sqlite3_step(stmt) != SQLITE_DONE { return false }
+        }
+        return true
+    }
+
     private func upsertMinuteBucketsLocked(_ keys: Set<BucketKey>) {
         guard let stmt = stmtUpsert1m, !keys.isEmpty else { return }
         defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
@@ -789,7 +846,7 @@ public final class StatsDatabase: @unchecked Sendable {
 
     /// Hourly tiering & pruning:
     /// 1) Rolls up `stats_1m` older than 24 h into `stats_5m` (if within retention),
-    /// 2) Prunes `stats_raw` (> 1 h), `stats_1m` (> 24 h), `stats_5m` (> retention), and orphan container keys,
+    /// 2) Prunes `stats_raw` (> 24 h), `stats_1m` (> 24 h), `stats_5m` (> retention), old runs, and orphan container keys,
     /// 3) Runs `PRAGMA incremental_vacuum` to reclaim freed pages without blocking the whole DB.
     private func rollupAndPruneLocked(now: Date, retention: StatsRetention) {
         guard openIfNeededLocked() else { return }
@@ -836,11 +893,24 @@ public final class StatsDatabase: @unchecked Sendable {
             _ = sqlite3_step(pruneEvents)
             sqlite3_reset(pruneEvents)
         }
+        if let pruneRuns = stmtPruneRuns {
+            sqlite3_reset(pruneRuns); sqlite3_clear_bindings(pruneRuns)
+            sqlite3_bind_int64(pruneRuns, 1, retentionCutoff)
+            _ = sqlite3_step(pruneRuns)
+            sqlite3_reset(pruneRuns)
+        }
         if let pruneContainers = stmtPruneContainers {
             sqlite3_reset(pruneContainers)
             _ = sqlite3_step(pruneContainers)
             sqlite3_reset(pruneContainers)
             containerKeyCache.removeAll(keepingCapacity: true)
+        }
+        if let pruneOrphanRuns = stmtPruneOrphanRuns {
+            sqlite3_reset(pruneOrphanRuns)
+            _ = sqlite3_step(pruneOrphanRuns)
+            sqlite3_reset(pruneOrphanRuns)
+            // Written again on the next sample (INSERT OR IGNORE), so a pruned run is never lost for a live container.
+            recordedRuns.removeAll(keepingCapacity: true)
         }
 
         _ = execLocked("COMMIT;")
@@ -1194,13 +1264,8 @@ extension StatsDatabase {
     /// keyed by container id. Opens the file read-only and never creates or migrates it, so the `arca` command
     /// can read the app's history while the app writes. Empty when there is no readable history.
     public static func lastActivity(url: URL = defaultURL()) -> [String: Date] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db = handle else {
-            sqlite3_close(handle); return [:]
-        }
+        guard let db = try? StatsHistoryReader.openReadOnly(url) else { return [:] }
         defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 2000)
         let sql = """
             SELECT c.container_id, MAX(a.t) FROM stats_containers c JOIN (
                 SELECT container_key AS k, MAX(t) AS t FROM stats_raw GROUP BY container_key
