@@ -3,8 +3,15 @@
 # from Resources/AppIcon.icon. Needs Xcode (Icon Composer's ictool), sips and iconutil.
 set -euo pipefail
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
-ictool="$(xcode-select -p)/../Applications/Icon Composer.app/Contents/Executables/ictool"
-[ -x "$ictool" ] || { echo "error: ictool not found; install Xcode and select it with xcode-select" >&2; exit 1; }
+# ictool is inside Icon Composer: in the selected Xcode, the newest /Applications/Xcode*.app
+# (xcode-select may point at the Command Line Tools), or a standalone /Applications/Icon Composer.app.
+ictool=""
+xcode="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)"
+for composer in "$(xcode-select -p)/../Applications/Icon Composer.app" \
+  ${xcode:+"$xcode/Contents/Applications/Icon Composer.app"} "/Applications/Icon Composer.app"; do
+  if [ -x "$composer/Contents/Executables/ictool" ]; then ictool="$composer/Contents/Executables/ictool"; break; fi
+done
+[ -n "$ictool" ] || { echo "error: ictool not found; install Xcode 26 or later" >&2; exit 1; }
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/AppIcon.iconset"

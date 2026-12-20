@@ -22,10 +22,22 @@ codesign --force --sign - "$app/Contents/MacOS/arca-docker"
 rm -f "$app/Contents/Resources/Assets.car"
 cp "$project_dir/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 icon_car=""
-if xcrun --find actool >/dev/null 2>&1; then
+# actool ships with Xcode only. When xcode-select points at the Command Line Tools, use the newest
+# /Applications/Xcode*.app instead, so a Mac that has Xcode still gets the Liquid Glass icon.
+icon_developer_dir=""
+if ! xcrun --find actool >/dev/null 2>&1; then
+  xcode="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)"
+  if [ -n "$xcode" ] && DEVELOPER_DIR="$xcode/Contents/Developer" xcrun --find actool >/dev/null 2>&1; then
+    icon_developer_dir="$xcode/Contents/Developer"
+  fi
+fi
+actool() {
+  if [ -n "$icon_developer_dir" ]; then DEVELOPER_DIR="$icon_developer_dir" xcrun actool "$@"; else xcrun actool "$@"; fi
+}
+if [ -n "$icon_developer_dir" ] || xcrun --find actool >/dev/null 2>&1; then
   icon_dir="$build_dir/icon"
   rm -rf "$icon_dir" && mkdir -p "$icon_dir"
-  if xcrun actool "$project_dir/Resources/AppIcon.icon" --compile "$icon_dir" --output-format human-readable-text \
+  if actool "$project_dir/Resources/AppIcon.icon" --compile "$icon_dir" --output-format human-readable-text \
     --notices --warnings --errors --output-partial-info-plist "$icon_dir/partial.plist" --app-icon AppIcon \
     --include-all-app-icons --enable-on-demand-resources NO --development-region en --target-device mac \
     --minimum-deployment-target 27.0 --platform macosx >"$icon_dir/actool.log" 2>&1 && [ -f "$icon_dir/Assets.car" ]; then
@@ -58,4 +70,6 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 if [ -n "$icon_car" ]; then /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$app/Contents/Info.plist"; fi
 codesign --force --sign - "$app"
+# A rebuilt bundle keeps its folder date, so Finder and the Dock may keep showing a cached old icon.
+touch "$app"
 echo "Built: $app"
