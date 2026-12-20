@@ -24,10 +24,11 @@ struct SwitchboardColumnsView: View {
             HStack(spacing: columnGutter) {
                 if store.containersCollapsed {
                     CollapsedColumnRail(
+                        column: .containers,
                         label: "01 · Containers (\(store.containers.count))",
                         expandSymbol: "chevron.right.2",
                         hasFault: store.containers.contains { SwitchboardFault.containerCauseText(state: $0.state) != nil }
-                    ) { store.toggleColumn(.containers) }
+                    )
                         .frame(width: railWidth)
                 } else {
                     NetworksContainersColumn()
@@ -36,10 +37,11 @@ struct SwitchboardColumnsView: View {
 
                 if store.storageCollapsed {
                     CollapsedColumnRail(
+                        column: .storage,
                         label: "02 · Volumes & Images",
                         expandSymbol: "chevron.right.2",
                         hasFault: false
-                    ) { store.toggleColumn(.storage) }
+                    )
                         .frame(width: railWidth)
                 } else {
                     VolumesImagesColumn()
@@ -48,10 +50,11 @@ struct SwitchboardColumnsView: View {
 
                 if store.clustersCollapsed {
                     CollapsedColumnRail(
+                        column: .clusters,
                         label: "03 · Clusters & VMs",
                         expandSymbol: "chevron.left.2",
                         hasFault: store.clusters.contains { $0.state == .degraded }
-                    ) { store.toggleColumn(.clusters) }
+                    )
                         .frame(width: railWidth)
                 } else {
                     ClustersMachinesColumn()
@@ -70,58 +73,56 @@ struct SwitchboardColumnsView: View {
     }
 }
 
-/// Isolated toast overlay so showing or clearing a toast never re-evaluates `RootView` or the three columns.
+/// Isolated toast overlay so showing or clearing a toast never re-evaluates the three columns;
+/// animation stays on `SwitchboardShellContent` at the original window-content scope.
 private struct SwitchboardToastOverlay: View {
     @Environment(Store.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
-            // Toast lives inside the columns container, structurally above the Trace bar / Deck.
-            if let toast = store.toastMessage {
-                GlassEffectContainer {
-                    HStack(spacing: 8) {
-                        Circle().fill(Color.sbAccent).frame(width: 7, height: 7)
-                            .accessibilityHidden(true)
-                        Text(toast)
-                            .font(SBFont.button)
-                            .foregroundStyle(Color.sbInk)
-                            .lineLimit(1)
-                        Button {
-                            store.clearToast()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(Color.sbInk2)
-                                .padding(.horizontal, 2)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Dismiss status message")
+        // Toast lives inside the columns container, structurally above the Trace bar / Deck.
+        if let toast = store.toastMessage {
+            GlassEffectContainer {
+                HStack(spacing: 8) {
+                    Circle().fill(Color.sbAccent).frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Text(toast)
+                        .font(SBFont.button)
+                        .foregroundStyle(Color.sbInk)
+                        .lineLimit(1)
+                    Button {
+                        store.clearToast()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color.sbInk2)
+                            .padding(.horizontal, 2)
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .sbGlassSurface(in: Capsule(), tint: .sbAccentSoft, fallbackFill: .sbSurface, fallbackStroke: .sbAccentLine)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss status message")
                 }
-                .shadow(color: Color.sbShadow, radius: 14, y: 6)
-                .padding(.trailing, 14).padding(.bottom, 10)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                .accessibilityIdentifier("switchboard.toast")
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .sbGlassSurface(in: Capsule(), tint: .sbAccentSoft, fallbackFill: .sbSurface, fallbackStroke: .sbAccentLine)
             }
+            .shadow(color: Color.sbShadow, radius: 14, y: 6)
+            .padding(.trailing, 14).padding(.bottom, 10)
+            .transition(.opacity.combined(with: .move(edge: .bottom)))
+            .accessibilityIdentifier("switchboard.toast")
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.toastMessage)
     }
 }
 
 // MARK: - Collapsed 38 pt Vertical Rail
 
 private struct CollapsedColumnRail: View {
+    @Environment(Store.self) private var store
+    let column: SwitchboardColumn
     let label: String
     let expandSymbol: String
     let hasFault: Bool
-    let onExpand: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
-            Button(action: onExpand) {
+            Button { store.toggleColumn(column) } label: {
                 Image(systemName: expandSymbol)
                     .font(.system(size: 10, weight: .semibold))
                     .symbolRenderingMode(.hierarchical)
@@ -149,7 +150,7 @@ private struct CollapsedColumnRail: View {
             fallbackFill: .sbWell,
             fallbackStroke: .sbHairline
         )
-        .sbRowTap(cornerRadius: 10, onExpand)
+        .sbRowTap(cornerRadius: 10) { store.toggleColumn(column) }
         .padding(.vertical, 6)
     }
 }
@@ -157,11 +158,12 @@ private struct CollapsedColumnRail: View {
 // MARK: - Shared Column Header & Visual Highlight Helpers
 
 private struct ColumnHeaderBar<LeadingExtra: View>: View {
+    @Environment(Store.self) private var store
+    let column: SwitchboardColumn
     let title: String
     let meta: String
     var shortMeta: String? = nil
     let collapseHelp: String
-    let onCollapse: () -> Void
     @ViewBuilder var leadingExtra: () -> LeadingExtra
 
     var body: some View {
@@ -189,7 +191,7 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
                 Spacer(minLength: 4)
             }
 
-            Button(action: onCollapse) {
+            Button { store.toggleColumn(column) } label: {
                 Image(systemName: "chevron.left.2")
                     .font(.system(size: 9.5, weight: .semibold))
                     .symbolRenderingMode(.hierarchical)
@@ -248,13 +250,12 @@ private struct NetworksContainersColumn: View {
 
         VStack(spacing: 0) {
             ColumnHeaderBar(
+                column: .containers,
                 title: "01 · Networks & Containers",
                 meta: "\(upCount)/\(totalCount) running",
                 shortMeta: "\(upCount)/\(totalCount)",
                 collapseHelp: "Collapse Networks & Containers"
             ) {
-                store.toggleColumn(.containers)
-            } leadingExtra: {
                 SBSegmentedGroup {
                     SBSegmentButton(label: "All \(totalCount)", active: store.containerFilter == .all) { store.containerFilter = .all }
                     SBSegmentButton(label: "Up \(upCount)", active: store.containerFilter == .up) { store.containerFilter = .up }
@@ -836,13 +837,12 @@ private struct ClustersMachinesColumn: View {
                 ? "\(store.runningClusterNodes)/\(store.totalClusterNodes) k8s"
                 : "\(store.runningMachinesCount)/\(store.machines.count) VM"
             ColumnHeaderBar(
+                column: .clusters,
                 title: "03 · Clusters & VMs",
                 meta: "\(store.runningClusterNodes)/\(store.totalClusterNodes) k8s · \(store.runningMachinesCount)/\(store.machines.count) VM",
                 shortMeta: shortClusterMeta,
                 collapseHelp: "Collapse Clusters & VMs"
             ) {
-                store.toggleColumn(.clusters)
-            } leadingExtra: {
                 EmptyView()
             }
 
@@ -1353,12 +1353,11 @@ private struct VolumesImagesColumn: View {
 
         VStack(spacing: 0) {
             ColumnHeaderBar(
+                column: .storage,
                 title: "02 · Volumes & Images",
                 meta: "\(volSummaries.count) vol · \(store.images.count) img",
                 collapseHelp: "Collapse Volumes & Images"
             ) {
-                store.toggleColumn(.storage)
-            } leadingExtra: {
                 EmptyView()
             }
 
@@ -1425,7 +1424,7 @@ private struct VolumesImagesColumn: View {
 
                     // Section 2: Images (independently foldable; plain active rows, dashed outline only on unused)
                     VStack(alignment: .leading, spacing: 6) {
-                        let imgReclaim = store.diskOverview.images.reclaimableBytes
+                        let imgReclaim = store.diskOverviewCore.images.reclaimableBytes
                         let pruneDisabled = store.isBusy("prune-images") || store.isBusy("prune-all") || !store.engine.isRunning
                         HStack(spacing: 6) {
                             Button {
@@ -1952,6 +1951,8 @@ struct SeamTraceBar: View {
 
     private static let chipAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .regular)]
     private static let moreChipAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium)]
+    private static var pieceWidthCache: [String: CGFloat] = [:]
+    private static var moreWidthCache: [Int: CGFloat] = [:]
 
     var body: some View {
         if let trace = store.activeTrace {
@@ -2103,17 +2104,31 @@ struct SeamTraceBar: View {
         .background(Color.sbSurface)
     }
 
+    private static func measuredPieceWidth(_ piece: String) -> CGFloat {
+        if let cached = pieceWidthCache[piece] { return cached }
+        let width = ceil((piece as NSString).size(withAttributes: chipAttrs).width)
+        if pieceWidthCache.count >= 512 { pieceWidthCache.removeAll(keepingCapacity: true) }
+        pieceWidthCache[piece] = width
+        return width
+    }
+
     private static func chipWidth(for link: SwitchboardTrace.Link) -> CGFloat {
         let parts = link.readableParts
-        let pieces = [parts.prefix, parts.target, parts.suffix].filter { !$0.isEmpty }
-        let textW = pieces.reduce(CGFloat(0)) { $0 + ceil(($1 as NSString).size(withAttributes: chipAttrs).width) }
-        let gaps = CGFloat(max(0, pieces.count - 1)) * 4
+        var textW: CGFloat = 0
+        var count = 0
+        if !parts.prefix.isEmpty { textW += measuredPieceWidth(parts.prefix); count += 1 }
+        if !parts.target.isEmpty { textW += measuredPieceWidth(parts.target); count += 1 }
+        if !parts.suffix.isEmpty { textW += measuredPieceWidth(parts.suffix); count += 1 }
+        let gaps = CGFloat(max(0, count - 1)) * 4
         return textW + gaps + 14
     }
 
     private static func moreChipWidth(maxCount: Int) -> CGFloat {
+        if let cached = moreWidthCache[maxCount] { return cached }
         let label = "+\(maxCount) more"
-        let textW = ceil((label as NSString).size(withAttributes: moreChipAttrs).width)
-        return textW + 16
+        let width = ceil((label as NSString).size(withAttributes: moreChipAttrs).width) + 16
+        if moreWidthCache.count >= 64 { moreWidthCache.removeAll(keepingCapacity: true) }
+        moreWidthCache[maxCount] = width
+        return width
     }
 }

@@ -66,13 +66,14 @@ private struct SwitchboardShellContent: View {
                     SeamTraceBar()
                     WorkbenchDeckView(availableHeight: geo.size.height)
                 }
-                .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.isTraceVisible)
 
                 CommandDropdownLayer()
                     .zIndex(20)
             }
             .coordinateSpace(name: "switchboardWindow")
         }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.isTraceVisible)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.toastMessage)
     }
 }
 

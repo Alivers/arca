@@ -387,6 +387,7 @@ struct SlowRefreshScope: OptionSet {
     private(set) var highlightedHostTarget: SwitchboardResourceID? = nil
     private(set) var isChangesDeckActive = false
     private(set) var isDiskDeckActive = false
+    private(set) var isCreateDeckActive = false
     var deckSubTab: DeckSubTab = .logsExec
     /// Last sub-tab explicitly chosen by the user; kept across targets that do not support it.
     var preferredDeckSubTab: DeckSubTab? = nil
@@ -500,15 +501,18 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var volumeSummariesMemo = ValueMemo<VolumeSummariesKey, [SwitchboardVolumeSummary]>()
     @ObservationIgnored private var imageCatalogMemo = ValueMemo<ImageCatalogKey, SwitchboardImageCatalog>()
     @ObservationIgnored private var activeFaultsMemo = ValueMemo<ActiveFaultsKey, [SwitchboardFault]>()
-    @ObservationIgnored private var traceMemo = ValueMemo<TraceKey, SwitchboardTrace.Result>()
-    @ObservationIgnored private var relatedStorageMemo = ValueMemo<RelatedStorageKey, Set<SwitchboardResourceID>>()
+    @ObservationIgnored private var traceGraphKey: TraceGraphKey?
+    @ObservationIgnored private var tracesByOrigin: [SwitchboardResourceID: SwitchboardTrace.Result] = [:]
+    @ObservationIgnored private var relatedStorageGraphKey: RelatedStorageGraphKey?
+    @ObservationIgnored private var relatedStorageByTarget: [SwitchboardResourceID: Set<SwitchboardResourceID>] = [:]
     @ObservationIgnored private var parsedCommandMemo = ValueMemo<ParsedCommandKey, SwitchboardCommandParser.Parsed?>()
-    @ObservationIgnored private var diskOverviewMemo = ValueMemo<DiskOverviewKey, DiskOverview>()
+    @ObservationIgnored private var diskOverviewCoreMemo = ValueMemo<DiskOverviewCoreKey, DiskOverview>()
     @ObservationIgnored private var effectiveNetworksMemo = ValueMemo<EffectiveNetworksKey, [NetworkRecord]>()
     @ObservationIgnored private var containersByNetworkMemo = ValueMemo<[ContainerRow], [String: [ContainerRow]]>()
     @ObservationIgnored private var visualContextMemo = ValueMemo<VisualContextKey, SwitchboardVisualContext>()
     @ObservationIgnored private var imagesByCanonicalMemo = ValueMemo<[ImageRow], [String: ImageRow]>()
     @ObservationIgnored private var containerImageMetaMemo = ValueMemo<ContainerImageMetaKey, [String: ContainerImageMeta]>()
+    @ObservationIgnored private var networkTrafficCacheRevision = -1
     @ObservationIgnored private var networkTrafficCache: [NetworkTrafficCacheKey: NetworkTrafficSummary] = [:]
 
     private struct VolumeSummariesKey: Equatable {
@@ -529,8 +533,7 @@ struct SlowRefreshScope: OptionSet {
         let containerError: String?
         let imageError: String?
     }
-    private struct TraceKey: Equatable {
-        let origin: SwitchboardResourceID
+    private struct TraceGraphKey: Equatable {
         let containers: [ContainerRow]
         let networks: [NetworkRecord]
         let volumes: [VolumeRecord]
@@ -541,8 +544,7 @@ struct SlowRefreshScope: OptionSet {
         let dnsDomains: [DNSDomainRecord]
         let registries: [RegistryRecord]
     }
-    private struct RelatedStorageKey: Equatable {
-        let target: SwitchboardResourceID
+    private struct RelatedStorageGraphKey: Equatable {
         let containers: [ContainerRow]
         let images: [ImageRow]
     }
@@ -550,7 +552,7 @@ struct SlowRefreshScope: OptionSet {
         let query: String
         let context: SwitchboardCommandParser.Context
     }
-    private struct DiskOverviewKey: Equatable {
+    private struct DiskOverviewCoreKey: Equatable {
         let diskUsage: SystemDiskUsage?
         let containers: [ContainerRow]
         let volumes: [VolumeRecord]
@@ -559,7 +561,6 @@ struct SlowRefreshScope: OptionSet {
         let machines: [MachineRecord]
         let builder: BuilderStatus?
         let bundleSizes: [String: Int64]
-        let hostDisk: HostDiskCapacity?
     }
     private struct EffectiveNetworksKey: Equatable {
         let engineRunning: Bool
@@ -607,6 +608,9 @@ struct SlowRefreshScope: OptionSet {
 
         let diskActive = deckMode == .disk
         if isDiskDeckActive != diskActive { isDiskDeckActive = diskActive }
+
+        let createActive = deckMode == .create && deckHeight != .min
+        if isCreateDeckActive != createActive { isCreateDeckActive = createActive }
     }
 
     private static let statsLogger = Logger(subsystem: "dev.local.harbor", category: "stats")
@@ -797,8 +801,7 @@ struct SlowRefreshScope: OptionSet {
     }
 
     func trace(for origin: SwitchboardResourceID) -> SwitchboardTrace.Result {
-        let key = TraceKey(
-            origin: origin,
+        let graphKey = TraceGraphKey(
             containers: containers,
             networks: networks,
             volumes: volumes,
@@ -809,20 +812,30 @@ struct SlowRefreshScope: OptionSet {
             dnsDomains: dnsDomains,
             registries: registries
         )
-        return traceMemo.get(for: key) {
-            SwitchboardTrace.compute(
-                origin: key.origin,
-                containers: key.containers,
-                networks: key.networks,
-                volumes: key.volumes,
-                images: key.images,
-                clusters: key.clusters,
-                machines: key.machines,
-                builder: key.builder,
-                dnsDomains: key.dnsDomains,
-                registries: key.registries
-            )
+        if traceGraphKey != graphKey {
+            traceGraphKey = graphKey
+            tracesByOrigin.removeAll(keepingCapacity: true)
         }
+        if let cached = tracesByOrigin[origin] {
+            return cached
+        }
+        let result = SwitchboardTrace.compute(
+            origin: origin,
+            containers: graphKey.containers,
+            networks: graphKey.networks,
+            volumes: graphKey.volumes,
+            images: graphKey.images,
+            clusters: graphKey.clusters,
+            machines: graphKey.machines,
+            builder: graphKey.builder,
+            dnsDomains: graphKey.dnsDomains,
+            registries: graphKey.registries
+        )
+        if tracesByOrigin.count >= 64 {
+            tracesByOrigin.removeAll(keepingCapacity: true)
+        }
+        tracesByOrigin[origin] = result
+        return result
     }
 
     var activeTrace: SwitchboardTrace.Result? {
@@ -835,10 +848,20 @@ struct SlowRefreshScope: OptionSet {
         guard deckMode == .resource else { return [] }
         let target = activeTarget
         guard case .container = target else { return [] }
-        let key = RelatedStorageKey(target: target, containers: containers, images: images)
-        return relatedStorageMemo.get(for: key) {
-            SwitchboardTrace.relatedStorageIDs(for: key.target, containers: key.containers, images: key.images)
+        let graphKey = RelatedStorageGraphKey(containers: containers, images: images)
+        if relatedStorageGraphKey != graphKey {
+            relatedStorageGraphKey = graphKey
+            relatedStorageByTarget.removeAll(keepingCapacity: true)
         }
+        if let cached = relatedStorageByTarget[target] {
+            return cached
+        }
+        let related = SwitchboardTrace.relatedStorageIDs(for: target, containers: graphKey.containers, images: graphKey.images)
+        if relatedStorageByTarget.count >= 64 {
+            relatedStorageByTarget.removeAll(keepingCapacity: true)
+        }
+        relatedStorageByTarget[target] = related
+        return related
     }
 
     var commandContext: SwitchboardCommandParser.Context {
@@ -887,8 +910,10 @@ struct SlowRefreshScope: OptionSet {
         Self.hhmmFormatter.string(from: lastVisitDate)
     }
 
-    var diskOverview: DiskOverview {
-        let key = DiskOverviewKey(
+    /// Category breakdown and reclaimable totals without `hostDisk`, so host volume free-space churn
+    /// during background scans never invalidates `HeaderDiskButton`, `VolumesImagesColumn`, or `DiskOverview.build`.
+    var diskOverviewCore: DiskOverview {
+        let key = DiskOverviewCoreKey(
             diskUsage: diskUsage,
             containers: containers,
             volumes: volumes,
@@ -896,10 +921,9 @@ struct SlowRefreshScope: OptionSet {
             clusters: clusters,
             machines: machines,
             builder: builderStatus,
-            bundleSizes: bundleSizes,
-            hostDisk: hostDisk
+            bundleSizes: bundleSizes
         )
-        return diskOverviewMemo.get(for: key) {
+        return diskOverviewCoreMemo.get(for: key) {
             DiskOverview.build(
                 diskUsage: key.diskUsage,
                 containers: key.containers,
@@ -909,13 +933,19 @@ struct SlowRefreshScope: OptionSet {
                 machines: key.machines,
                 builder: key.builder,
                 bundleSizes: key.bundleSizes,
-                hostDisk: key.hostDisk
+                hostDisk: nil
             )
         }
     }
 
+    var diskOverview: DiskOverview {
+        var overview = diskOverviewCore
+        overview.hostDisk = hostDisk
+        return overview
+    }
+
     var totalReclaimableBytes: Int64 {
-        diskOverview.reclaimableBytes
+        diskOverviewCore.reclaimableBytes
     }
 
     func formattedReclaimableBytes() -> String {
@@ -962,8 +992,8 @@ struct SlowRefreshScope: OptionSet {
     func networkLiveRate(for networkName: String) -> (rx: Double, tx: Double) {
         var rxTotal = 0.0
         var txTotal = 0.0
-        for member in NetworkTrafficAggregator.members(of: networkName, in: containers) where member.running {
-            guard let rate = liveNetworkRates[member.id] else { continue }
+        for ctr in containers(on: networkName) where ctr.running {
+            guard let rate = liveNetworkRates[ctr.id] else { continue }
             if let r = rate.rx, r.isFinite, r > 0 { rxTotal += r }
             if let t = rate.tx, t.isFinite, t > 0 { txTotal += t }
         }
@@ -1534,6 +1564,8 @@ struct SlowRefreshScope: OptionSet {
             if hostDisk != nil { hostDisk = nil }
             if !liveMetrics.isEmpty { liveMetrics = [:] }
             if !liveNetworkRates.isEmpty { liveNetworkRates = [:] }
+            networkTrafficCache.removeAll(keepingCapacity: false)
+            networkTrafficCacheRevision = -1
             prevNetCounters.removeAll(keepingCapacity: false)
             eventDetector.reset()
             alertEngine.reset()
@@ -2000,9 +2032,11 @@ struct SlowRefreshScope: OptionSet {
     }
 
     private func storeNetworkTrafficCache(_ summary: NetworkTrafficSummary, for key: NetworkTrafficCacheKey) {
-        if networkTrafficCache.count >= 24 {
-            networkTrafficCache = networkTrafficCache.filter { $0.key.revision == key.revision }
-            if networkTrafficCache.count >= 24 { networkTrafficCache.removeAll(keepingCapacity: true) }
+        if networkTrafficCacheRevision != key.revision {
+            networkTrafficCacheRevision = key.revision
+            networkTrafficCache.removeAll(keepingCapacity: true)
+        } else if networkTrafficCache.count >= 12 {
+            networkTrafficCache.removeAll(keepingCapacity: true)
         }
         networkTrafficCache[key] = summary
     }

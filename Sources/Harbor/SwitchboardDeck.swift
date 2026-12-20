@@ -8,7 +8,6 @@ struct WorkbenchDeckView: View {
     @Environment(Store.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let availableHeight: CGFloat
-    @ViewState<SwitchboardResourceID?> private var hoveredTabID: SwitchboardResourceID? = nil
 
     private var deckHeightPx: CGFloat {
         switch store.deckHeight {
@@ -20,7 +19,7 @@ struct WorkbenchDeckView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            deckTabBar
+            DeckTabBar()
 
             if store.deckHeight == .min {
                 if store.deckMode == .disk {
@@ -49,90 +48,30 @@ struct WorkbenchDeckView: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: store.deckHeight)
         .sbChromeMaterial(fallback: .sbWell)
         .overlay(alignment: .top) {
-            if !store.isTraceVisible {
-                Rectangle().fill(Color.sbDivider).frame(height: 1)
-            }
+            DeckTopDivider()
         }
         .accessibilityIdentifier("switchboard.deck")
     }
+}
 
-    private var deckTabBar: some View {
-        let tabs = store.pinnedTabs
-        let selectedTabID: SwitchboardResourceID? = store.deckMode == .resource ? store.activeTarget : nil
-        let changesActive = store.deckMode == .changes && store.deckHeight != .min
-        let diskActive = store.deckMode == .disk
-        let createActive = store.deckMode == .create && store.deckHeight != .min
-        return HStack(alignment: .center, spacing: 8) {
-            ScrollView(.horizontal) {
-                HStack(alignment: .center, spacing: 0) {
-                    ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tabID in
-                        let isSelected = selectedTabID == tabID
-                        let isHovered = hoveredTabID == tabID
-                        let nextID: SwitchboardResourceID? = index + 1 < tabs.count ? tabs[index + 1] : nil
-                        let showTrailingDivider = nextID != nil
-                            && !isSelected && !isHovered
-                            && nextID != selectedTabID && nextID != hoveredTabID
-                        PinnedTabItem(
-                            target: tabID,
-                            isSelected: isSelected,
-                            isHovered: isHovered,
-                            showClose: tabs.count > 1,
-                            showTrailingDivider: showTrailingDivider
-                        ) { hovering in
-                            if hovering {
-                                hoveredTabID = tabID
-                            } else if hoveredTabID == tabID {
-                                hoveredTabID = nil
-                            }
-                        }
-                    }
-                }
-            }
-            .scrollIndicators(.never)
-            .scrollEdgeEffectStyle(.soft, for: [.leading, .trailing])
-            .frame(maxWidth: .infinity, alignment: .leading)
+/// Isolated top border so toggling Signal Trace does not re-evaluate `WorkbenchDeckView` or its tab bar.
+private struct DeckTopDivider: View {
+    @Environment(Store.self) private var store
 
-            HStack(alignment: .center, spacing: 4) {
-                Button {
-                    store.openUtility(.changes)
-                } label: {
-                    HStack(spacing: 5) {
-                        if store.unseenChangeCount > 0 {
-                            Circle()
-                                .fill(changesActive ? Color.sbOnFill : Color.sbAccent)
-                                .frame(width: 5.5, height: 5.5)
-                                .accessibilityHidden(true)
-                        }
-                        Text("Changes")
-                    }
-                }
-                .buttonStyle(SBButtonStyle(tone: changesActive ? .primary : .normal, compact: true))
-                .accessibilityLabel(store.unseenChangeCount > 0 ? "Changes, \(store.unseenChangeCount) unseen" : "Changes")
-                .accessibilityAddTraits(changesActive ? .isSelected : [])
+    var body: some View {
+        if !store.isTraceVisible {
+            Rectangle().fill(Color.sbDivider).frame(height: 1)
+        }
+    }
+}
 
-                Button("Disk") {
-                    store.openUtility(.disk)
-                }
-                .buttonStyle(SBButtonStyle(tone: diskActive ? .primary : .normal, compact: true))
-                .accessibilityAddTraits(diskActive ? .isSelected : [])
-
-                Button("New") {
-                    store.openUtility(.create)
-                }
-                .buttonStyle(SBButtonStyle(tone: createActive ? .primary : .normal, compact: true))
-                .accessibilityAddTraits(createActive ? .isSelected : [])
-
-                Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14).padding(.horizontal, 2)
-
-                SBSegmentedGroup(spacing: 1) {
-                    ForEach(DeckHeight.allCases) { preset in
-                        SBSegmentButton(label: preset.rawValue, active: store.deckHeight == preset) {
-                            store.deckHeight = preset
-                        }
-                    }
-                }
-            }
-            .fixedSize()
+/// Isolated tab bar container splitting pinned tabs from utility/height controls so selection changes
+/// never re-evaluate the `Changes`/`Disk`/`New` buttons or the `Min`/`Std`/`Tall` Liquid Glass control.
+private struct DeckTabBar: View {
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            DeckPinnedTabsStrip()
+            DeckUtilityAndHeightControls()
         }
         .padding(.trailing, 12)
         .frame(height: 34)
@@ -140,22 +79,119 @@ struct WorkbenchDeckView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.sbDivider).frame(height: 1)
         }
-        .onChange(of: store.pinnedTabs) { _, newTabs in
-            if let hovered = hoveredTabID, !newTabs.contains(hovered) {
-                hoveredTabID = nil
+    }
+}
+
+@MainActor @Observable
+private final class PinnedTabHoverState {
+    var hoveredTabID: SwitchboardResourceID? = nil
+}
+
+private struct DeckPinnedTabsStrip: View {
+    @Environment(Store.self) private var store
+    @ViewState<PinnedTabHoverState> private var hoverState = PinnedTabHoverState()
+
+    var body: some View {
+        let tabs = store.pinnedTabs
+        let selectedTabID: SwitchboardResourceID? = store.deckMode == .resource ? store.activeTarget : nil
+        let hoveredTabID = hoverState.hoveredTabID
+
+        ScrollView(.horizontal) {
+            HStack(alignment: .center, spacing: 0) {
+                ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tabID in
+                    let isSelected = selectedTabID == tabID
+                    let isHovered = hoveredTabID == tabID
+                    let nextID: SwitchboardResourceID? = index + 1 < tabs.count ? tabs[index + 1] : nil
+                    let showTrailingDivider = nextID != nil
+                        && !isSelected && !isHovered
+                        && nextID != selectedTabID && nextID != hoveredTabID
+                    PinnedTabItem(
+                        target: tabID,
+                        title: store.displayName(for: tabID),
+                        status: store.statusKind(for: tabID),
+                        isSelected: isSelected,
+                        isHovered: isHovered,
+                        showClose: tabs.count > 1,
+                        showTrailingDivider: showTrailingDivider,
+                        hoverState: hoverState
+                    )
+                }
             }
         }
+        .scrollIndicators(.never)
+        .scrollEdgeEffectStyle(.soft, for: [.leading, .trailing])
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: store.pinnedTabs) { _, newTabs in
+            if let hovered = hoverState.hoveredTabID, !newTabs.contains(hovered) {
+                hoverState.hoveredTabID = nil
+            }
+        }
+    }
+}
+
+private struct DeckUtilityAndHeightControls: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        let changesActive = store.isChangesDeckActive
+        let diskActive = store.isDiskDeckActive
+        let createActive = store.isCreateDeckActive
+        let unseen = store.unseenChangeCount
+
+        HStack(alignment: .center, spacing: 4) {
+            Button {
+                store.openUtility(.changes)
+            } label: {
+                HStack(spacing: 5) {
+                    if unseen > 0 {
+                        Circle()
+                            .fill(changesActive ? Color.sbOnFill : Color.sbAccent)
+                            .frame(width: 5.5, height: 5.5)
+                            .accessibilityHidden(true)
+                    }
+                    Text("Changes")
+                }
+            }
+            .buttonStyle(SBButtonStyle(tone: changesActive ? .primary : .normal, compact: true))
+            .accessibilityLabel(unseen > 0 ? "Changes, \(unseen) unseen" : "Changes")
+            .accessibilityAddTraits(changesActive ? .isSelected : [])
+
+            Button("Disk") {
+                store.openUtility(.disk)
+            }
+            .buttonStyle(SBButtonStyle(tone: diskActive ? .primary : .normal, compact: true))
+            .accessibilityAddTraits(diskActive ? .isSelected : [])
+
+            Button("New") {
+                store.openUtility(.create)
+            }
+            .buttonStyle(SBButtonStyle(tone: createActive ? .primary : .normal, compact: true))
+            .accessibilityAddTraits(createActive ? .isSelected : [])
+
+            Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14).padding(.horizontal, 2)
+
+            SBSegmentedGroup(spacing: 1) {
+                ForEach(DeckHeight.allCases) { preset in
+                    SBSegmentButton(label: preset.rawValue, active: store.deckHeight == preset) {
+                        store.deckHeight = preset
+                    }
+                }
+            }
+        }
+        .fixedSize()
     }
 }
 
 private struct PinnedTabItem: View {
     @Environment(Store.self) private var store
     let target: SwitchboardResourceID
+    let title: String
+    let status: SBStatusKind
     let isSelected: Bool
     let isHovered: Bool
     let showClose: Bool
     let showTrailingDivider: Bool
-    let onHoverChanged: (Bool) -> Void
+    let hoverState: PinnedTabHoverState
     @ViewState<Bool> private var closeHovering = false
     @FocusState private var tabFocused: Bool
     @FocusState private var closeFocused: Bool
@@ -175,9 +211,6 @@ private struct PinnedTabItem: View {
     }
 
     var body: some View {
-        let status = store.statusKind(for: target)
-        let title = store.displayName(for: target)
-
         HStack(spacing: 0) {
             Button(action: activateTab) {
                 HStack(spacing: 5) {
@@ -244,7 +277,13 @@ private struct PinnedTabItem: View {
             }
         }
         .sbRowTap(cornerRadius: 0, activateTab)
-        .onHover(perform: onHoverChanged)
+        .onHover { hovering in
+            if hovering {
+                hoverState.hoveredTabID = target
+            } else if hoverState.hoveredTabID == target {
+                hoverState.hoveredTabID = nil
+            }
+        }
     }
 }
 
@@ -311,7 +350,6 @@ private struct ResourceDeckContent: View {
         let status = store.statusKind(for: target)
         let stateLabel = resourceStateText(for: target)
         let subLabel = resourceSubtitle(for: target)
-        let isTracingThis = store.traceActive && store.tracedTarget == target
         let targetName = store.displayName(for: target)
 
         return HStack(spacing: 8) {
@@ -343,59 +381,11 @@ private struct ResourceDeckContent: View {
 
             resourceButtons(for: target)
 
-            if isTracingThis {
-                Button {
-                    store.clearTrace()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "point.3.connected.trianglepath.dotted")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .symbolRenderingMode(.hierarchical)
-                            .contentTransition(.symbolEffect(.replace))
-                            .accessibilityHidden(true)
-                        Text("Tracing")
-                    }
-                    .font(SBFont.buttonCompact)
-                    .foregroundStyle(Color.sbAccent)
-                    .padding(.horizontal, 8)
-                    .frame(height: 22)
-                    .background(Color.sbAccentSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help("Clear active signal trace")
-                .accessibilityLabel("Clear trace")
-                .accessibilityIdentifier("deck.traceButton")
-            } else {
-                Button {
-                    store.traceActiveResource()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "point.3.connected.trianglepath.dotted")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .symbolRenderingMode(.hierarchical)
-                            .contentTransition(.symbolEffect(.replace))
-                            .accessibilityHidden(true)
-                        Text("Trace")
-                    }
-                }
-                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                .fixedSize()
-                .help("Trace \(targetName) connections across columns")
-                .accessibilityLabel("Trace \(targetName)")
-                .accessibilityIdentifier("deck.traceButton")
-            }
+            DeckTraceToggleButton(target: target, targetName: targetName)
 
             Spacer(minLength: 4)
 
-            SBSegmentedGroup {
-                ForEach(availableSubTabs) { tab in
-                    SBSegmentButton(label: tab.rawValue, active: effectiveSubTab == tab) {
-                        store.selectDeckSubTab(tab)
-                    }
-                }
-            }
+            DeckSubTabPicker(availableTabs: availableSubTabs, activeTab: effectiveSubTab)
         }
         .padding(.horizontal, 12)
         .frame(height: 36)
@@ -641,6 +631,79 @@ private struct ResourceDeckContent: View {
             return ("K8S NODE", "Cluster nodes in Apple Container support logs, stats, inspect, and shell only (no node start/stop/restart).", .sbInk2, .sbWell, .sbHairline)
         default:
             return nil
+        }
+    }
+}
+
+/// Isolated Trace/Tracing button so toggling Signal Trace does not re-evaluate `ResourceDeckContent`,
+/// `DeckSubTabPicker`, or the active Deck pane.
+private struct DeckTraceToggleButton: View {
+    @Environment(Store.self) private var store
+    let target: SwitchboardResourceID
+    let targetName: String
+
+    var body: some View {
+        let isTracingThis = store.traceActive && store.tracedTarget == target
+        if isTracingThis {
+            Button {
+                store.clearTrace()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .symbolRenderingMode(.hierarchical)
+                        .contentTransition(.symbolEffect(.replace))
+                        .accessibilityHidden(true)
+                    Text("Tracing")
+                }
+                .font(SBFont.buttonCompact)
+                .foregroundStyle(Color.sbAccent)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(Color.sbAccentSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("Clear active signal trace")
+            .accessibilityLabel("Clear trace")
+            .accessibilityIdentifier("deck.traceButton")
+        } else {
+            Button {
+                store.traceActiveResource()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .symbolRenderingMode(.hierarchical)
+                        .contentTransition(.symbolEffect(.replace))
+                        .accessibilityHidden(true)
+                    Text("Trace")
+                }
+            }
+            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            .fixedSize()
+            .help("Trace \(targetName) connections across columns")
+            .accessibilityLabel("Trace \(targetName)")
+            .accessibilityIdentifier("deck.traceButton")
+        }
+    }
+}
+
+/// Isolated sub-tab segmented picker taking only plain `Equatable` values (no closures) so switching between
+/// resources with the same supported tabs and active sub-tab skips rebuilding its Liquid Glass buttons.
+private struct DeckSubTabPicker: View {
+    @Environment(Store.self) private var store
+    let availableTabs: [DeckSubTab]
+    let activeTab: DeckSubTab
+
+    var body: some View {
+        SBSegmentedGroup {
+            ForEach(availableTabs) { tab in
+                SBSegmentButton(label: tab.rawValue, active: activeTab == tab) {
+                    store.selectDeckSubTab(tab)
+                }
+            }
         }
     }
 }
@@ -1496,9 +1559,7 @@ private struct NetworkOverviewPane: View {
                     SBSectionHeader("Traffic")
                     NetworkLiveRateLabel(networkName: networkName, trafficModel: trafficModel)
                     Spacer(minLength: 6)
-                    StatsRangePicker(selectedRange: $selectedRange) { _ in
-                        hoverModel.clear()
-                    }
+                    StatsRangePicker(selectedRange: $selectedRange, hoverModel: hoverModel)
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 30)

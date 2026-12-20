@@ -412,7 +412,7 @@ private struct HeaderDiskButton: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        let overview = store.diskOverview
+        let overview = store.diskOverviewCore
         let reclaimable = overview.reclaimableBytes
         let sizeUnknown = overview.containers.reclaimableSizeUnknown
         let activeFrac = overview.activeFraction
@@ -1280,22 +1280,6 @@ enum CommandDropdownSearch {
         }
     }
 
-    private struct IndexedOperation {
-        let operation: NativeOperation
-        let titleLower: String
-        let idLower: String
-        let groupLower: String
-    }
-
-    private static let indexedOperations: [IndexedOperation] = NativeOperation.all.map {
-        IndexedOperation(
-            operation: $0,
-            titleLower: $0.title.lowercased(),
-            idLower: $0.id.lowercased(),
-            groupLower: $0.group.lowercased()
-        )
-    }
-
     @MainActor
     static func snapshot(store: Store) -> Snapshot {
         let q = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1426,13 +1410,15 @@ enum CommandDropdownSearch {
     }
 
     static func matchingOperations(query: String) -> [NativeOperation] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
         var hits: [NativeOperation] = []
         hits.reserveCapacity(5)
-        for entry in indexedOperations {
-            if entry.titleLower.contains(q) || entry.idLower.contains(q) || entry.groupLower.contains(q) {
-                hits.append(entry.operation)
+        for op in NativeOperation.all {
+            if op.title.localizedCaseInsensitiveContains(q)
+                || op.id.localizedCaseInsensitiveContains(q)
+                || op.group.localizedCaseInsensitiveContains(q) {
+                hits.append(op)
                 if hits.count == 5 { break }
             }
         }

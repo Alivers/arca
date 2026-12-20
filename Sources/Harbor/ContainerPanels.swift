@@ -13,16 +13,20 @@ enum StatsTooltipMode: Equatable {
 }
 
 /// Shared Live / 1H / 6H / 24H / 7D range control used by both the Stats tab and Network Overview Traffic.
+/// Uses plain value/reference parameters (no closure) so target switches with the same range skip rebuilding the glass segments.
 struct StatsRangePicker: View {
+    @Environment(Store.self) private var store
     @Binding var selectedRange: StatsTimeRange
-    var onSelect: ((StatsTimeRange) -> Void)? = nil
+    var rememberInStore: Bool = false
+    var hoverModel: StatsHoverModel? = nil
 
     var body: some View {
         SBSegmentedGroup(spacing: 1) {
             ForEach(StatsTimeRange.allCases) { range in
                 SBSegmentButton(label: range.rawValue, active: selectedRange == range) {
                     selectedRange = range
-                    onSelect?(range)
+                    if rememberInStore { store.preferredStatsRange = range }
+                    hoverModel?.clear()
                 }
             }
         }
@@ -122,6 +126,7 @@ private final class StatsChartDataModel {
 
     @ObservationIgnored var liveSeries: StatsSeries = .empty(range: .live)
     @ObservationIgnored var historySeries: StatsSeries = .empty(range: .oneHour)
+    @ObservationIgnored private var preparedScale: (cpuCores: Int?, memoryLimitBytes: UInt64?)? = nil
 
     init(initialRange: StatsTimeRange) {
         self.prepared = .empty(range: initialRange)
@@ -129,6 +134,14 @@ private final class StatsChartDataModel {
 
     func rebuildPrepared(selectedRange: StatsTimeRange, cpuCores: Int?, memoryLimitBytes: UInt64?) {
         let active = selectedRange == .live ? liveSeries : historySeries
+        // Skip only a rebuild that cannot change anything: both empty, same range, and the same axis scale inputs.
+        if active.isEmpty && prepared.series.isEmpty
+            && active.range == prepared.series.range
+            && rangeEvents.isEmpty && prepared.sortedEventsDescending.isEmpty,
+           let scale = preparedScale, scale.cpuCores == cpuCores, scale.memoryLimitBytes == memoryLimitBytes {
+            return
+        }
+        preparedScale = (cpuCores, memoryLimitBytes)
         prepared = PreparedStatsSeries.build(
             series: active,
             events: rangeEvents,
@@ -209,16 +222,7 @@ struct ContainerStatsView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                StatsRangePicker(selectedRange: $selectedRange) { range in
-                    store.preferredStatsRange = range
-                    hoverModel.clear()
-                    dataModel.rebuildPrepared(
-                        selectedRange: range,
-                        cpuCores: cpuCores,
-                        memoryLimitBytes: memoryLimitBytes
-                    )
-                    syncHoverAfterSeriesChange()
-                }
+                StatsRangePicker(selectedRange: $selectedRange, rememberInStore: true, hoverModel: hoverModel)
 
                 StatsTopBarStatusAndReadouts(
                     dataModel: dataModel,
@@ -260,16 +264,18 @@ struct ContainerStatsView: View {
         )) {
             await refreshHistory()
         }
-        .onChange(of: store.snapshotStatsRange) { _, overrideRange in
-            guard SnapshotMode.isSampleMode, let overrideRange else { return }
-            hoverModel.clear()
-            selectedRange = overrideRange
+        .onChange(of: selectedRange) { _, nextRange in
             dataModel.rebuildPrepared(
-                selectedRange: overrideRange,
+                selectedRange: nextRange,
                 cpuCores: cpuCores,
                 memoryLimitBytes: memoryLimitBytes
             )
             syncHoverAfterSeriesChange()
+        }
+        .onChange(of: store.snapshotStatsRange) { _, overrideRange in
+            guard SnapshotMode.isSampleMode, let overrideRange else { return }
+            hoverModel.clear()
+            selectedRange = overrideRange
         }
         .onChange(of: store.snapshotStatsHoverFraction) { _, frac in
             guard SnapshotMode.isSampleMode else { return }
@@ -314,12 +320,14 @@ struct ContainerStatsView: View {
             dataModel.rangeEvents = []
             dataModel.historyLoadedOnce = false
             dataModel.rebuildPrepared(selectedRange: selectedRange, cpuCores: cpuCores, memoryLimitBytes: memoryLimitBytes)
+            syncHoverAfterSeriesChange()
         }
 
         let latest = await store.latestStatsTimestamp(containerID: targetID)
         if Task.isCancelled { return }
         dataModel.latestRecordedDate = latest
 
+        let previousRange = selectedRange
         if SnapshotMode.isSampleMode, let overrideRange = store.snapshotStatsRange {
             selectedRange = overrideRange
         } else {
@@ -329,8 +337,12 @@ struct ContainerStatsView: View {
                 latestRecordedDate: latest
             )
         }
-        dataModel.rebuildPrepared(selectedRange: selectedRange, cpuCores: cpuCores, memoryLimitBytes: memoryLimitBytes)
-        syncHoverAfterSeriesChange()
+        // A changed range rebuilds through `.onChange(of: selectedRange)`; otherwise rebuild here so a running-state
+        // change on the same target still picks up new CPU / memory scale inputs.
+        if selectedRange == previousRange {
+            dataModel.rebuildPrepared(selectedRange: selectedRange, cpuCores: cpuCores, memoryLimitBytes: memoryLimitBytes)
+            syncHoverAfterSeriesChange()
+        }
     }
 
     private func refreshHistory() async {
