@@ -77,6 +77,14 @@ extension Color {
     // Visible ~70% sbInk2 rim so the unlit lamp bead stays clear in both light and dark modes.
     static let sbLedOffRim = Color(light: 0x464E5A, lightAlpha: 0.70, dark: 0xB5BBC4, darkAlpha: 0.70)
 
+    // MARK: Disk Overview Stacked Bar Tokens (calm neutral greys per category + blue hatched reclaimable)
+    static let sbDiskImages = Color(light: 0x3D4552, dark: 0xC6CDD7)
+    static let sbDiskVolumes = Color(light: 0x626C7B, dark: 0x949DAA)
+    static let sbDiskContainers = Color(light: 0x8791A0, dark: 0x6C7583)
+    static let sbDiskBuildCache = Color(light: 0xAAB2BF, dark: 0x4E5562)
+    static let sbDiskMachines = Color(light: 0xC9CFD9, dark: 0x373C46)
+    static let sbDiskHatch = Color(light: 0xFFFFFF, lightAlpha: 0.36, dark: 0x02101E, darkAlpha: 0.34)
+
     init(light: UInt32, lightAlpha: CGFloat = 1, dark: UInt32, darkAlpha: CGFloat = 1) {
         self.init(nsColor: NSColor.sbDynamic(light: light, lightAlpha: lightAlpha, dark: dark, darkAlpha: darkAlpha))
     }

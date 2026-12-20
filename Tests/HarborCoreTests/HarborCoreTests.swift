@@ -2899,6 +2899,349 @@ final class HarborCoreTests {
         XCTAssertTrue(afterClear.isEmpty)
         #endif
     }
+
+    func testDiskOverviewAndScanner() throws {
+        // 1. NativeParser.images populates sizeBytes and ImageRow.isDangling distinguishes untagged refs.
+        let parsedImgs = try NativeParser.images(#"""
+        [
+          {"configuration":{"name":"web-api:dev","descriptor":{"digest":"sha256:111"}},"variants":[{"platform":{"os":"linux","architecture":"arm64"},"size":182000000}]},
+          {"configuration":{"name":"web-api@sha256:7c90e1f4ab21","descriptor":{"digest":"sha256:7c90e1f4ab21"}},"variants":[{"platform":{"os":"linux","architecture":"arm64"},"size":176000000}]}
+        ]
+        """#)
+        XCTAssertEqual(parsedImgs[0].sizeBytes, 182_000_000)
+        XCTAssertFalse(parsedImgs[0].isDangling)
+        XCTAssertEqual(parsedImgs[1].sizeBytes, 176_000_000)
+        XCTAssertTrue(parsedImgs[1].isDangling)
+
+        // 2. Full DiskOverview math: corrected reclaimable, builder excluded from containers, machines/nodes protected.
+        var webDetails = ContainerDetails()
+        webDetails.mounts = [.init(kind: "volume", source: "pgdata", destination: "/data", readOnly: false)]
+        var builderCtrDetails = ContainerDetails()
+        builderCtrDetails.labels = ["com.apple.container.resource.role": "builder"]
+
+        let containers: [ContainerRow] = [
+            ContainerRow(id: "web", name: "web", image: "web-api:dev", state: "running", status: "2 CPU", ports: "", details: webDetails),
+            ContainerRow(id: "job-old", name: "job-old", image: "web-api:dev", state: "stopped", status: "1 CPU", ports: ""),
+            ContainerRow(id: "job-seed", name: "job-seed", image: "postgres:17", state: "stopped", status: "1 CPU", ports: ""),
+            ContainerRow(id: "broken", name: "broken", image: "web-api:dev", state: "unknown", status: "1 CPU", ports: ""),
+            // Even if the builder appears in the container list (stopped), it must be excluded from user containers.
+            ContainerRow(id: "buildkit", name: "buildkit", image: "ghcr.io/apple/container-builder-shim/builder:0.13.3", state: "stopped", status: "2 CPU", ports: "", details: builderCtrDetails)
+        ]
+        let volumes: [VolumeRecord] = [
+            VolumeRecord(name: "pgdata", driver: "local", usedBytes: 1_200_000_000),
+            VolumeRecord(name: "scratch-a", driver: "local", usedBytes: 600_000_000),
+            VolumeRecord(name: "scratch-b", driver: "local", usedBytes: 40_000_000)
+        ]
+        let images: [ImageRow] = [
+            ImageRow(reference: "web-api:dev", repository: "web-api", tag: "dev", digest: "sha256:111", size: "182 MB", sizeBytes: 182_000_000),
+            ImageRow(reference: "postgres:17", repository: "postgres", tag: "17", digest: "sha256:222", size: "438 MB", sizeBytes: 438_000_000),
+            ImageRow(reference: "ghcr.io/apple/container-builder-shim/builder:0.13.3", repository: "ghcr.io/apple/container-builder-shim/builder", tag: "0.13.3", digest: "sha256:333", size: "260 MB", sizeBytes: 260_000_000),
+            ImageRow(reference: "kindest/node:v1.32.2", repository: "kindest/node", tag: "v1.32.2", digest: "sha256:444", size: "1.02 GB", sizeBytes: 1_020_000_000),
+            ImageRow(reference: "golang:1.23", repository: "golang", tag: "1.23", digest: "sha256:555", size: "812 MB", sizeBytes: 812_000_000),
+            ImageRow(reference: "web-api@sha256:7c90e1f4ab21", repository: "web-api", tag: "<none>", digest: "sha256:7c90e1f4ab21", size: "176 MB", sizeBytes: 176_000_000)
+        ]
+        let clusters: [ClusterRecord] = [
+            ClusterRecord(name: "dev-k8s", kubernetesVersion: "v1.32.2", state: .degraded, nodes: [
+                .init(name: "dev-k8s", roles: ["control-plane"], state: "running"),
+                .init(name: "dev-k8s-worker-1", roles: ["worker"], state: "stopped")
+            ])
+        ]
+        let machines: [MachineRecord] = [
+            MachineRecord(name: "ubuntu-dev", state: "stopped")
+        ]
+        let builder = BuilderStatus(id: "buildkit", state: "stopped", image: "ghcr.io/apple/container-builder-shim/builder:0.13.3")
+        let bundleSizes: [String: Int64] = [
+            "web": 200_000_000,
+            "job-old": 150_000_000,
+            "job-seed": 50_000_000,
+            "broken": 90_000_000,
+            "buildkit": 1_800_000_000,
+            "dev-k8s": 400_000_000,
+            "dev-k8s-worker-1": 300_000_000,
+            "ubuntu-dev": 250_000_000
+        ]
+        // df overstates containers.reclaimable because buildkit, dev-k8s-worker-1, ubuntu-dev, and broken are non-running.
+        let df = SystemDiskUsage(
+            containers: .init(total: 8, active: 2, sizeInBytes: 3_240_000_000, reclaimable: 2_640_000_000),
+            images: .init(total: 6, active: 4, sizeInBytes: 2_600_000_000, reclaimable: 900_000_000),
+            volumes: .init(total: 3, active: 1, sizeInBytes: 1_840_000_000, reclaimable: 640_000_000)
+        )
+        let host = HostDiskCapacity(availableBytes: 182_000_000_000, totalBytes: 994_000_000_000)
+
+        let overview = DiskOverview.build(
+            diskUsage: df,
+            containers: containers,
+            volumes: volumes,
+            images: images,
+            clusters: clusters,
+            machines: machines,
+            builder: builder,
+            bundleSizes: bundleSizes,
+            hostDisk: host
+        )
+
+        // Images use df totals (shared layers) while per-item states split in-use, unused, and dangling.
+        // Dangling images stay out of per-item `image delete` selection and are removed by `image prune`.
+        XCTAssertEqual(overview.images.totalBytes, 2_600_000_000)
+        XCTAssertEqual(overview.images.reclaimableBytes, 900_000_000)
+        XCTAssertEqual(overview.images.inUseBytes, 1_700_000_000)
+        XCTAssertEqual(overview.images.danglingItems.map(\.id), ["web-api@sha256:7c90e1f4ab21"])
+        XCTAssertEqual(overview.images.reclaimableItems.map(\.id), ["golang:1.23", "web-api@sha256:7c90e1f4ab21"])
+        XCTAssertEqual(overview.images.selectableItems.map(\.id), ["golang:1.23"])
+        // Sorted by size descending.
+        XCTAssertEqual(overview.images.items.first?.id, "kindest/node:v1.32.2")
+
+        // Volumes use exact per-volume allocated sizes.
+        XCTAssertEqual(overview.volumes.totalBytes, 1_840_000_000)
+        XCTAssertEqual(overview.volumes.reclaimableBytes, 640_000_000)
+        XCTAssertEqual(overview.volumes.inUseBytes, 1_200_000_000)
+        XCTAssertEqual(overview.volumes.selectableItems.map(\.id), ["scratch-a", "scratch-b"])
+
+        // Containers: ONLY user containers (buildkit excluded); ONLY stopped user containers reclaimable (`broken` protected).
+        XCTAssertEqual(overview.containers.items.map(\.id), ["web", "job-old", "broken", "job-seed"])
+        XCTAssertEqual(overview.containers.totalBytes, 490_000_000)
+        XCTAssertEqual(overview.containers.reclaimableBytes, 200_000_000)
+        XCTAssertEqual(overview.containers.inUseBytes, 290_000_000)
+        XCTAssertEqual(overview.containers.selectableItems.map(\.id), ["job-old", "job-seed"])
+        XCTAssertFalse(overview.containers.items.contains { $0.id == "buildkit" })
+
+        // Build cache: separated into its own 1.8 GB category.
+        XCTAssertEqual(overview.buildCache.totalBytes, 1_800_000_000)
+        XCTAssertEqual(overview.buildCache.reclaimableBytes, 1_800_000_000)
+        XCTAssertEqual(overview.buildCache.items.count, 1)
+        XCTAssertEqual(overview.buildCache.items[0].state, .buildCache(running: false))
+
+        // Machines & cluster nodes: read-only, never reclaimable even when stopped.
+        XCTAssertEqual(overview.machinesAndNodes.totalBytes, 950_000_000)
+        XCTAssertEqual(overview.machinesAndNodes.inUseBytes, 950_000_000)
+        XCTAssertEqual(overview.machinesAndNodes.reclaimableBytes, 0)
+        XCTAssertTrue(overview.machinesAndNodes.selectableItems.isEmpty)
+        XCTAssertNil(overview.wholeCategoryArguments(for: .machinesAndNodes))
+        XCTAssertNil(overview.selectedDeleteArguments(in: .machinesAndNodes, selectedIDs: ["dev-k8s-worker-1", "ubuntu-dev"]))
+
+        // Overall totals: total = all 5 categories; reclaimable = images + volumes + stopped user containers (NOT builder, NOT nodes/VMs).
+        XCTAssertEqual(overview.totalBytes, 2_600_000_000 + 1_840_000_000 + 490_000_000 + 1_800_000_000 + 950_000_000)
+        XCTAssertEqual(overview.reclaimableBytes, 900_000_000 + 640_000_000 + 200_000_000)
+        XCTAssertEqual(overview.hostDisk, host)
+
+        // 3. Exact argv builders: selection ignores protected & dangling items; containers delete by ID, never `prune`; safe prune never touches builder.
+        XCTAssertEqual(
+            overview.selectedDeleteArguments(in: .images, selectedIDs: ["web-api:dev", "golang:1.23", "web-api@sha256:7c90e1f4ab21"]),
+            ["image", "delete", "golang:1.23"]
+        )
+        XCTAssertEqual(
+            overview.selectedDeleteArguments(in: .volumes, selectedIDs: ["pgdata", "scratch-b"]),
+            ["volume", "delete", "scratch-b"]
+        )
+        XCTAssertEqual(
+            overview.selectedDeleteArguments(in: .containers, selectedIDs: ["web", "broken", "buildkit", "job-seed", "job-old"]),
+            ["delete", "job-old", "job-seed"]
+        )
+        XCTAssertEqual(overview.selectedBytes(in: .containers, selectedIDs: ["web", "job-seed"]), 50_000_000)
+        XCTAssertEqual(overview.wholeCategoryArguments(for: .containers), ["delete", "job-old", "job-seed"])
+        XCTAssertEqual(overview.wholeCategoryArguments(for: .images, includeAllImages: false), ["image", "prune"])
+        XCTAssertEqual(overview.wholeCategoryArguments(for: .images, includeAllImages: true), ["image", "prune", "--all"])
+        XCTAssertEqual(overview.wholeCategoryArguments(for: .volumes), ["volume", "prune"])
+        XCTAssertEqual(overview.wholeCategoryArguments(for: .buildCache), ["builder", "delete", "--force"])
+
+        let safeCommands = overview.safePruneCommands()
+        // Never `image prune --all`: in 1.8.0 it also deletes the hidden init (vminit) image and, with no builder
+        // container, the builder image. Listed unused refs go to `image delete` (which skips infra images), then
+        // `image prune` clears dangling images and orphaned blobs.
+        XCTAssertEqual(safeCommands, [
+            ["delete", "job-old", "job-seed"],
+            ["volume", "prune"],
+            ["image", "delete", "golang:1.23", "postgres:17"],
+            ["image", "prune"]
+        ])
+        XCTAssertFalse(safeCommands.contains(where: { $0.contains("--all") }))
+        XCTAssertFalse(safeCommands.contains(["prune"]))
+        XCTAssertFalse(safeCommands.contains(where: { $0.first == "builder" }))
+
+        // 4. Fallback to df when per-bundle sizes are missing.
+        let fallback = DiskOverview.build(
+            diskUsage: df,
+            containers: [ContainerRow(id: "web", name: "web", image: "web-api:dev", state: "running", status: "", ports: "")],
+            volumes: [],
+            images: [],
+            clusters: [],
+            machines: [],
+            builder: nil,
+            bundleSizes: [:]
+        )
+        // All known user containers are running -> containers reclaimable is 0 (no false df overcounting).
+        XCTAssertEqual(fallback.containers.reclaimableBytes, 0)
+        XCTAssertEqual(fallback.volumes.reclaimableBytes, 640_000_000)
+        XCTAssertEqual(fallback.images.reclaimableBytes, 900_000_000)
+
+        // Empty user containers + stopped builder/machine with missing bundleSizes must not claim df.containers.reclaimable.
+        let builderOnlyFallback = DiskOverview.build(
+            diskUsage: df,
+            containers: [],
+            volumes: [],
+            images: [],
+            clusters: [],
+            machines: [MachineRecord(name: "ubuntu-dev", state: "stopped")],
+            builder: builder,
+            bundleSizes: [:]
+        )
+        XCTAssertEqual(builderOnlyFallback.containers.reclaimableBytes, 0)
+        XCTAssertFalse(builderOnlyFallback.containers.reclaimableSizeUnknown)
+
+        // Stopped user container + stopped builder with missing bundleSizes marks size unknown instead of overstating with df.
+        let contaminatedFallback = DiskOverview.build(
+            diskUsage: df,
+            containers: [ContainerRow(id: "job-old", name: "job-old", image: "web-api:dev", state: "stopped", status: "", ports: "")],
+            volumes: [],
+            images: [],
+            clusters: [],
+            machines: [],
+            builder: builder,
+            bundleSizes: [:]
+        )
+        XCTAssertEqual(contaminatedFallback.containers.reclaimableBytes, 0)
+        XCTAssertTrue(contaminatedFallback.containers.reclaimableSizeUnknown)
+
+        // Stopped user container with running builder (no other stopped bundles) cleanly uses df.containers.reclaimable.
+        let cleanFallbackDF = SystemDiskUsage(containers: .init(total: 2, active: 1, sizeInBytes: 900_000_000, reclaimable: 120_000_000))
+        let cleanFallback = DiskOverview.build(
+            diskUsage: cleanFallbackDF,
+            containers: [ContainerRow(id: "job-old", name: "job-old", image: "web-api:dev", state: "stopped", status: "", ports: "")],
+            volumes: [],
+            images: [],
+            clusters: [],
+            machines: [],
+            builder: BuilderStatus(id: "buildkit", state: "running"),
+            bundleSizes: [:]
+        )
+        XCTAssertEqual(cleanFallback.containers.reclaimableBytes, 120_000_000)
+        XCTAssertFalse(cleanFallback.containers.reclaimableSizeUnknown)
+
+        // Stopped user container holding exclusive volume/image surfaces them for Prune all safe confirmation.
+        var exclusiveDetails = ContainerDetails()
+        exclusiveDetails.mounts = [.init(kind: "volume", source: "solo-vol", destination: "/data", readOnly: false)]
+        let exclusiveOverview = DiskOverview.build(
+            diskUsage: nil,
+            containers: [ContainerRow(id: "old-job", name: "old-job", image: "solo-img:1", state: "stopped", status: "", ports: "", details: exclusiveDetails)],
+            volumes: [VolumeRecord(name: "solo-vol", driver: "local", usedBytes: 300_000_000)],
+            images: [ImageRow(reference: "solo-img:1", repository: "solo-img", tag: "1", digest: "sha256:999", size: "200 MB", sizeBytes: 200_000_000)],
+            clusters: [],
+            machines: [],
+            builder: nil,
+            bundleSizes: ["old-job": 50_000_000]
+        )
+        XCTAssertEqual(exclusiveOverview.volumesFreedByDeletingStoppedContainers.map(\.name), ["solo-vol"])
+        XCTAssertEqual(exclusiveOverview.imagesFreedByDeletingStoppedContainers.map(\.name), ["solo-img:1"])
+        XCTAssertEqual(exclusiveOverview.safePruneCommands(), [["delete", "old-job"], ["volume", "prune"], ["image", "delete", "solo-img:1"], ["image", "prune"]])
+
+        // Machine and cluster-node containers carry `com.apple.container.plugin`, not a resource role; never user containers.
+        var machinePluginDetails = ContainerDetails()
+        machinePluginDetails.labels = ["com.apple.container.plugin": "machine"]
+        var clusterPluginDetails = ContainerDetails()
+        clusterPluginDetails.labels = ["com.apple.container.plugin": "cluster"]
+        let pluginOverview = DiskOverview.build(
+            diskUsage: nil,
+            containers: [
+                ContainerRow(id: "vm-a1b2c3d4", name: "vm-a1b2c3d4", image: "ubuntu:24.04", state: "stopped", status: "", ports: "", details: machinePluginDetails),
+                ContainerRow(id: "kind-worker-9", name: "kind-worker-9", image: "kindest/node:v1.32.2", state: "stopped", status: "", ports: "", details: clusterPluginDetails)
+            ],
+            volumes: [],
+            images: [],
+            clusters: [],
+            machines: [],
+            builder: nil,
+            bundleSizes: ["vm-a1b2c3d4": 10_000_000, "kind-worker-9": 20_000_000]
+        )
+        XCTAssertTrue(pluginOverview.containers.items.isEmpty)
+        XCTAssertNil(pluginOverview.wholeCategoryArguments(for: .containers))
+        XCTAssertEqual(Set(pluginOverview.machinesAndNodes.items.map(\.id)), ["vm-a1b2c3d4", "kind-worker-9"])
+
+        // Real Mac shape: df reports 6 images / 12.53 GB / 11.86 GB reclaimable while image list hides 2 infra images and shows 4 (~3 GB).
+        let realShapeDF = SystemDiskUsage(
+            containers: .init(total: 4, active: 4, sizeInBytes: 3_627_368_448, reclaimable: 0),
+            images: .init(total: 6, active: 2, sizeInBytes: 12_532_826_112, reclaimable: 11_855_360_000),
+            volumes: .init(total: 0, active: 0, sizeInBytes: 0, reclaimable: 0)
+        )
+        let realShapeOverview = DiskOverview.build(
+            diskUsage: realShapeDF,
+            containers: [
+                ContainerRow(id: "nox-soak-mihomo", name: "nox-soak-mihomo", image: "docker.io/library/nox-soak:latest", state: "running", status: "", ports: ""),
+                ContainerRow(id: "buildkit", name: "buildkit", image: "ghcr.io/apple/container-builder-shim/builder:0.13.3", state: "running", status: "", ports: "", details: builderCtrDetails)
+            ],
+            volumes: [],
+            images: [
+                ImageRow(reference: "docker.io/library/nox-soak:latest", repository: "docker.io/library/nox-soak", tag: "latest", digest: "sha256:aaa", size: "48.6 MB", sizeBytes: 48_612_429),
+                ImageRow(reference: "docker.io/library/rust:1-bookworm", repository: "docker.io/library/rust", tag: "1-bookworm", digest: "sha256:bbb", size: "2.93 GB", sizeBytes: 2_931_440_989),
+                ImageRow(reference: "docker.io/library/debian:bookworm-slim", repository: "docker.io/library/debian", tag: "bookworm-slim", digest: "sha256:ccc", size: "28.2 MB", sizeBytes: 28_155_624),
+                ImageRow(reference: "docker.io/library/alpine:3.21", repository: "docker.io/library/alpine", tag: "3.21", digest: "sha256:ddd", size: "7.6 MB", sizeBytes: 7_603_114)
+            ],
+            clusters: [],
+            machines: [],
+            builder: BuilderStatus(id: "buildkit", state: "running", image: "ghcr.io/apple/container-builder-shim/builder:0.13.3"),
+            bundleSizes: ["nox-soak-mihomo": 829_000_000, "buildkit": 826_000_000]
+        )
+        XCTAssertEqual(realShapeOverview.containers.items.map(\.id), ["nox-soak-mihomo"])
+        XCTAssertEqual(realShapeOverview.buildCache.totalBytes, 826_000_000)
+        XCTAssertEqual(realShapeOverview.reclaimableBytes, 11_855_360_000)
+        XCTAssertNotNil(realShapeOverview.imagesUnlistedNote)
+        XCTAssertTrue(realShapeOverview.imagesUnlistedNote?.contains("orphaned blobs") == true)
+        XCTAssertTrue(realShapeOverview.imagesUnlistedNote?.contains("2 system images") == true)
+
+        // Normalized stacked bar widths never overflow totalWidth even with tiny segments at compact 120 pt width.
+        let compactWidths = DiskOverview.normalizedSegmentWidths(
+            values: [5_000_000_000, 1_000, 500, 200, 100, 50, 2_000_000_000],
+            totalWidth: 120,
+            spacing: 1,
+            minWidth: 3
+        )
+        XCTAssertEqual(compactWidths.count, 7)
+        XCTAssertTrue(compactWidths.allSatisfy { $0 >= 3.0 - 0.001 })
+        let totalOccupied = compactWidths.reduce(0, +) + 6.0
+        XCTAssertTrue(abs(totalOccupied - 120.0) < 0.01)
+
+        // 5. Confirmation message formatting & item truncation.
+        XCTAssertEqual(DiskOverview.formatItemList(["a", "b", "c", "d", "e", "f"], limit: 4), "a, b, c, d, and 2 more")
+        let msg = DiskOverview.confirmationMessage(
+            lead: "Delete 2 containers?",
+            itemNames: ["job-old", "job-seed"],
+            freedBytes: 200_000_000,
+            commands: [["delete", "job-old", "job-seed"]]
+        )
+        XCTAssertTrue(msg.contains("job-old, job-seed"))
+        XCTAssertTrue(msg.contains("container delete job-old job-seed"))
+
+        // 6. ⌘K `disk` / `disk usage` / `system df` open Disk mode; `container disk` stays raw CLI.
+        let ctx = SwitchboardCommandParser.Context()
+        XCTAssertEqual(SwitchboardCommandParser.parse("disk", context: ctx)?.action, .openDisk)
+        XCTAssertEqual(SwitchboardCommandParser.parse("disk usage", context: ctx)?.action, .openDisk)
+        XCTAssertEqual(SwitchboardCommandParser.parse("system df", context: ctx)?.action, .openDisk)
+        XCTAssertEqual(SwitchboardCommandParser.parse("container system df", context: ctx)?.action, .openDisk)
+        XCTAssertEqual(SwitchboardCommandParser.parse("container disk", context: ctx)?.action, .rawCLI(arguments: ["disk"]))
+
+        // 7. Real filesystem scan of `<appRoot>/containers/*`.
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("harbor-disk-scan-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let bundleA = tempRoot.appendingPathComponent("containers/alpha", isDirectory: true)
+        let bundleB = tempRoot.appendingPathComponent("containers/buildkit/nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundleA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: bundleB, withIntermediateDirectories: true)
+        try Data(repeating: 0x41, count: 16_384).write(to: bundleA.appendingPathComponent("rootfs.img"))
+        try Data(repeating: 0x42, count: 32_768).write(to: bundleB.appendingPathComponent("cache.bin"))
+
+        let scanned = DiskStorageScanner.scan(appRoot: tempRoot.path)
+        XCTAssertGreaterThan(scanned.bundleSizes["alpha"] ?? 0, 0)
+        XCTAssertGreaterThan(scanned.bundleSizes["buildkit"] ?? 0, 0)
+        // Deep nested subtrees past maxDepth are skipped so a bundle walk stays bounded.
+        let deepDir = bundleA.appendingPathComponent("a/b/c/d/e", isDirectory: true)
+        try FileManager.default.createDirectory(at: deepDir, withIntermediateDirectories: true)
+        try Data(repeating: 0x43, count: 65_536).write(to: deepDir.appendingPathComponent("too-deep.bin"))
+        let boundedSize = DiskStorageScanner.bundleAllocatedBytes(at: bundleA, maxDepth: 2)
+        XCTAssertEqual(boundedSize, scanned.bundleSizes["alpha"])
+        #if canImport(Darwin)
+        XCTAssertNotNil(scanned.hostDisk)
+        XCTAssertGreaterThan(scanned.hostDisk?.totalBytes ?? 0, 0)
+        #endif
+    }
 }
 
 final class Chunks: @unchecked Sendable {
@@ -2977,11 +3320,12 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try await suite.testStatsDatabasePersistence()
         try await suite.testStatsDatabaseSevenDaySizeProbe()
         try suite.testVolumeUsageImageCatalogAndNetworkDetails()
+        try suite.testDiskOverviewAndScanner()
         try suite.testResourceEventDetectorEpisodesAndLifecycle()
         try suite.testResourceAlertEngineRulesCooldownAndHarborStop()
         try suite.testNetworkTrafficAggregationGapsAndMultiNetwork()
         try suite.testXPCExitWaitReplyDecoding()
         try await suite.testStatsDatabaseEventsMigrationRetentionAndClear()
-        print("PASS: 55 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Harbor-issued stop suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear")
+        print("PASS: 56 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Harbor-issued stop suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv")
     }
 }
