@@ -5,16 +5,18 @@ build_dir="${ARCA_BUILD_DIR:-$project_dir/.build}"
 configuration="${ARCA_CONFIGURATION:-release}"
 export CLANG_MODULE_CACHE_PATH="$build_dir/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$build_dir/module-cache"
-for product in Arca arca-docker; do
+for product in Arca arca-cli; do
   swift build --product "$product" --package-path "$project_dir" --scratch-path "$build_dir" --cache-path "$build_dir/cache" --config-path "$build_dir/config" --security-path "$build_dir/security" --disable-sandbox -c "$configuration"
 done
 bin_dir="$(swift build --package-path "$project_dir" --scratch-path "$build_dir" --disable-sandbox -c "$configuration" --show-bin-path)"
 app="$project_dir/Arca.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin_dir/Arca" "$app/Contents/MacOS/Arca"
-# The optional Terminal `docker` (Settings → Terminal links it); nested code is signed before the app.
-cp "$bin_dir/arca-docker" "$app/Contents/MacOS/arca-docker"
-codesign --force --sign - "$app/Contents/MacOS/arca-docker"
+# The `arca` command and the optional Terminal `docker` (Settings → Terminal links both to it); nested code is
+# signed before the app. An older build's arca-docker is removed, so its links show as needing a reinstall.
+rm -f "$app/Contents/MacOS/arca-docker"
+cp "$bin_dir/arca-cli" "$app/Contents/MacOS/arca-cli"
+codesign --force --sign - "$app/Contents/MacOS/arca-cli"
 # The icon is the Icon Composer package Resources/AppIcon.icon (written by scripts/make-icon.py).
 # actool (Xcode) compiles it into Assets.car, which macOS draws with Liquid Glass in every
 # appearance. The committed AppIcon.icns (scripts/make-icon-fallback.sh) is a flat render of the same

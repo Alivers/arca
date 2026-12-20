@@ -2453,7 +2453,8 @@ private struct CreateDeckContent: View {
             return runDraft.previewTokens()
         case .pull:
             let ref = store.pullDraftRef.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ["container", "image", "pull", ref.isEmpty ? "<image>" : Command.quote(ref)]
+            let platform = PullPolicy.appPlatform(defaults: CLIDefaults.load(), environment: ProcessInfo.processInfo.environment)
+            return ["container", "image", "pull"] + (platform.map { ["--platform", $0] } ?? []) + [ref.isEmpty ? "<image>" : Command.quote(ref)]
         case .build:
             return buildDraft.previewTokens()
         }

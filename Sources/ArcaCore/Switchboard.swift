@@ -1383,10 +1383,12 @@ public enum SwitchboardCommandParser {
         /// The project folder of the Build panel: where relative paths in a typed build command point.
         public var buildFolder: String
         public var recentBuilds: [RecentBuild]
+        /// The platform `pull` adds (`PullPolicy.appPlatform`), or nil to pull every platform.
+        public var pullPlatform: String?
         public init(containers: [ContainerRow] = [], clusters: [ClusterRecord] = [], machines: [MachineRecord] = [],
-                    buildFolder: String = "", recentBuilds: [RecentBuild] = []) {
+                    buildFolder: String = "", recentBuilds: [RecentBuild] = [], pullPlatform: String? = nil) {
             self.containers = containers; self.clusters = clusters; self.machines = machines
-            self.buildFolder = buildFolder; self.recentBuilds = recentBuilds
+            self.buildFolder = buildFolder; self.recentBuilds = recentBuilds; self.pullPlatform = pullPlatform
         }
     }
 
@@ -1791,7 +1793,8 @@ public enum SwitchboardCommandParser {
             || (verb == "image" && rest.count == 2 && rest[0].lowercased() == "pull" && ImageReference.isValid(rest[1])) {
             let rawRef = rest.last!
             let ref = rawRef.contains(":") || rawRef.contains("@") ? rawRef : rawRef + ":latest"
-            return Parsed(title: "Pull OCI image \(ref)", cliPreview: "container image pull \(Command.quote(ref))",
+            let platform = context.pullPlatform.map { "--platform \(Command.quote($0)) " } ?? ""
+            return Parsed(title: "Pull OCI image \(ref)", cliPreview: "container image pull \(platform)\(Command.quote(ref))",
                           buttonLabel: "Pull ↵", action: .pullImage(reference: ref))
         }
 
