@@ -1,4 +1,5 @@
 .build/
 .swiftpm/
+Arca.app/
 Harbor.app/
 .DS_Store

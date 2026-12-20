@@ -1,18 +1,20 @@
-# Harbor
+# Arca
 
 A pure native Swift + SwiftUI manager for Apple Container. No Electron, WebView, Docker CLI or compatibility shims.
 
+Arca was called Harbor until December 2026. On first launch it takes over Harbor's settings, statistics history (`~/Library/Application Support/Harbor` moves to `Arca`) and Terminal `docker` link; macOS asks once more for notification permission because the bundle identifier changed (`dev.local.harbor` → `dev.local.arca`).
+
 This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **Apple Container 1.8.0 or later**. The app calls the official `container` CLI directly and supports exclusively Apple Container's native capabilities.
 
-## Using Harbor
+## Using Arca
 
 - **Switchboard header & host fabric.** A 44 pt hidden-title-bar header holds the window controls, a segmented **Host bar** (`engine | BLD | DNS | REG | ▾`) opening a live runtime fabric popover, a neutral **`N issues`** menu listing each fault with its fixes, an icon-only **`Auto` / `Light` / `Dark`** appearance switch (labelled in Settings), the inline **`⌘K` Command & Filter** field, **Since last visit** changes, the **Disk** reclaim pill, and **`+ New` (`⌘N`)**.
-- **Three collapsible columns (`⌘1`–`⌘3`).** Each column scrolls independently and folds cleanly to a 38 pt vertical rail so Harbor stays clear from 1280×800 up to large displays:
+- **Three collapsible columns (`⌘1`–`⌘3`).** Each column scrolls independently and folds cleanly to a 38 pt vertical rail so Arca stays clear from 1280×800 up to large displays:
   - **01 · Networks & Containers**: foldable dashed network rails containing square-cornered container rows, live `All` / `Up` / `Issues` / `Ports` filters, D-shaped port chips with `↗`, and one primary action per row (`Start`, `Stop`, or primary `Open port`) with secondary actions revealed on hover, focus, or selection.
   - **02 · Volumes & Images**: independently foldable Volumes and Images sections with non-wrapping headers. Single-line volume pills (`name`, `VOL`, `size`) keep mount summaries in tooltips, selection, and tracing; compact stacked image cards group unused images behind a single disclosure row with a direct `Prune` action. Collapsing Column 03 hands the freed width directly to Column 02.
-  - **03 · Clusters & VMs**: Kubernetes clusters with control-plane and worker node blades (solid left spine; restricted strictly to `Logs`, `Inspect`, `Stats`, and `Shell`) alongside Linux machines (double left spine). Settings can start Harbor with this column collapsed while still flagging degraded clusters on its rail.
+  - **03 · Clusters & VMs**: Kubernetes clusters with control-plane and worker node blades (solid left spine; restricted strictly to `Logs`, `Inspect`, `Stats`, and `Shell`) alongside Linux machines (double left spine). Settings can start Arca with this column collapsed while still flagging degraded clusters on its rail.
 - **Shape grammar & click-to-trace.** Distinct geometric forms make every resource kind readable without color, summarized in the monochrome **Shapes** legend along the 29 pt seam bar. Selecting any resource illuminates its connected neighbors (network, volumes, image, dependencies) and switches the seam bar into a **Signal Trace** summary without drawing crossing wires.
-- **Docked Workbench Deck (`Min` / `Std` / `Tall`).** Pinned resource tabs open in place below the columns; a tab closes by itself once its container, image, volume, network, cluster, node, machine or registry login is gone, whether it was deleted in Harbor or with the `container` CLI:
+- **Docked Workbench Deck (`Min` / `Std` / `Tall`).** Pinned resource tabs open in place below the columns; a tab closes by itself once its container, image, volume, network, cluster, node, machine or registry login is gone, whether it was deleted in Arca or with the `container` CLI:
   - **Logs + Exec**: full-width live streaming logs with one argv-safe `>` Exec input line underneath (quick probes in a menu; command output temporarily replaces the logs until **Back to logs**), plus **Terminal ↗** hand-off.
   - **Overview**: state, image, resources, clickable published ports, networks and DNS aliases, mounts, process command/workdir/user, masked environment variables (`Show values` / `Hide values`), and connected Switchboard neighbors. For networks, Overview includes a **Traffic** section (live in/out rate, `Live`/`1H`/`6H`/`24H`/`7D` aggregated chart, and sorted **Top talkers** with share bars).
   - **Stats**: live and historical (`Live` / `1H` / `6H` / `24H` / `7D`) CPU, memory, network, and process Swift Charts backed by SQLite, with per-chart aligned event markers (starts, restarts, exit codes), shaded CPU spike and memory-at-limit bands, crosshair tooltips, and a clickable `Events (n)` strip.
@@ -20,8 +22,8 @@ This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **App
   - **Inspect**: raw `container inspect` JSON or structured `Agent Context` diagnostic JSON, with search (`⌘F`; `↩`/`⌘G` next, `⇧⌘G` previous) that highlights every match, counts them, and shows the jq path of the current one (`.[0].configuration.labels.tier`).
   - **Utility modes (`Changes`, `Disk`, `New`)**: a "Since last visit" activity ledger (`⌘4`), disk usage & safe reclaim cards (`⌘5`), and an inline **New** builder (`Run` / `Pull` / `Build`) with live `$ container …` CLI preview.
 - **Inline `⌘K` filter & command bar.** Filter visible resources as you type or enter natural commands (`run`, `logs`, `shell`, `pull`, `build`, `rebuild`, `start`, `stop`, `restart`, `df`, `kubeconfig`) with an exact `$ container …` preview before running and automatic refusal of lifecycle commands on cluster nodes. Label filters (`label:env=prod`, `label:sandbox`, or `-l`/`--label` as `container list` takes them) highlight the matching containers, and Enter runs `container list --all --label …`.
-- **Build the way you already type it.** Paste or type `docker build -t api:dev -f docker/Dockerfile .` (or `docker buildx build`, `podman build`, `container build`) into `⌘K`, New → Build or the Build form: Harbor translates it into `container build`, resolves relative paths in the project folder you chose, carries tags, build arguments, labels, secrets, `--ssh default`, platforms (`linux/arm64,linux/amd64`), `--target`, `--no-cache`, `--pull` and `--output`, pushes the tags afterwards for `--push`, and lists any docker option `container build` lacks (such as `--network` or `--cache-from`) instead of silently dropping it. Builds are remembered: `rebuild` in `⌘K` (or `rebuild api`) runs the last one again, and the Build panel's Recent menu reloads any of them. Builds that need your shell (secrets read from environment variables, an SSH agent Harbor can't see) open in Terminal.
-- **`docker build` in Terminal (optional).** Settings → Terminal links a small `docker` command into your PATH that sends `docker build`, `docker buildx build`, `docker push` and `docker tag` to Apple Container and hands every other docker command to Docker when it is installed. Harbor never replaces another `docker`, and Remove takes the link away.
+- **Build the way you already type it.** Paste or type `docker build -t api:dev -f docker/Dockerfile .` (or `docker buildx build`, `podman build`, `container build`) into `⌘K`, New → Build or the Build form: Arca translates it into `container build`, resolves relative paths in the project folder you chose, carries tags, build arguments, labels, secrets, `--ssh default`, platforms (`linux/arm64,linux/amd64`), `--target`, `--no-cache`, `--pull` and `--output`, pushes the tags afterwards for `--push`, and lists any docker option `container build` lacks (such as `--network` or `--cache-from`) instead of silently dropping it. Builds are remembered: `rebuild` in `⌘K` (or `rebuild api`) runs the last one again, and the Build panel's Recent menu reloads any of them. Builds that need your shell (secrets read from environment variables, an SSH agent Arca can't see) open in Terminal.
+- **`docker build` in Terminal (optional).** Settings → Terminal links a small `docker` command into your PATH that sends `docker build`, `docker buildx build`, `docker push` and `docker tag` to Apple Container and hands every other docker command to Docker when it is installed. Arca never replaces another `docker`, and Remove takes the link away.
 - **Nothing blocks.** Starting, stopping, building, or pulling runs in the background, and several jobs can run at once; only the resource a job changes is locked.
 - **Run Container form.** Use the inline **New** tab for fast creation or **Run container (advanced)… (`⇧⌘N`)** to pick networks and named volumes, mount folders, and configure Delete-when-stopped, architecture, init process, read-only root, entrypoint, working directory, user, labels, and DNS aliases (extra names such as `api.test`, or `.gateway.test` for every name below it).
 - **Builder debug.** The builder card starts BuildKit with `--debug` (pprof on port 10000 and BuildKit debug on port 10001, without authentication, after a warning), shows when a running builder has them, and the Build form has a matching `--debug` switch.
@@ -29,11 +31,11 @@ This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **App
 - **Images.** Pull, build from a Dockerfile, tag, push, inspect, save to and load from archives, and prune unused images. Active images display container badges while unused images stay grouped until expanded or pruned.
 - **Kubernetes.** Create Cluster supports groups of differently sized workers, the shared local image store (`--shared-image-store`, with its security warning), pod network choice, control-plane resources, and node image. Column 03 reads `cluster list --format json` and `--nodes`, surfacing running, degraded, and stopped clusters alongside each node's state, logs, inspect, stats, and shell.
 - **Container DNS defaults.** The Engine panel (from the Host bar popover or Switchboard menu) edits `[container.dns]` in `~/.config/container/config.toml` (domain, nameservers, search domains, options for `run`, `build`, and `builder start`) and offers to restart the engine to apply changes. It also switches `[build] debug`, which starts every builder with debug endpoints.
-- **Updates.** Harbor checks GitHub once a day for a new Apple Container release (turn it off in Settings). When an update is available, the Engine panel offers one-click updating via Homebrew or Apple's signed installer (whichever installed it), stopping and restarting the engine automatically.
+- **Updates.** Arca checks GitHub once a day for a new Apple Container release (turn it off in Settings). When an update is available, the Engine panel offers one-click updating via Homebrew or Apple's signed installer (whichever installed it), stopping and restarting the engine automatically.
 - **Drag and drop.** Drop `.tar`/`.tgz` image archives to load them, or a folder or Dockerfile to start a build of it in New → Build.
-- **Menu bar.** The Harbor menu shows the engine, active resource alerts (with a subtle icon variant and count), and running containers with quick actions while the window is closed. Turn it off in Settings.
-- **Notifications & alerts.** A job that fails or takes more than a few seconds while Harbor is in the background posts a notification. Configurable resource alerts (sustained high CPU or memory, restart loops, and unexpected non-zero exits; configured in Settings → **Alerts**) also notify while Harbor runs, surface in the menu bar extra and header `N issues` menu, and open the affected container's Stats tab when clicked.
-- **First run.** If the CLI is missing, Harbor shows a guided setup panel with one-click Homebrew or official signed installer setup. If the engine is stopped, a single **Start engine** button starts it.
+- **Menu bar.** The Arca menu shows the engine, active resource alerts (with a subtle icon variant and count), and running containers with quick actions while the window is closed. Turn it off in Settings.
+- **Notifications & alerts.** A job that fails or takes more than a few seconds while Arca is in the background posts a notification. Configurable resource alerts (sustained high CPU or memory, restart loops, and unexpected non-zero exits; configured in Settings → **Alerts**) also notify while Arca runs, surface in the menu bar extra and header `N issues` menu, and open the affected container's Stats tab when clicked.
+- **First run.** If the CLI is missing, Arca shows a guided setup panel with one-click Homebrew or official signed installer setup. If the engine is stopped, a single **Start engine** button starts it.
 - **Keyboard.** `⌘K` focuses Command & Filter, `⌘N` opens New (`⇧⌘N` Advanced Run, `⇧⌘P` Pull, `⇧⌘B` Build), `⌘O` loads an image archive, `⌘1`/`⌘2`/`⌘3` collapse or expand Columns 01–03, `⌘4` opens Changes, `⌘5` opens Disk, `⇧⌘E` toggles the Host popover, `⌘L` opens all 67 native CLI commands, `⌘R` refreshes, and `⌘F` searches Inspect JSON or focuses the log filter in the Deck (in job output it opens the find bar).
 
 ## Feature coverage
@@ -58,15 +60,15 @@ Every command panel first reads the local `--help` and checks that the help belo
 
 ## Getting started
 
-Open `Harbor.app` (macOS 27, Apple silicon). If the CLI is missing or the engine is stopped, the Switchboard shows a guided setup or Start engine banner while keeping the Engine panel available from the Host bar.
+Open `Arca.app` (macOS 27, Apple silicon). If the CLI is missing or the engine is stopped, the Switchboard shows a guided setup or Start engine banner while keeping the Engine panel available from the Host bar.
 
-1. **Install Apple Container.** Harbor does not bundle the runtime, but it installs it when you ask:
-   - **Install with Homebrew** (offered when Homebrew is present) runs `brew install container` inside Harbor, with its output in the activity list. No password is needed.
-   - **Download Official Installer** fetches the newest release from [apple/container](https://github.com/apple/container/releases). It only accepts a `.pkg` served from that repository's own release downloads, saves it to Downloads marked as a download (so Gatekeeper checks it), stops if `pkgutil --check-signature` fails, and opens it in Installer. macOS asks for your administrator password there; Harbor never sees it.
+1. **Install Apple Container.** Arca does not bundle the runtime, but it installs it when you ask:
+   - **Install with Homebrew** (offered when Homebrew is present) runs `brew install container` inside Arca, with its output in the activity list. No password is needed.
+   - **Download Official Installer** fetches the newest release from [apple/container](https://github.com/apple/container/releases). It only accepts a `.pkg` served from that repository's own release downloads, saves it to Downloads marked as a download (so Gatekeeper checks it), stops if `pkgutil --check-signature` fails, and opens it in Installer. macOS asks for your administrator password there; Arca never sees it.
    - **Other Options** runs the Homebrew install in Terminal (for setups where it asks for a password), opens the releases page, or lets you point Settings at an existing CLI.
 
-   Harbor finds the CLI in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`, including one installed outside Harbor while it runs.
-2. **Start the engine.** After an install from Harbor, the engine starts by itself; otherwise click **Start engine**. The first start downloads the recommended Linux kernel.
+   Arca finds the CLI in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`, including one installed outside Arca while it runs.
+2. **Start the engine.** After an install from Arca, the engine starts by itself; otherwise click **Start engine**. The first start downloads the recommended Linux kernel.
 3. **Run your first container.** Press **⌘N** to open the Deck's New tab, or **⌘K** to search and run any native command.
 
 Arguments in the command panel are examples (row actions prefill the resource you picked); check names and paths before running. Single and double quotes are supported; there is no shell expansion, piping or redirection.
@@ -77,17 +79,17 @@ DNS create/delete runs `sudo container system dns …` in Terminal, where the sy
 
 ### About Kubernetes
 
-Apple Container ships an official experimental `container cluster` plugin that creates local Kubernetes development clusters; this is a native capability. Harbor's Create Cluster form supports groups of workers (`--workers <n>` or `--workers count=<n>,cpus=<n>,memory=<size>`, repeated for workers of different sizes), sharing the local image store (`--shared-image-store`), and choosing the pod network (`--cni NONE` or a custom manifest). With workers, the form's CPUs and memory size the control plane only. Column 03 reads `cluster list --format json` (including degraded clusters) together with per-node CPU/memory from `--nodes`. Cluster nodes stay out of `container list` and container lifecycle commands, so a node offers only logs, inspect, stats and a shell (and `⌘K` refuses lifecycle commands on cluster nodes). There is no `cluster start`, so Harbor has no invented start button.
+Apple Container ships an official experimental `container cluster` plugin that creates local Kubernetes development clusters; this is a native capability. Arca's Create Cluster form supports groups of workers (`--workers <n>` or `--workers count=<n>,cpus=<n>,memory=<size>`, repeated for workers of different sizes), sharing the local image store (`--shared-image-store`), and choosing the pod network (`--cni NONE` or a custom manifest). With workers, the form's CPUs and memory size the control plane only. Column 03 reads `cluster list --format json` (including degraded clusters) together with per-node CPU/memory from `--nodes`. Cluster nodes stay out of `container list` and container lifecycle commands, so a node offers only logs, inspect, stats and a shell (and `⌘K` refuses lifecycle commands on cluster nodes). There is no `cluster start`, so Arca has no invented start button.
 
-Sharing the local image store has a cost: anything with root on a node, including privileged pods and `hostPath` mounts, can read every local image, and a local image wins over a registry image of the same name for every pull policy. Harbor shows this warning in the form; sharing cannot be changed after creation.
+Sharing the local image store has a cost: anything with root on a node, including privileged pods and `hostPath` mounts, can read every local image, and a local image wins over a registry image of the same name for every pull policy. Arca shows this warning in the form; sharing cannot be changed after creation.
 
 Apple Container 1.7 and later keep image snapshots and container root filesystems out of Time Machine backups (new folders only); volumes are still backed up.
 
-Creating a cluster and writing config update kubeconfig as the official CLI does. The local help and the [official documentation](https://github.com/apple/container/blob/1.8.0/docs/cluster.md) define what is supported. Harbor never creates clusters automatically.
+Creating a cluster and writing config update kubeconfig as the official CLI does. The local help and the [official documentation](https://github.com/apple/container/blob/1.8.0/docs/cluster.md) define what is supported. Arca never creates clusters automatically.
 
 ### Updating Apple Container
 
-When a newer release is out, the Host bar popover and Engine panel say so. **Update** asks first, because the engine stops for the update and every running container with it. A CLI installed with Homebrew is updated with `brew upgrade container`, but only once Homebrew's formula has the new version: it can lag the release by days, and until then Harbor says so without stopping anything. Otherwise Harbor downloads Apple's signed package exactly as for a first install and waits for Installer to finish; the package replaces only `/usr/local/bin/container`, so a CLI elsewhere is left to you. A new major version may need its own upgrade path, so Harbor links its release notes instead of updating in place. The engine then starts again; containers do not restart on their own. Updates move forward only; to go back to an older release, follow Apple's uninstall and install steps.
+When a newer release is out, the Host bar popover and Engine panel say so. **Update** asks first, because the engine stops for the update and every running container with it. A CLI installed with Homebrew is updated with `brew upgrade container`, but only once Homebrew's formula has the new version: it can lag the release by days, and until then Arca says so without stopping anything. Otherwise Arca downloads Apple's signed package exactly as for a first install and waits for Installer to finish; the package replaces only `/usr/local/bin/container`, so a CLI elsewhere is left to you. A new major version may need its own upgrade path, so Arca links its release notes instead of updating in place. The engine then starts again; containers do not restart on their own. Updates move forward only; to go back to an older release, follow Apple's uninstall and install steps.
 
 ## Build and checks
 
@@ -95,26 +97,26 @@ With Xcode 27 or the matching Command Line Tools (macOS 27 SDK, Swift 6.2 or lat
 
 ```sh
 bash scripts/build-app.sh
-swift run HarborChecks
+swift run ArcaChecks
 ```
 
 You can also open `Package.swift` in Xcode. There are no external Swift package dependencies. The command-line tests are a standalone executable, so they run with only the Command Line Tools installed; XCTest is not required.
 
-The UI-free `HarborCore` library and its checks also build on Linux with a Swift 6 toolchain, which is handy for CI; the app itself needs macOS:
+The UI-free `ArcaCore` library and its checks also build on Linux with a Swift 6 toolchain, which is handy for CI; the app itself needs macOS:
 
 ```sh
-docker run --rm -v "$PWD":/src -w /src swift:6.1-noble swift run HarborChecks
+docker run --rm -v "$PWD":/src -w /src swift:6.1-noble swift run ArcaChecks
 ```
 
-- `HARBOR_BUILD_DIR` sets the build cache directory.
-- `HARBOR_CONFIGURATION=debug` produces a debug build; the script defaults to release.
-- `python3 scripts/check-native-catalog.py` checks the command catalog against the local CLI help; `HARBOR_CONTAINER` selects the executable. Plugin commands (`build`, `builder`, and `cluster`) are read from the plugin executables next to the CLI, or from `HARBOR_PLUGINS`, so the services need not run.
+- `ARCA_BUILD_DIR` sets the build cache directory.
+- `ARCA_CONFIGURATION=debug` produces a debug build; the script defaults to release.
+- `python3 scripts/check-native-catalog.py` checks the command catalog against the local CLI help; `ARCA_CONTAINER` selects the executable. Plugin commands (`build`, `builder`, and `cluster`) are read from the plugin executables next to the CLI, or from `ARCA_PLUGINS`, so the services need not run.
 - The build script produces a locally ad-hoc signed `.app` that is not notarized. Sign it with a developer identity and notarize it before distributing to other Macs.
 
 ## Design and implementation
 
 ```text
-SwiftUI Switchboard → HarborCore → Foundation.Process → official container CLI
+SwiftUI Switchboard → ArcaCore → Foundation.Process → official container CLI
                                                 └─ Apple Container services
 ```
 
@@ -123,9 +125,9 @@ SwiftUI Switchboard → HarborCore → Foundation.Process → official container
 - The main views parse the official JSON; unsupported JSON shapes produce an explicit error instead of fake empty resources.
 - Commands run in the background; stdout and stderr are written to separate temporary files to avoid pipe blocking.
 - User-triggered commands run as background jobs, concurrently except on the same resource. Output streams in line by line and stays in the Activity list.
-- Views observe only the state they read (`@Observable`), the 6-second refresh skips unchanged data, and output views append text instead of redrawing it. In the background Harbor reads state every 30 seconds only while the menu bar extra is shown, and not at all otherwise.
+- Views observe only the state they read (`@Observable`), the 6-second refresh skips unchanged data, and output views append text instead of redrawing it. In the background Arca reads state every 30 seconds only while the menu bar extra is shown, and not at all otherwise.
 - The file browser lists folders with the container's own `ls` and copies with `container copy`. Images without `ls` (distroless, scratch) cannot be browsed, though a known path can still be downloaded.
-- The only request Harbor makes on its own is the daily release check, a read of `api.github.com/repos/apple/container/releases/latest`; Settings turns it off. Installers are only ever taken from apple/container's own release downloads.
+- The only request Arca makes on its own is the daily release check, a read of `api.github.com/repos/apple/container/releases/latest`; Settings turns it off. Installers are only ever taken from apple/container's own release downloads.
 - Timeouts and cancellation are supported; canceling the CLI does not guarantee that work already submitted to the engine is undone, so refresh to check state.
 - A command that writes more than 2 MB is stopped and you are asked to use Terminal. The service log view shows the last 256 KB.
 - The app stores the CLI path and a few preferences; it does not persist environment variables entered when creating a container. The container overview hides environment values until you choose to show them. Logs and inspect output may contain sensitive data; review them before sharing.
