@@ -365,8 +365,8 @@ public enum DockerCommand {
                 break
             case "--expose":
                 _ = try value(flag, inline, &args)   // every port of a container is reachable on its network
-            case "--net":
-                out += ["--network", try value(flag, inline, &args)]
+            case "--net", "--network":
+                out += ["--network", try network(try value(flag, inline, &args))]
             default:
                 out.append(token)
                 if inline == nil, RunFlags.valueOptions.contains(flag) || RunFlags.groupEndsInValueOption(flag), let next = args.popFirst() {
@@ -375,6 +375,20 @@ public enum DockerCommand {
             }
         }
         return (out + args, notes)
+    }
+
+    /// A docker `--network` value for `container run`: docker's default network `bridge` is Apple Container's
+    /// `default`; `host` and `container:NAME` have no counterpart, because each container is its own VM.
+    static func network(_ value: String) throws -> String {
+        let name = value.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? value
+        switch name {
+        case "bridge": return "default" + value.dropFirst(name.count)
+        case "host":
+            throw ArcaError.message("--network host isn't available on Apple Container: each container is its own VM with its own address. Publish ports with -p HOST_PORT:CONTAINER_PORT.")
+        case _ where name.hasPrefix("container:"):
+            throw ArcaError.message("--network \(name) isn't available on Apple Container: each container is its own VM, so nothing can be shared with another container.")
+        default: return value
+        }
     }
 
     /// `docker pull [-q] [--platform P] IMAGE` → `arca pull` (this Mac's platform unless --platform, as docker).
@@ -448,6 +462,8 @@ public enum DockerCommand {
             default: names.append(token)
             }
         }
+        // docker waits 10 seconds before killing; container stop waits 5 unless told.
+        if !flags.contains("-t") && !flags.contains(where: { $0 == "-h" || $0 == "--help" }) { flags = ["-t", "10"] + flags }
         return (flags, names)
     }
 
@@ -551,7 +567,10 @@ public enum DockerCommand {
     /// `docker cp SRC DEST` → container copy.
     static func copy(_ arguments: [String]) throws -> [String] {
         let paths = arguments.flatMap { expandShort($0, ["a", "L", "q"]) }.filter { !["-a", "--archive", "-L", "--follow-link", "-q", "--quiet"].contains($0) }
-        if let flag = paths.first(where: { $0.hasPrefix("-") && $0 != "-" && $0 != "-h" && $0 != "--help" }) {
+        if paths.contains("-") {
+            throw ArcaError.message("docker cp - (a tar stream on stdin or stdout) isn't available: container copy copies files and folders. Name a local path instead.")
+        }
+        if let flag = paths.first(where: { $0.hasPrefix("-") && $0 != "-h" && $0 != "--help" }) {
             throw ArcaError.message("docker cp doesn't know \(flag) here.")
         }
         return paths
@@ -626,7 +645,10 @@ public enum DockerCommand {
                 case "-d", "--driver":
                     let driver = try value(flag, inline, &args)
                     guard driver == "bridge" else { throw ArcaError.message("Apple Container networks are all of one kind; the \(driver) driver isn't available.") }
-                case "--subnet": out += ["--subnet", try value(flag, inline, &args)]
+                case "--subnet":
+                    // docker takes IPv4 and IPv6 subnets under one flag; container network create splits them.
+                    let subnet = try value(flag, inline, &args)
+                    out += [subnet.contains(":") ? "--subnet-v6" : "--subnet", subnet]
                 case "--label": out += ["--label", try value(flag, inline, &args)]
                 case "-o", "--opt": out += ["--option", try value(flag, inline, &args)]
                 case "--internal", "-h", "--help": out.append(flag)

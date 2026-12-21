@@ -279,9 +279,10 @@ public struct DockerPS: Equatable, Sendable {
         }
     }
 
-    /// `0.0.0.0:8080->80/tcp`, as docker writes a published port.
+    /// `0.0.0.0:8080->80/tcp`, as docker writes a published port (`0.0.0.0:8000-8002->9000-9002/tcp` for a range).
     public static func port(_ mapping: PortMapping) -> String {
-        "\(hostAddress(mapping.hostAddress)):\(mapping.hostPort)->\(mapping.containerPort)/\(mapping.transport)"
+        "\(hostAddress(mapping.hostAddress)):\(PortMapping.range(mapping.hostPort, mapping.count))->"
+            + "\(PortMapping.range(mapping.containerPort, mapping.count))/\(mapping.transport)"
     }
     static func hostAddress(_ address: String) -> String {
         if address.isEmpty { return "0.0.0.0" }
@@ -502,16 +503,22 @@ public struct DockerImages: Equatable, Sendable {
 public enum DockerPort {
     /// `docker port CONTAINER [PRIVATE_PORT[/PROTO]]`: `80/tcp -> 0.0.0.0:8080` per published port, or only the
     /// host side of one private port.
+    /// A range (`-p 8000-8002:9000-9002`) is listed port by port, as docker does.
     public static func render(_ row: ContainerRow, privatePort: String?) throws -> String {
+        let ports = row.portMappings.flatMap { mapping in
+            (0..<mapping.count).map { offset in
+                (container: mapping.containerPort + offset, transport: mapping.transport,
+                 host: "\(DockerPS.hostAddress(mapping.hostAddress)):\(mapping.hostPort + offset)")
+            }
+        }
         guard let privatePort else {
-            return row.portMappings.map { "\($0.containerPort)/\($0.transport) -> \(DockerPS.hostAddress($0.hostAddress)):\($0.hostPort)" }
-                .joined(separator: "\n")
+            return ports.map { "\($0.container)/\($0.transport) -> \($0.host)" }.joined(separator: "\n")
         }
         let pieces = privatePort.split(separator: "/", maxSplits: 1).map(String.init)
         guard let port = Int(pieces[0]) else { throw ArcaError.message("\(privatePort) isn't a port such as 80 or 80/tcp.") }
         let proto = pieces.count > 1 ? pieces[1].lowercased() : "tcp"
-        let found = row.portMappings.filter { $0.containerPort == port && $0.transport == proto }
+        let found = ports.filter { $0.container == port && $0.transport == proto }
         guard !found.isEmpty else { throw ArcaError.message("No public port '\(port)/\(proto)' published for \(row.name)") }
-        return found.map { "\(DockerPS.hostAddress($0.hostAddress)):\($0.hostPort)" }.joined(separator: "\n")
+        return found.map(\.host).joined(separator: "\n")
     }
 }

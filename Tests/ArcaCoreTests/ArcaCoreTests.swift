@@ -1429,6 +1429,11 @@ final class ArcaCoreTests {
         XCTAssertEqual(try arca(run), ["run", "-d", "--cpus", "2", "-p", "8080:80", "--name", "web", "nginx:alpine", "sh", "-c", "x --restart"])
         XCTAssertEqual(try notes(run).count, 3)
         XCTAssertEqual(try arca(["container", "create", "--net=back", "--privileged", "alpine"]), ["create", "--network", "back", "--privileged", "alpine"])
+        // docker's default network is Apple Container's `default`; host and container: networks don't exist.
+        XCTAssertEqual(try arca(["run", "--network", "bridge", "--net=bridge,alias=web.shop", "alpine"]),
+                       ["run", "--network", "default", "--network", "default,alias=web.shop", "alpine"])
+        XCTAssertThrowsError(try route(["run", "--network=host", "nginx"]))
+        XCTAssertThrowsError(try route(["run", "--net", "container:web", "nginx"]))
         XCTAssertThrowsError(try route(["run", "-P", "nginx"]))
         XCTAssertThrowsError(try route(["run", "--add-host", "a:1.2.3.4", "nginx"]))
         // The arca layer still reads the result (--privileged, --size, …).
@@ -1444,6 +1449,9 @@ final class ArcaCoreTests {
         XCTAssertThrowsError(try route(["logs", "--since", "1h", "web"]))
         XCTAssertThrowsError(try route(["logs", "a", "b"]))
         XCTAssertEqual(try arca(["stop", "--time", "3", "a", "b"]), ["stop", "-t", "3", "a", "b"])
+        // docker waits 10 seconds before killing, container stop only 5.
+        XCTAssertEqual(try arca(["stop", "a"]), ["stop", "-t", "10", "a"])
+        XCTAssertEqual(try route(["restart", "a"]), .steps([["stop", "-t", "10", "a"], ["start", "a"]]))
         XCTAssertEqual(try route(["restart", "-t", "2", "a", "b"]),
                        .steps([["stop", "-t", "2", "a"], ["start", "a"], ["stop", "-t", "2", "b"], ["start", "b"]]))
         XCTAssertEqual(try route(["start", "a", "b"]), .steps([["start", "a"], ["start", "b"]]))
@@ -1451,6 +1459,7 @@ final class ArcaCoreTests {
         XCTAssertThrowsError(try route(["start", "-a", "a", "b"]))
         XCTAssertEqual(try arca(["exec", "-it", "web", "sh"]), ["exec", "-it", "web", "sh"])
         XCTAssertEqual(try arca(["cp", "-a", "./f", "web:/tmp/f"]), ["copy", "./f", "web:/tmp/f"])
+        XCTAssertThrowsError(try route(["cp", "web:/etc", "-"]))
         XCTAssertEqual(try arca(["stats", "--no-stream", "-a"]), ["stats", "--no-stream"])
         XCTAssertThrowsError(try route(["stats", "--format", "{{.Name}}"]))
 
@@ -1478,6 +1487,8 @@ final class ArcaCoreTests {
         XCTAssertEqual(try arca(["volume", "ls", "-q"]), ["volume", "list", "-q"])
         XCTAssertEqual(try arca(["network", "create", "-d", "bridge", "--subnet", "192.168.100.0/24", "back"]),
                        ["network", "create", "--subnet", "192.168.100.0/24", "back"])
+        XCTAssertEqual(try arca(["network", "create", "--subnet", "fd00:1::/64", "--subnet=10.9.0.0/24", "dual"]),
+                       ["network", "create", "--subnet-v6", "fd00:1::/64", "--subnet", "10.9.0.0/24", "dual"])
         XCTAssertEqual(try arca(["network", "rm", "back"]), ["network", "delete", "back"])
         XCTAssertThrowsError(try route(["network", "connect", "back", "web"]))
         XCTAssertEqual(try arca(["login", "-u", "me", "--password-stdin"]), ["registry", "login", "--username", "me", "--password-stdin", "docker.io"])
@@ -1588,6 +1599,13 @@ final class ArcaCoreTests {
         XCTAssertEqual(try DockerPort.render(web, privatePort: nil), "80/tcp -> 0.0.0.0:8080")
         XCTAssertEqual(try DockerPort.render(web, privatePort: "80/tcp"), "0.0.0.0:8080")
         XCTAssertThrowsError(try DockerPort.render(web, privatePort: "443"))
+        // A published range (-p 127.0.0.1:8000-8002:9000-9002/udp) is one mapping with a count.
+        let range = PortMapping(hostAddress: "127.0.0.1", hostPort: 8000, containerPort: 9000, transport: "udp", count: 3)
+        let ranged = ContainerRow(id: "r", name: "r", image: "x", state: "running", status: "", ports: "", portMappings: [range])
+        XCTAssertEqual(DockerPS.port(range), "127.0.0.1:8000-8002->9000-9002/udp")
+        XCTAssertEqual(range.label, "8000-8002 → 9000-9002/udp")
+        XCTAssertEqual(try DockerPort.render(ranged, privatePort: "9001/udp"), "127.0.0.1:8001")
+        XCTAssertEqual(try DockerPort.render(ranged, privatePort: nil).split(separator: "\n").count, 3)
         XCTAssertEqual(DockerFormat.tabulate(["A\tBB", "CCCCCCCCCCCC\tD"]), "A" + String(repeating: " ", count: 14) + "BB\nCCCCCCCCCCCC   D")
     }
 

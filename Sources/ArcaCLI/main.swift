@@ -106,7 +106,14 @@ func printListing(_ text: String) {
 
 /// Arca's `docker`: answers what it does itself (build, ps, images, port, inspect, several starts) and exits, or
 /// returns the `arca` arguments the docker command stands for, and whether they differ from what was typed.
-func docker(_ arguments: [String]) async -> (arguments: [String], translated: Bool) {
+/// `dryRun` and `quiet` are `arca -n`/`-q` before `arca docker …`: what this runs itself is only printed, or not
+/// announced.
+func docker(_ arguments: [String], dryRun: Bool = false, quiet: Bool = false) async -> (arguments: [String], translated: Bool) {
+    /// `-n`: print the `container` commands instead of running them.
+    func printOnly(_ commands: [[String]]) -> Never {
+        commands.forEach { print("container " + $0.map(Command.quote).joined(separator: " ")) }
+        exit(0)
+    }
     let route: DockerCommand.Route
     do {
         route = try DockerCommand.route(arguments, folder: FileManager.default.currentDirectoryPath, environment: environment)
@@ -121,18 +128,19 @@ func docker(_ arguments: [String]) async -> (arguments: [String], translated: Bo
         print(text)
         exit(0)
     case .arca(let args, let notes):
-        notes.forEach(say)
+        if !quiet { notes.forEach(say) }
         return (args, args != arguments)
     case .steps(let commands):
+        if dryRun { printOnly(commands) }
         signal(SIGINT) { _ in }
         for command in commands {
-            show(command)
+            if !quiet { show(command) }
             let status = run(container, ["container"] + command)
             if status != 0 { exit(status) }
         }
         exit(0)
     case .ps(let ps):
-        ps.notes.forEach(say)
+        if !quiet { ps.notes.forEach(say) }
         printListing(ps.render(await readContainers()))
         exit(0)
     case .images(let images):
@@ -157,17 +165,18 @@ func docker(_ arguments: [String]) async -> (arguments: [String], translated: Bo
         do { return (try DockerCommand.inspectArguments(names, containers: containers), true) }
         catch { fail(error.localizedDescription, code: 125) }
     case .build(let line):
-        for note in line.notes { say(note) }
+        if !quiet { line.notes.forEach(say) }
         let build = line.options.commandArguments()
-        show(build)
         let pushes = line.options.pushArguments()
+        if dryRun { printOnly([build] + pushes) }
+        if !quiet { show(build) }
         if pushes.isEmpty { exec(container, ["container"] + build) }
         // The build and pushes run as children in this terminal's process group, so Ctrl-C reaches them; this
         // process only waits (a caught signal goes back to its default in the child).
         signal(SIGINT) { _ in }
         var status = run(container, ["container"] + build)
         for push in pushes where status == 0 {
-            show(push)
+            if !quiet { show(push) }
             status = run(container, ["container"] + push)
         }
         exit(status)
@@ -180,7 +189,8 @@ var dockerTranslated = false
 if dockerMode {
     (cliArguments, dockerTranslated) = await docker(arguments)
 } else if let split = ArcaCLI.dockerArguments(arguments) {
-    let translated = await docker(split.docker)
+    let translated = await docker(split.docker, dryRun: split.globals.contains { $0 == "-n" || $0 == "--dry-run" },
+                                  quiet: split.globals.contains { $0 == "-q" || $0 == "--quiet" })
     cliArguments = split.globals + translated.arguments
     dockerTranslated = translated.translated
 }
