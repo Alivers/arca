@@ -2234,6 +2234,14 @@ final class ArcaCoreTests {
         XCTAssertTrue(StatsHistory.derivedDue(last: nil, now: now))
         XCTAssertFalse(StatsHistory.derivedDue(last: now.addingTimeInterval(-9), now: now))
         XCTAssertTrue(StatsHistory.derivedDue(last: now.addingTimeInterval(-9.95), now: now))
+        // At the 10 s pace a batch that came back a little sooner than the last one still runs the derived work.
+        XCTAssertTrue(StatsHistory.derivedDue(last: now.addingTimeInterval(-9.7), now: now, interval: 10))
+        XCTAssertFalse(StatsHistory.derivedDue(last: now.addingTimeInterval(-4), now: now, interval: 10))
+        // 1 s only while the XPC read works, the history is on and something is sampled.
+        XCTAssertEqual(StatsHistory.sampleInterval(usingCLI: false, retention: .sevenDays, sampling: true), 1)
+        XCTAssertEqual(StatsHistory.sampleInterval(usingCLI: true, retention: .sevenDays, sampling: true), 10)
+        XCTAssertEqual(StatsHistory.sampleInterval(usingCLI: false, retention: .off, sampling: true), 10)
+        XCTAssertEqual(StatsHistory.sampleInterval(usingCLI: false, retention: .sevenDays, sampling: false), 10)
         // The 10 s batch sees the average CPU of the seconds in between.
         var window = StatsCPUWindow()
         func cpuRow(_ id: String, _ cpu: Double?) -> ContainerStats {

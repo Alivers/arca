@@ -429,7 +429,7 @@ func openHistory() -> StatsHistoryReader {
     return reader
 }
 
-/// Where averaged rows end and 10-second samples begin, for the notes under the output.
+/// Where averaged rows end and raw samples begin, for the notes under the output.
 func averagesNote(_ rows: [StatsRow]) -> String? {
     guard let coarse = rows.filter({ $0.tier != .raw }).map(\.tier).max() else { return nil }
     let label = coarse == .fiveMinute ? "1-minute and 5-minute averages" : "1-minute averages"

@@ -537,8 +537,15 @@ public enum StatsHistory {
     public static let sampleIntervalSeconds: TimeInterval = 1
 
     /// Sampling interval while stats come from `container stats` (the XPC read failed): each read starts a process
-    /// that takes a second or two, so it runs at the old 10 s pace.
+    /// that takes a second or two, so it runs at the old 10 s pace. Also the pace while there is nothing to store each
+    /// second (history off, or nothing to sample), so an idle Arca doesn't wake every second.
     public static let fallbackSampleIntervalSeconds: TimeInterval = 10
+
+    /// The stats loop's interval: 1 s only while the XPC read works, the history is on and there is something to
+    /// sample; otherwise 10 s (sparklines, rates, events and alerts only take a batch every 10 s anyway).
+    public static func sampleInterval(usingCLI: Bool, retention: StatsRetention, sampling: Bool) -> TimeInterval {
+        usingCLI || !retention.isEnabled || !sampling ? fallbackSampleIntervalSeconds : sampleIntervalSeconds
+    }
 
     /// Row sparklines, network rates, resource events and alerts take one batch per this many seconds, as before
     /// 1 s sampling, so their windows, thresholds and main-thread work stay the same.
@@ -554,11 +561,12 @@ public enum StatsHistory {
         Date(timeIntervalSince1970: (now.timeIntervalSince1970 + max(1, interval)).rounded(.down) + 0.02)
     }
 
-    /// Whether the derived (10 s) work is due: none ran yet, or `derivedIntervalSeconds` passed (100 ms slack for a tick
-    /// that wakes a little early).
-    public static func derivedDue(last: Date?, now: Date) -> Bool {
+    /// Whether the derived (10 s) work is due: none ran yet, or `derivedIntervalSeconds` passed, with half a sampling
+    /// `interval` of slack. Batches are stamped after the read, so at the 10 s pace (`container stats` takes a second or
+    /// two, give or take) a fixed small slack would skip every batch that came back a little sooner than the last one.
+    public static func derivedDue(last: Date?, now: Date, interval: TimeInterval = sampleIntervalSeconds) -> Bool {
         guard let last else { return true }
-        return now.timeIntervalSince(last) >= derivedIntervalSeconds - 0.1
+        return now.timeIntervalSince(last) >= derivedIntervalSeconds - interval / 2
     }
 
     /// Maximum interval between consecutive raw samples across which a cumulative byte counter delta is converted to a rate.

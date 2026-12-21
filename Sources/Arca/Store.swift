@@ -1795,12 +1795,21 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
-    /// 1 s while the XPC read works, 10 s while stats come from `container stats`.
+    /// 1 s while the XPC read works, the history is on and there is something to sample; 10 s while stats come from
+    /// `container stats`, and while nothing would be stored each second (so an idle Arca doesn't wake every second).
     private var statsSampleInterval: TimeInterval {
-        if statsSource is CLIStatsSource || fallbackStatsSource?.isUsingFallback == true {
-            return StatsHistory.fallbackSampleIntervalSeconds
-        }
-        return StatsHistory.sampleIntervalSeconds
+        let isActive = NSApplication.shared.isActive
+        let sampling = StatsHistory.shouldSample(
+            engineRunning: engine.isRunning,
+            isActive: isActive,
+            menuBarExtraEnabled: Preference.enabled(Preference.menuBarExtra),
+            retention: statsRetention
+        ) && !StatsHistory.targetIDs(containers: containers, clusters: clusters, includeClusterNodes: isActive).isEmpty
+        return StatsHistory.sampleInterval(
+            usingCLI: statsSource is CLIStatsSource || fallbackStatsSource?.isUsingFallback == true,
+            retention: statsRetention,
+            sampling: sampling
+        )
     }
 
     private func sampleStatsOnce() async {
@@ -1872,7 +1881,7 @@ struct SlowRefreshScope: OptionSet {
         // Their CPU is the average of the seconds in between, as it was with 10 s samples.
         var detectedEvents: [ResourceEvent] = []
         derivedCPUWindow.add(rows)
-        if StatsHistory.derivedDue(last: lastDerivedStats, now: timestamp) {
+        if StatsHistory.derivedDue(last: lastDerivedStats, now: timestamp, interval: statsSampleInterval) {
             lastDerivedStats = timestamp
             detectedEvents = updateDerivedStats(derivedCPUWindow.averaged(rows), at: timestamp)
         }
