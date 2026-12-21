@@ -171,7 +171,14 @@ private struct SettingsPanel: View {
         }
         .frame(width: 640)
         .frame(maxHeight: 820)
-        .background(Color.sbCanvas, in: shape)
+        .background {
+            // The panel's own surface takes clicks on its empty space and on plain text, which would otherwise fall
+            // through to the backdrop's tap and close Settings.
+            shape.fill(Color.sbCanvas)
+                .contentShape(shape)
+                .onTapGesture {}
+                .accessibilityHidden(true)
+        }
         .clipShape(shape)
         .overlay { shape.stroke(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1) }
         .shadow(color: Color.sbShadow, radius: 28, y: 14)
