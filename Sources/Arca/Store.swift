@@ -930,7 +930,7 @@ struct SlowRefreshScope: OptionSet {
     }
 
     /// Category breakdown and reclaimable totals without `hostDisk`, so host volume free-space churn
-    /// during background scans never invalidates `HeaderDiskButton`, `VolumesImagesColumn`, or `DiskOverview.build`.
+    /// during background scans never invalidates the Deck's Disk button, `VolumesImagesColumn`, or `DiskOverview.build`.
     var diskOverviewCore: DiskOverview {
         let key = DiskOverviewCoreKey(
             diskUsage: diskUsage,

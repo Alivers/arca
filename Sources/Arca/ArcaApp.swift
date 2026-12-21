@@ -51,6 +51,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 
 struct ArcaCommands: Commands {
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(Preference.appearance) private var appearanceRaw = AppAppearance.system.rawValue
     let store: Store
 
     private func ensureMainWindow() {
@@ -70,6 +71,19 @@ struct ArcaCommands: Commands {
             Button("Find…") { store.find(.focus) }.keyboardShortcut("f")
             Button("Find next") { store.find(.next) }.keyboardShortcut("g")
             Button("Find previous") { store.find(.previous) }.keyboardShortcut("g", modifiers: [.command, .shift])
+        }
+        CommandGroup(before: .toolbar) {
+            // Moved out of the toolbar; RootView applies the stored value whenever it changes.
+            Picker("Appearance", selection: $appearanceRaw) {
+                ForEach(AppAppearance.allCases) { mode in
+                    Text(mode.label).tag(mode.rawValue)
+                }
+            }
+            Divider()
+        }
+        CommandGroup(after: .help) {
+            Button("Arca Legend") { ensureMainWindow(); store.legendPopoverOpen.toggle() }
+                .keyboardShortcut("/")
         }
         CommandGroup(after: .toolbar) {
             Button("Find or run command") { ensureMainWindow(); store.focusCommandBar() }.keyboardShortcut("k")
