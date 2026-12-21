@@ -94,7 +94,7 @@ public struct XPCStatsDeltaTracker: Equatable, Sendable {
     public init() {}
 
     /// Minimum interval between consecutive samples before updating the CPU delta baseline.
-    /// Prevents noisy spikes when the 10 s background loop and the ~1.5 s Live loop overlap within milliseconds.
+    /// Prevents noisy spikes when the 1 s history loop and the ~1.5 s Live loop overlap within milliseconds.
     public static let defaultMinInterval: TimeInterval = 0.25
 
     /// Derives fractional core utilization (`1.0` = 100% = 1 fully busy core) from two cumulative microsecond readings.

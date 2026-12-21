@@ -792,7 +792,7 @@ private struct StatsHistorySection: View {
     var body: some View {
         SBFormSection(
             title: "Stats history",
-            footer: "Sampled every 10 s while Arca is running (including in menu-bar background mode). Keeps 10 s samples and 1-minute buckets for 24 hours, and 5-minute buckets for the retention period. The arca stats and arca usage commands read it in Terminal."
+            footer: "Sampled every second while Arca is running (including in menu-bar background mode). Keeps the 1-second samples (about 5 MB a day per running container) and 1-minute buckets for 24 hours, and 5-minute buckets for the retention period. The arca stats and arca usage commands read it in Terminal."
         ) {
             HStack {
                 Text("Keep stats history").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)

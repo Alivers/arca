@@ -6,7 +6,7 @@ import SQLite3
 ///
 /// Compact integer-only schema (schema version 5):
 /// - `stats_containers(id INTEGER PRIMARY KEY AUTOINCREMENT, container_id TEXT NOT NULL UNIQUE)`
-/// - `stats_raw(container_key, t, ...)` WITHOUT ROWID — raw 10 s samples for the last 24 hours; all INTEGER columns
+/// - `stats_raw(container_key, t, ...)` WITHOUT ROWID — raw 1 s samples for the last 24 hours; all INTEGER columns
 ///   (nullable CPU in basis points of a core, bytes & cumulative counters as integers).
 /// - `stats_1m(container_key, t, ...)` WITHOUT ROWID — 1-minute rollups for the last 24 hours; all INTEGER columns.
 /// - `stats_5m(container_key, t, ...)` WITHOUT ROWID — 5-minute rollups older than 24 hours up to retention; all INTEGER columns.
@@ -72,7 +72,7 @@ public final class StatsDatabase: @unchecked Sendable {
     public init(
         url: URL = StatsDatabase.defaultURL(),
         flushInterval: TimeInterval = 60,
-        maxBufferedSamples: Int = 500
+        maxBufferedSamples: Int = 2_000
     ) {
         self.url = url
         self.flushInterval = max(1, flushInterval)

@@ -14,7 +14,7 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "dev.local.arca.xpc-stats", qos: .utility)
     private var connection: xpc_connection_t?
-    /// Separate delta trackers per consumer so ~1.5 s Live reads never shorten the 10 s history loop's CPU window.
+    /// Separate delta trackers per consumer so ~1.5 s Live reads never shorten the 1 s history loop's CPU window.
     private var deltaTrackers: [StatsConsumer: XPCStatsDeltaTracker] = [:]
 
     public init(
@@ -274,9 +274,8 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
 
     private func applyDeltaLocked(_ raw: ContainerStats, consumer: StatsConsumer, at now: Date) -> ContainerStats {
         var tracker = deltaTrackers[consumer] ?? XPCStatsDeltaTracker()
-        // Live and recordings borrow a read-only copy of `.history`'s baseline when it is newer than their own, so
-        // their first tick (or the first one of a later recording) is the CPU since a reading at most 10 s old, not
-        // since their own last reading minutes ago; `.history`'s 10 s baseline is untouched.
+        // Live borrows a read-only copy of `.history`'s baseline when it is newer than its own, so its first tick is
+        // the CPU since a recent reading, not since its own last reading minutes ago; `.history`'s baseline is untouched.
         tracker.adoptNewer(XPCStatsDeltaTracker.borrowing(consumer) ? deltaTrackers[.history]?.baselines[raw.id] : nil, for: raw.id)
         let updated = tracker.apply(to: raw, at: now)
         deltaTrackers[consumer] = tracker
