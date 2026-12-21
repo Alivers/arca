@@ -116,6 +116,8 @@ struct MenuBarLabel: View {
         carriesCPU = false
         // The background list read runs every 30 s; read once now so the panel opens on current state.
         Task { await store.refresh(backgroundOnly: true) }
+        // `system df` is read only while the window is active; launched to the menu bar, Arca may never have read it.
+        if store.diskUsage == nil { Task { await store.refreshSlow(.df) } }
         loop = Task { [weak self, weak store] in
             while !Task.isCancelled {
                 guard let self, let store else { return }
@@ -533,10 +535,13 @@ private struct MenuBarContainerRow: View {
             Divider()
             Button("Open shell in Terminal") { store.openShell(container) }
             Button("Restart") { store.restart(container) }
+                .disabled(store.isBusy(container.id))
             Button("Stop") { store.stop(container) }
+                .disabled(store.isBusy(container.id))
         } else {
             Divider()
             Button("Start") { store.start(container) }
+                .disabled(store.isBusy(container.id))
         }
     }
 
