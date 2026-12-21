@@ -50,7 +50,8 @@ struct MenuBarLabel: View {
         let alerts = store.activeAlerts.count
         let tone: ArcaMark.Tone = issues > 0 ? .bad : (alerts > 0 ? .warn : .normal)
         let attention = issues + alerts
-        let usage = showsUsage && store.engine.isRunning ? usageText : nil
+        // `liveMetrics` only moves in the background while stats history is on; without it the numbers would freeze.
+        let usage = showsUsage && store.engine.isRunning && store.statsRetention.isEnabled ? usageText : nil
         let text = [usage, attention > 0 ? "\(attention)" : nil].compactMap { $0 }.joined(separator: "  ")
         HStack(spacing: 4) {
             Image(nsImage: ArcaMark.menuBarImage(colour: colour, tone: tone))
@@ -86,6 +87,8 @@ struct MenuBarLabel: View {
     private(set) var stats: [String: ContainerStats] = [:]
     private(set) var rates: [String: LiveNetworkRate] = [:]
     @ObservationIgnored private var counters: [String: (at: Date, rx: UInt64?, tx: UInt64?)] = [:]
+    /// False until the first reading since the panel opened: a CPU value kept from an earlier opening could be hours old.
+    @ObservationIgnored private var carriesCPU = false
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private weak var window: NSWindow?
@@ -108,11 +111,15 @@ struct MenuBarLabel: View {
 
     private func start(_ store: Store) {
         guard loop == nil else { return }
+        // Counters from an earlier opening would turn the time the panel was closed into one averaged rate.
+        counters = [:]
+        carriesCPU = false
         // The background list read runs every 30 s; read once now so the panel opens on current state.
         Task { await store.refresh(backgroundOnly: true) }
         loop = Task { [weak self, weak store] in
-            while !Task.isCancelled, let store {
-                await self?.read(store)
+            while !Task.isCancelled {
+                guard let self, let store else { return }
+                await self.read(store)
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -125,7 +132,10 @@ struct MenuBarLabel: View {
 
     private func read(_ store: Store) async {
         let ids = store.containers.filter(\.running).map(\.id)
-        guard let rows = await store.readMenuBarStats(ids: ids) else {
+        let reply = await store.readMenuBarStats(ids: ids)
+        // The panel closed during the read: `start` resets the counters for the next opening.
+        guard !Task.isCancelled else { return }
+        guard let rows = reply else {
             if ids.isEmpty, !stats.isEmpty { stats = [:]; rates = [:]; counters = [:] }
             return
         }
@@ -135,7 +145,7 @@ struct MenuBarLabel: View {
         for row in rows {
             var row = row
             // A read without a CPU baseline keeps the previous value rather than flashing a dash.
-            if row.cpuUtilization == nil { row.cpuUtilization = stats[row.id]?.cpuUtilization }
+            if row.cpuUtilization == nil, carriesCPU { row.cpuUtilization = stats[row.id]?.cpuUtilization }
             nextStats[row.id] = row
             if let previous = counters[row.id] {
                 let interval = now.timeIntervalSince(previous.at)
@@ -149,6 +159,7 @@ struct MenuBarLabel: View {
         for id in counters.keys where nextStats[id] == nil { counters[id] = nil }
         if stats != nextStats { stats = nextStats }
         if rates != nextRates { rates = nextRates }
+        carriesCPU = true
     }
 
     struct Totals: Equatable {
