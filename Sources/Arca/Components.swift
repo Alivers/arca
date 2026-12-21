@@ -57,6 +57,10 @@ struct LogTextView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? StyledLogTextView else { return }
+        // A disabled container (the Switchboard under the Settings panel) keeps the text out of the Tab order:
+        // an unselectable NSTextView refuses first responder.
+        let selectable = context.environment.isEnabled
+        if textView.isSelectable != selectable { textView.isSelectable = selectable }
         let lineChrome = effectiveLineChrome
         if textView.showLineChrome != lineChrome { textView.showLineChrome = lineChrome }
         let attrs = lineChrome ? Self.chromeAttributes : Self.plainAttributes

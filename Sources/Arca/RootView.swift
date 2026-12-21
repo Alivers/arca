@@ -12,6 +12,7 @@ struct RootView: View {
     var body: some View {
         @Bindable var bindable = store
         SwitchboardShellContent()
+            .overlay { SettingsOverlayLayer() }
             .foregroundStyle(Color.sbInk)
             .background(Color.sbCanvas)
             .background(MainWindowReader { store.mainWindow = $0 })
@@ -72,6 +73,8 @@ private struct SwitchboardShellContent: View {
             }
             .coordinateSpace(name: "switchboardWindow")
         }
+        // Keyboard focus (Tab) stays out of the controls under the Settings backdrop, which only blocks the mouse.
+        .disabled(store.settingsOpen)
         .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.isTraceVisible)
         .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.toastMessage)
     }
@@ -106,6 +109,132 @@ private struct CommandDropdownLayer: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Settings Panel
+
+/// Settings as a floating panel inside the main window, like an in-app modal: a dimmed backdrop over the content and
+/// the panel centred on it. A click on the backdrop or on the toolbar, Esc, or the close button closes it; there is
+/// no Apply step to lose, because settings apply as they change and the CLI path applies on close. Its own layer, so
+/// opening and closing never re-evaluates `RootView` or the Switchboard shell.
+private struct SettingsOverlayLayer: View {
+    @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if store.settingsOpen {
+                Color.sbScrim
+                    .contentShape(.rect)
+                    .onTapGesture { store.closeSettings() }
+                    // Esc and the panel's close button cover it; one "Close Settings" for VoiceOver.
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+
+                SettingsPanel()
+                    .padding(.vertical, 28)
+                    .padding(.horizontal, 24)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.18, extraBounce: 0), value: store.settingsOpen)
+    }
+}
+
+private struct SettingsPanel: View {
+    @Environment(Store.self) private var store
+    @Environment(\.colorSchemeContrast) private var contrast
+    @ViewState<SettingsToolbarClickWatcher> private var toolbarWatcher = SettingsToolbarClickWatcher()
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text("Settings")
+                    .font(SBFont.wordmark)
+                    .foregroundStyle(Color.sbInk)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { store.closeSettings() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                .keyboardShortcut(.cancelAction)
+                .help("Close (Esc)")
+                .accessibilityLabel("Close Settings")
+                .accessibilityIdentifier("settings.close")
+            }
+            .padding(.horizontal, 16).padding(.vertical, 11)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.sbDivider).frame(height: 1) }
+
+            SettingsView()
+        }
+        .frame(width: 640)
+        .frame(maxHeight: 820)
+        .background {
+            // The panel's own surface takes clicks on its empty space and on plain text, which would otherwise fall
+            // through to the backdrop's tap and close Settings.
+            shape.fill(Color.sbCanvas)
+                .contentShape(shape)
+                .onTapGesture {}
+                .accessibilityHidden(true)
+        }
+        .clipShape(shape)
+        .overlay { shape.stroke(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1) }
+        .shadow(color: Color.sbShadow, radius: 28, y: 14)
+        .containerShape(.rect(cornerRadius: 14))
+        .onAppear { toolbarWatcher.start(window: { [weak store] in store?.mainWindow }) { store.closeSettings() } }
+        .onDisappear {
+            toolbarWatcher.stop()
+            // Also reached when the main window closes with Settings up; don't reopen it with the next window.
+            store.closeSettings()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityIdentifier("settings.panel")
+    }
+}
+
+/// Closes Settings on a mouse-down in the main window's toolbar strip. The backdrop covers only the content area,
+/// so a click on the toolbar (empty space or any item) would otherwise leave the panel open. The click still goes
+/// through to what was clicked.
+@MainActor private final class SettingsToolbarClickWatcher {
+    private var monitor: Any?
+    private var window: (@MainActor () -> NSWindow?)?
+    private var onClick: (@MainActor () -> Void)?
+
+    /// `window` is read at each click rather than once: when Settings opens together with a new main window (from the
+    /// menu bar with the window closed), the store learns the window only after the panel has appeared.
+    func start(window: @escaping @MainActor () -> NSWindow?, onClick: @escaping @MainActor () -> Void) {
+        stop()
+        self.window = window
+        self.onClick = onClick
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            let point = event.locationInWindow
+            let windowNumber = event.windowNumber
+            MainActor.assumeIsolated {
+                self?.handleMouseDown(at: point, windowNumber: windowNumber)
+            }
+            return event
+        }
+    }
+
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        window = nil
+        onClick = nil
+    }
+
+    private func handleMouseDown(at point: NSPoint, windowNumber: Int) {
+        guard let window = window?(), window.windowNumber == windowNumber else { return }
+        // The toolbar strip only: above the content area and inside the window's own frame.
+        let size = window.frame.size
+        guard point.y > window.contentLayoutRect.maxY, point.y <= size.height,
+              point.x >= 0, point.x <= size.width else { return }
+        onClick?()
     }
 }
 
@@ -172,7 +301,7 @@ private struct SwitchboardSheetContent: View {
 
 // MARK: - Main Window Reference
 
-/// Reports the NSWindow hosting the Switchboard, so window-specific commands (Find) can tell it apart from Settings.
+/// Reports the NSWindow hosting the Switchboard, so window-specific commands (Find) can tell it apart from other windows.
 private struct MainWindowReader: NSViewRepresentable {
     let onWindow: @MainActor (NSWindow?) -> Void
 
