@@ -131,6 +131,7 @@ struct ConfirmationSheet: View {
             if rowCount > Self.visibleRows {
                 // Half a row shows past the edge, so the list reads as scrollable.
                 ScrollView { list.frame(maxWidth: .infinity, alignment: .leading) }
+                    .scrollIndicators(.hidden)
                     .scrollEdgeEffectStyle(.soft, for: .bottom)
                     .frame(height: CGFloat(Self.visibleRows) * Self.rowHeight + Self.rowHeight / 2)
             } else {
