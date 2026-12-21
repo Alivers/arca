@@ -190,10 +190,32 @@ enum SwitchboardCommandActions {
     }
 }
 
-/// Subclass of `NSSearchField` that notifies SwiftUI immediately upon becoming first responder
-/// (since `controlTextDidBeginEditing` only fires on the first keystroke, not on click/focus).
+/// Borderless `NSSearchField` for the toolbar's glass capsule.
+///
+/// Without a bezel, AppKit on macOS 27 starts the text and placeholder at the field's left edge, under the
+/// magnifier, and draws a square focus ring around the text line instead of the capsule. So this field lays
+/// out its own parts (magnifier, text line centred vertically, clear button), draws a capsule focus ring, and
+/// fills the item's full height so the ring sits exactly on the toolbar's capsule.
+/// It also notifies SwiftUI immediately upon becoming first responder (since `controlTextDidBeginEditing`
+/// only fires on the first keystroke, not on click/focus).
 private final class ToolbarSearchField: NSSearchField {
+    static let height: CGFloat = 24
+    private static let leadingInset: CGFloat = 8
+    private static let iconSize: CGFloat = 14
+    private static let iconTextGap: CGFloat = 5
+    private static let trailingInset: CGFloat = 6
+    private static let cancelSize: CGFloat = 14
+
     var onBecomeFirstResponder: (() -> Void)?
+
+    override class var cellClass: AnyClass? {
+        get { ToolbarSearchFieldCell.self }
+        set { super.cellClass = newValue }
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: Self.height)
+    }
 
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
@@ -201,6 +223,89 @@ private final class ToolbarSearchField: NSSearchField {
             onBecomeFirstResponder?()
         }
         return accepted
+    }
+
+    // MARK: Layout
+
+    override func rectForSearchButton(whenCentered isCentered: Bool) -> NSRect {
+        Self.searchButtonRect(in: bounds)
+    }
+
+    override func rectForSearchText(whenCentered isCentered: Bool) -> NSRect {
+        Self.textRect(in: bounds, font: font)
+    }
+
+    override func rectForCancelButton(whenCentered isCentered: Bool) -> NSRect {
+        Self.cancelButtonRect(in: bounds)
+    }
+
+    static func searchButtonRect(in bounds: NSRect) -> NSRect {
+        NSRect(
+            x: bounds.minX + leadingInset,
+            y: bounds.midY - iconSize / 2,
+            width: iconSize,
+            height: iconSize
+        ).integral
+    }
+
+    static func cancelButtonRect(in bounds: NSRect) -> NSRect {
+        NSRect(
+            x: bounds.maxX - trailingInset - cancelSize,
+            y: bounds.midY - cancelSize / 2,
+            width: cancelSize,
+            height: cancelSize
+        ).integral
+    }
+
+    /// One text line, centred vertically, between the magnifier and the clear button.
+    static func textRect(in bounds: NSRect, font: NSFont?) -> NSRect {
+        let font = font ?? NSFont.preferredFont(forTextStyle: .callout)
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        let minX = bounds.minX + leadingInset + iconSize + iconTextGap
+        let maxX = bounds.maxX - trailingInset - cancelSize - 2
+        return NSRect(
+            x: minX,
+            y: (bounds.minY + (bounds.height - lineHeight) / 2).rounded(),
+            width: max(0, maxX - minX),
+            height: min(lineHeight, bounds.height)
+        )
+    }
+
+    // MARK: Focus ring
+
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func drawFocusRingMask() {
+        Self.capsule(in: bounds).fill()
+    }
+
+    static func capsule(in rect: NSRect) -> NSBezierPath {
+        let radius = rect.height / 2
+        return NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    }
+}
+
+/// Cell for `ToolbarSearchField`: the same layout and capsule focus ring, because AppKit asks the cell (not the
+/// view) for the text frame while editing and for the focus ring of the field editor.
+private final class ToolbarSearchFieldCell: NSSearchFieldCell {
+    override func searchButtonRect(forBounds rect: NSRect) -> NSRect {
+        ToolbarSearchField.searchButtonRect(in: rect)
+    }
+
+    override func searchTextRect(forBounds rect: NSRect) -> NSRect {
+        ToolbarSearchField.textRect(in: rect, font: font)
+    }
+
+    override func cancelButtonRect(forBounds rect: NSRect) -> NSRect {
+        ToolbarSearchField.cancelButtonRect(in: rect)
+    }
+
+    override func focusRingMaskBounds(forFrame cellFrame: NSRect, in controlView: NSView) -> NSRect {
+        cellFrame
+    }
+
+    override func drawFocusRingMask(withFrame cellFrame: NSRect, in controlView: NSView) {
+        ToolbarSearchField.capsule(in: cellFrame).fill()
     }
 }
 
@@ -215,7 +320,7 @@ private struct HeaderCommandSearchField: View {
             store: store
         )
         .frame(minWidth: 120, idealWidth: 165, maxWidth: 320)
-        .frame(height: 24)
+        .frame(height: ToolbarSearchField.height)
     }
 }
 
@@ -248,11 +353,17 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
         field.sendsSearchStringImmediately = true
         field.sendsWholeSearchString = false
         field.focusRingType = .default
+        field.centersPlaceholder = false
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setAccessibilityIdentifier("header.commandInput")
         field.stringValue = text
         return field
+    }
+
+    /// Always the full item height, so the capsule focus ring matches the toolbar's glass capsule.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ToolbarSearchField, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 165, height: ToolbarSearchField.height)
     }
 
     func updateNSView(_ nsView: ToolbarSearchField, context: Context) {
