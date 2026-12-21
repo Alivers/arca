@@ -168,6 +168,8 @@ public enum StatsTimeRange: String, CaseIterable, Identifiable, Sendable {
 public enum StatsConsumer: String, Hashable, Sendable {
     case history
     case live
+    /// `arca stats --record`: the containers Arca samples every 1–9 s.
+    case record
 }
 
 /// One raw container or cluster-node sample captured from `StatsSource`.

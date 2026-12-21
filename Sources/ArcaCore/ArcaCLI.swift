@@ -226,8 +226,13 @@ public struct CLIDefaults: Equatable, Sendable {
     /// Reads Arca's preferences: the app's own defaults inside Arca (and for the `arca` executable in
     /// Arca.app, which shares the bundle identifier), the `dev.local.arca` suite anywhere else.
     public static func load(environment: [String: String] = ProcessInfo.processInfo.environment) -> CLIDefaults {
-        let defaults = Bundle.main.bundleIdentifier == suiteName ? UserDefaults.standard : UserDefaults(suiteName: suiteName)
+        let defaults = store()
         return load({ defaults?.object(forKey: $0) }, environment: environment)
+    }
+
+    /// Arca's preferences domain: the app's own defaults inside Arca.app, the `dev.local.arca` suite anywhere else.
+    public static func store() -> UserDefaults? {
+        Bundle.main.bundleIdentifier == suiteName ? UserDefaults.standard : UserDefaults(suiteName: suiteName)
     }
 }
 

@@ -276,7 +276,7 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
         var tracker = deltaTrackers[consumer] ?? XPCStatsDeltaTracker()
         // When Live starts for a container that `.history` already sampled, borrow a read-only baseline copy
         // so Live's first tick gets an immediate CPU reading without disturbing `.history`'s 10 s baseline.
-        if consumer == .live,
+        if consumer != .history,
            tracker.baselines[raw.id] == nil,
            let historyBaseline = deltaTrackers[.history]?.baselines[raw.id] {
             tracker.seedBaseline(for: raw.id, baseline: historyBaseline)

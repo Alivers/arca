@@ -194,6 +194,9 @@ func prune(_ options: PruneOptions) async -> Never {
 
 // MARK: image slim
 
+/// Ctrl-C presses during `image slim`'s saves and loads. Set from the signal handler.
+nonisolated(unsafe) var slimInterrupts: sig_atomic_t = 0
+
 func imageSlim(_ options: ImageSlimOptions) async -> Never {
     let config = RuntimeConfig(container: container)
     @Sendable func json(_ args: [String]) async -> String? { try? await Runner.checked(config.nativeCommand(args), timeout: 20) }
@@ -240,7 +243,8 @@ func imageSlim(_ options: ImageSlimOptions) async -> Never {
     }
     // The plan goes out before any command output, also when stdout is a pipe.
     fflush(stdout)
-    signal(SIGINT) { _ in }
+    // Ctrl-C reaches the running save or load (same process group); this process notes it and stops after that step.
+    signal(SIGINT) { _ in slimInterrupts += 1 }
     var failed: [String] = []
     var slimmed = 0
     for (index, entry) in plan.entries.enumerated() {
@@ -259,12 +263,19 @@ func imageSlim(_ options: ImageSlimOptions) async -> Never {
         if status == 0 { slimmed += 1 } else {
             failed.append(entry.name)
             say("\(entry.name) is unchanged (container image \(step) failed with status \(status)).")
-            // Ctrl-C (or another signal) stops the run; what was slimmed so far is still pruned below.
-            if status > 128 { break }
         }
+        // Ctrl-C (or another signal) stops the run before the next image.
+        if slimInterrupts > 0 || status > 128 { break }
     }
     // Not a `defer`: every way out of this function is `exit`, which skips it.
     try? FileManager.default.removeItem(at: folder)
+    if slimInterrupts > 0 || failed.count + slimmed < plan.entries.count {
+        // Interrupted: nothing is deleted. The images slimmed so far work as they are; their dropped platforms stay
+        // on disk as untagged images until a prune.
+        let done = slimmed == 0 ? "nothing was slimmed" : "slimmed \(slimmed) of \(plan.entries.count)"
+        let rest = slimmed == 0 ? "" : "; container image prune frees their space (it deletes every untagged image)"
+        fail("interrupted: \(done), and nothing was pruned\(rest).", code: 130)
+    }
     guard slimmed > 0 else { fail("nothing was slimmed.") }
     let prune = commands[commands.count - 1]
     if !globals.quiet { show(prune) }
@@ -402,7 +413,8 @@ func statsHistory(_ options: StatsOptions) async -> Never {
 
     let finest = found.flatMap(\.rows).map(\.tier).min() ?? .raw
     let every = options.every.map { Int($0.rounded()) }
-        ?? (options.format == .table ? StatsQuery.autoEvery(window: until.timeIntervalSince(from), finest: finest) : nil)
+        ?? (options.format == .table ? StatsQuery.autoEvery(window: until.timeIntervalSince(from), finest: finest,
+                                                                 finestSeconds: found.flatMap(\.rows).filter { $0.tier == .raw }.map(\.seconds).min()) : nil)
     let output = found.map { item in (id: item.id, rows: every.map { StatsQuery.aggregate(item.rows, every: $0) } ?? item.rows) }
     switch options.format {
     case .table:
@@ -478,6 +490,79 @@ func watchStats(_ options: StatsOptions) async -> Never {
     exit(0)
 }
 
+/// `--record 1s --for 6h` / `--record off`: changes the recordings in Arca's preferences, tells the app, and waits for
+/// its answer. Without one (Arca isn't running) the change is taken back, so nothing starts later by surprise.
+func recordStats(_ options: StatsOptions) async -> Never {
+    #if os(macOS)
+    guard let defaults = CLIDefaults.store() else { fail("could not open Arca's preferences (\(CLIDefaults.suiteName)).") }
+    let domain = CLIDefaults.suiteName as CFString
+    func read() -> [StatsRecording] {
+        CFPreferencesAppSynchronize(domain)
+        return StatsRecordings.decode(defaults.string(forKey: StatsRecordings.key))
+    }
+    func store(_ recordings: [StatsRecording]) {
+        defaults.set(StatsRecordings.encode(recordings), forKey: StatsRecordings.key)
+        CFPreferencesAppSynchronize(domain)
+    }
+    let now = Date()
+    let before = read()
+    let ids = options.containers
+    let requested = options.record.map { StatsRecordings.requests(ids, interval: $0, duration: options.watchFor, now: now) } ?? []
+    if options.recordOff {
+        let ending = StatsRecordings.active(before, now: now).filter { ids.isEmpty || ids.contains($0.containerID) }
+        if ending.isEmpty {
+            say(ids.isEmpty ? "nothing is being recorded." : "\(ids.joined(separator: ", ")) \(ids.count == 1 ? "isn't" : "aren't") being recorded.")
+            exit(0)
+        }
+        store(StatsRecordings.removing(ids, from: before, now: now))
+    } else {
+        store(StatsRecordings.adding(requested, to: before, now: now))
+    }
+    func notify(_ token: String) {
+        DistributedNotificationCenter.default().postNotificationName(Notification.Name(StatsRecordings.notification), object: token,
+                                                                     userInfo: nil, deliverImmediately: true)
+    }
+    let token = UUID().uuidString
+    notify(token)
+    var ack: StatsRecordingAck?
+    let deadline = Date().addingTimeInterval(3)
+    while Date() < deadline {
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        CFPreferencesAppSynchronize(domain)
+        if let answer = StatsRecordings.decodeAck(defaults.string(forKey: StatsRecordings.ackKey)), answer.token == token {
+            ack = answer
+            break
+        }
+    }
+    if options.recordOff {
+        let names = ids.isEmpty ? "every recording" : ids.joined(separator: ", ")
+        say(ack == nil ? "ended \(names) (Arca isn't running, so nothing was recording)." : "ended \(names); Arca samples every 10 s again.")
+        exit(0)
+    }
+    guard let ack, ack.problem == nil else {
+        // Take the request back, keeping whatever else changed meanwhile.
+        store(StatsRecordings.removing(ids, from: read(), now: Date()))
+        if ack != nil { notify("") }   // no answer wanted
+        if let problem = ack?.problem { fail("nothing is recorded: \(problem)") }
+        fail("Arca isn't running, so nothing would record (the app samples, not this command). Open Arca and run this again, "
+             + "or read the engine in the foreground: arca stats \(ids.joined(separator: " ")) --watch --interval \(options.record ?? 1)s --format csv.")
+    }
+    let running = await runningContainers()
+    for recording in requested {
+        let until = localTime(recording.until)
+        if let running, !running.contains(recording.containerID) {
+            say("\(recording.containerID) isn't running; Arca samples it every \(recording.interval)s once it is, until \(until).")
+        } else {
+            say("recording \(recording.containerID) every \(recording.interval)s until \(until).")
+        }
+    }
+    say("arca stats \(ids.joined(separator: " ")) --since 10m --format csv reads the samples; --record off ends it early.")
+    exit(0)
+    #else
+    fail("--record asks the Arca app to sample, and Arca runs on macOS only.")
+    #endif
+}
+
 func usage(_ options: UsageOptions) async -> Never {
     #if canImport(SQLite3)
     let reader = openHistory()
@@ -531,6 +616,7 @@ case .prune(let options):
 case .imageSlim(let options):
     await imageSlim(options)
 case .stats(let options):
+    if options.isRecordRequest { await recordStats(options) }
     if options.watch { await watchStats(options) }
     await statsHistory(options)
 case .usage(let options):

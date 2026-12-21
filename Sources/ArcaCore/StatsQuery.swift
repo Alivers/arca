@@ -34,6 +34,9 @@ public struct StatsRow: Equatable, Sendable {
     /// Seconds the row covers.
     public var seconds: Int
     public var samples: Int
+    /// Seconds of samples behind the row, the weight of its averages and percentiles: a 1-second sample (from
+    /// `arca stats --record 1s`) counts a tenth of a 10-second one, so recorded stretches don't outweigh the rest.
+    public var covered: Int
     /// The coarsest tier that went into the row.
     public var tier: StatsTier
     public var cpuAvg: Double?
@@ -50,8 +53,10 @@ public struct StatsRow: Equatable, Sendable {
 
     public init(start: Date, seconds: Int, samples: Int = 1, tier: StatsTier = .raw, cpuAvg: Double? = nil, cpuMax: Double? = nil,
                 memAvg: UInt64? = nil, memMax: UInt64? = nil, memLimit: UInt64? = nil, netRx: Double? = nil, netTx: Double? = nil,
-                blkRead: Double? = nil, blkWrite: Double? = nil, pidsAvg: Double? = nil, pidsMax: UInt64? = nil) {
+                blkRead: Double? = nil, blkWrite: Double? = nil, pidsAvg: Double? = nil, pidsMax: UInt64? = nil, covered: Int? = nil) {
         self.start = start; self.seconds = seconds; self.samples = max(1, samples); self.tier = tier
+        // A bucket's samples were at most 10 s apart and can't cover more than the bucket.
+        self.covered = max(1, covered ?? min(self.samples * StatsTier.raw.seconds, seconds))
         self.cpuAvg = cpuAvg; self.cpuMax = cpuMax ?? cpuAvg
         self.memAvg = memAvg; self.memMax = memMax ?? memAvg; self.memLimit = memLimit
         self.netRx = netRx; self.netTx = netTx; self.blkRead = blkRead; self.blkWrite = blkWrite
@@ -66,13 +71,21 @@ public struct StatsRow: Equatable, Sendable {
                   blkWrite: bucket.blockWriteRateAvg, pidsAvg: bucket.pidsAvg, pidsMax: bucket.pidsMax)
     }
 
-    /// Raw samples (sorted or not) as one row each, with network and disk rates from consecutive counters.
+    /// Raw samples (sorted or not) as one row each, with network and disk rates from consecutive counters. A row
+    /// covers the time to the next sample (1 s while `arca stats --record 1s` ran), at most the usual 10 s.
     public static func rows(fromRaw samples: [StatsSample]) -> [StatsRow] {
-        StatsHistory.deriveRates(from: samples).map { point in
-            StatsRow(start: point.timestamp, seconds: StatsTier.raw.seconds, tier: .raw, cpuAvg: point.cpuPercent,
-                     memAvg: point.memoryUsageBytes, memLimit: point.memoryLimitBytes, netRx: point.networkRxRate,
-                     netTx: point.networkTxRate, blkRead: point.blockReadRate, blkWrite: point.blockWriteRate,
-                     pidsAvg: point.numProcesses, pidsMax: point.numProcessesPeak)
+        let points = StatsHistory.deriveRates(from: samples)
+        let full = StatsTier.raw.seconds
+        func gap(_ a: Int, _ b: Int) -> Int {
+            min(full, max(1, Int(points[b].timestamp.timeIntervalSince(points[a].timestamp).rounded())))
+        }
+        return points.indices.map { index in
+            let point = points[index]
+            let seconds = index + 1 < points.count ? gap(index, index + 1) : index > 0 ? gap(index - 1, index) : full
+            return StatsRow(start: point.timestamp, seconds: seconds, tier: .raw, cpuAvg: point.cpuPercent,
+                            memAvg: point.memoryUsageBytes, memLimit: point.memoryLimitBytes, netRx: point.networkRxRate,
+                            netTx: point.networkTxRate, blkRead: point.blockReadRate, blkWrite: point.blockWriteRate,
+                            pidsAvg: point.numProcesses, pidsMax: point.numProcessesPeak)
         }
     }
 
@@ -216,14 +229,20 @@ public struct StatsOptions: Equatable, Sendable {
     /// Read the engine directly every `interval` instead of the history.
     public var watch = false
     public var interval: TimeInterval = 2
-    /// Stop watching after this long.
+    /// Stop watching (or recording) after this long.
     public var watchFor: TimeInterval?
+    /// `--record 1s`: ask Arca to sample these containers every this many seconds into its history.
+    public var record: Int?
+    /// `--record off`: end recordings (of the containers named, or all).
+    public var recordOff = false
+
+    public var isRecordRequest: Bool { record != nil || recordOff }
 
     public init() {}
 
     /// Options that make `arca stats` read history (or watch) rather than run `container stats`.
     public static let historyFlags: Set<String> = [
-        "--since", "--until", "--every", "--summary", "--fields", "--run", "--peak", "--watch", "--interval", "--for",
+        "--since", "--until", "--every", "--summary", "--fields", "--run", "--peak", "--watch", "--interval", "--for", "--record",
     ]
 
     /// Whether these `stats` arguments are a history read. `--format csv` counts, since `container stats` has no csv.
@@ -288,10 +307,29 @@ public struct StatsOptions: Equatable, Sendable {
                 options.interval = try duration(flag, try value(flag, inline))
                 guard options.interval >= 1 else { throw ArcaError.message("--interval is at least 1s.") }
             case "--for": options.watchFor = try duration(flag, try value(flag, inline))
+            case "--record":
+                let text = try value(flag, inline).lowercased()
+                if text == "off" || text == "stop" { options.recordOff = true; break }
+                let seconds = try duration(flag, text)
+                guard seconds.rounded() == seconds, StatsRecordings.intervals.contains(Int(seconds)) else {
+                    throw ArcaError.message("--record takes 1s to 9s (Arca samples every 10 s anyway), or off.")
+                }
+                options.record = Int(seconds)
             case "--no-stream": break
             default: throw ArcaError.message("arca stats doesn't know \(token). See arca stats --help.")
             }
             i += 1
+        }
+        if options.isRecordRequest {
+            let others = arguments.contains { ["--since", "--until", "--every", "--summary", "--fields", "--run", "--peak", "--watch",
+                                                "--interval", "--format"].contains(RunFlags.split($0).0) }
+            if others { throw ArcaError.message("--record only takes container names and --for.") }
+            if options.recordOff, options.watchFor != nil { throw ArcaError.message("--record off takes no --for.") }
+            if options.record != nil, options.containers.isEmpty { throw ArcaError.message("--record needs one or more container names.") }
+            if let length = options.watchFor, length > StatsRecordings.maxDuration {
+                throw ArcaError.message("--for is at most 24h with --record: Arca keeps raw samples for 24 hours.")
+            }
+            return options
         }
         if options.watch {
             if options.since != nil || options.until != nil || options.every != nil || options.summary {
@@ -299,7 +337,7 @@ public struct StatsOptions: Equatable, Sendable {
             }
             if options.containers.isEmpty { throw ArcaError.message("--watch needs one or more container names.") }
         } else if options.watchFor != nil || arguments.contains(where: { RunFlags.split($0).0 == "--interval" }) {
-            throw ArcaError.message("--interval and --for go with --watch.")
+            throw ArcaError.message("--interval goes with --watch, --for with --watch or --record.")
         }
         return options
     }
@@ -311,6 +349,10 @@ public struct StatsOptions: Equatable, Sendable {
                arca stats [CONTAINER…] [history options]  read Arca's stats history
                arca stats CONTAINER… --watch [--interval 1s] [--for 10m]
                                                          read the engine every interval, in the history formats
+               arca stats CONTAINER… --record 1s [--for 6h]
+                                                         have Arca sample these every second (1s to 9s) into its
+                                                         history for a while (default 1h, at most 24h); Arca must be
+                                                         running. --record off [CONTAINER…] ends it early
 
         History options:
           --since WHEN       start: 90m, 24h, 7d, 2026-12-20, 2026-12-20T10:00 (default 1h)
@@ -418,11 +460,12 @@ public enum StatsQuery {
     }
 
     /// Row widths a table picks from.
-    public static let everySteps: [Int] = [10, 60, 300, 900, 1800, 3600, 3 * 3600, 6 * 3600, 86_400]
+    public static let everySteps: [Int] = [1, 2, 5, 10, 60, 300, 900, 1800, 3600, 3 * 3600, 6 * 3600, 86_400]
 
     /// The narrowest step no finer than `finest` that fits the window in about `maxRows` rows.
-    public static func autoEvery(window: TimeInterval, finest: StatsTier, maxRows: Int = 120) -> Int {
-        let floor = finest.seconds
+    /// `finestSeconds` is the spacing of the finest raw rows (1 s where `arca stats --record 1s` ran).
+    public static func autoEvery(window: TimeInterval, finest: StatsTier, finestSeconds: Int? = nil, maxRows: Int = 120) -> Int {
+        let floor = finest == .raw ? min(finest.seconds, max(1, finestSeconds ?? finest.seconds)) : finest.seconds
         for step in everySteps where step >= floor && window / Double(step) <= Double(maxRows) { return step }
         return everySteps.last!
     }
@@ -434,7 +477,8 @@ public enum StatsQuery {
     }
 
     /// Merges rows into `every`-second buckets aligned to local time (so hourly and daily rows start on the
-    /// hour and at midnight). Averages are weighted by sample count; maxima are the largest maximum.
+    /// hour and at midnight). Averages are weighted by the seconds of samples behind each row (`covered`); maxima are
+    /// the largest maximum.
     public static func aggregate(_ rows: [StatsRow], every: Int, timeZone: TimeZone = .current) -> [StatsRow] {
         guard every > 0, !rows.isEmpty else { return rows }
         var groups: [Int64: [StatsRow]] = [:]
@@ -452,7 +496,7 @@ public enum StatsQuery {
     static func merge(_ rows: [StatsRow], start: Date, seconds: Int) -> StatsRow {
         func weighted(_ value: (StatsRow) -> Double?) -> Double? {
             var sum = 0.0, weight = 0.0
-            for row in rows { if let v = value(row) { sum += v * Double(row.samples); weight += Double(row.samples) } }
+            for row in rows { if let v = value(row) { sum += v * Double(row.covered); weight += Double(row.covered) } }
             return weight > 0 ? sum / weight : nil
         }
         let memAvg = weighted { $0.memAvg.map { Double($0) } }
@@ -463,7 +507,7 @@ public enum StatsQuery {
             memAvg: memAvg.map { UInt64($0.rounded()) }, memMax: rows.compactMap(\.memMax).max(),
             memLimit: rows.last(where: { $0.memLimit != nil })?.memLimit,
             netRx: weighted(\.netRx), netTx: weighted(\.netTx), blkRead: weighted(\.blkRead), blkWrite: weighted(\.blkWrite),
-            pidsAvg: weighted(\.pidsAvg), pidsMax: rows.compactMap(\.pidsMax).max())
+            pidsAvg: weighted(\.pidsAvg), pidsMax: rows.compactMap(\.pidsMax).max(), covered: rows.reduce(0) { $0 + $1.covered })
     }
 
     /// The sample-weighted `p` percentile (0…1) of `values`: the smallest value with at least `p` of the weight at
@@ -558,9 +602,9 @@ public struct StatsSummary: Equatable, Sendable {
             var peak = -Double.infinity, low = Double.infinity, sum = 0.0, weight = 0
             for row in rows {
                 guard let (value, max) = metric.values(row) else { continue }
-                weighted.append((value, row.samples))
+                weighted.append((value, row.covered))
                 peak = Swift.max(peak, max); low = Swift.min(low, value)
-                sum += value * Double(row.samples); weight += row.samples
+                sum += value * Double(row.covered); weight += row.covered
             }
             guard weight > 0, let p95 = StatsQuery.percentile(weighted, 0.95) else { continue }
             lines.append(Line(metric: metric, min: low, avg: sum / Double(weight), max: peak, p95: p95))
@@ -890,6 +934,15 @@ public enum MemoryAdvice {
                 return "--memory auto: \(memory), the same as before: \(name) peaked at \(peak), near its limit, which may be page cache rather than need (arca usage \(name) --peak shows the memory without cache)."
             }
             return "--memory auto: \(memory) (\(name) peaked at \(peak) in the last \(StatsQuery.formatDuration(window)); × 1.25, rounded up to 256 MiB)."
+        }
+
+        /// The Run form's tooltip for its suggestion button.
+        public func formNote(name: String) -> String {
+            let peak = StatsHistory.formatBytesCompact(Double(peakBytes))
+            if keptLimit {
+                return "Use \(memory), the limit \(name) had: it peaked at \(peak), near that limit, which may be page cache rather than need."
+            }
+            return "Use \(memory): \(name) peaked at \(peak) in the last \(StatsQuery.formatDuration(window)), × 1.25, rounded up to 256 MiB."
         }
     }
 

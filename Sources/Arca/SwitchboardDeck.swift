@@ -2655,11 +2655,14 @@ private struct CreateDeckContent: View {
                 }
                 .frame(width: 84)
                 deckField(label: "Memory", focused: focusedField == .memory) {
-                    TextField("Memory", text: $bindable.runDraftMemory, prompt: Text("512m").foregroundStyle(Color.sbPlaceholder))
-                        .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
-                        .focused($focusedField, equals: .memory)
+                    HStack(spacing: 4) {
+                        TextField("Memory", text: $bindable.runDraftMemory, prompt: Text("512m").foregroundStyle(Color.sbPlaceholder))
+                            .textFieldStyle(.plain).font(SBFont.mono).foregroundStyle(Color.sbInk)
+                            .focused($focusedField, equals: .memory)
+                        MemorySuggestionButton(name: store.runDraftName, memory: $bindable.runDraftMemory, compact: true)
+                    }
                 }
-                .frame(width: 100)
+                .frame(width: 116)
             }
 
             HStack(alignment: .bottom, spacing: 10) {
