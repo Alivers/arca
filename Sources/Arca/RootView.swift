@@ -73,6 +73,8 @@ private struct SwitchboardShellContent: View {
             }
             .coordinateSpace(name: "switchboardWindow")
         }
+        // Keyboard focus (Tab) stays out of the controls under the Settings backdrop, which only blocks the mouse.
+        .disabled(store.settingsOpen)
         .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.isTraceVisible)
         .animation(reduceMotion ? nil : .snappy(duration: 0.20, extraBounce: 0), value: store.toastMessage)
     }
