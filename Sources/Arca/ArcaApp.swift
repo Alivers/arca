@@ -8,6 +8,8 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 @main struct ArcaApp: App {
     @ViewState<Store> private var store: Store
     @AppStorage(Preference.menuBarExtra) private var showMenuBarExtra = true
+    @AppStorage(Preference.menuBarColourIcon) private var colourMenuBarIcon = true
+    @AppStorage(Preference.menuBarShowsUsage) private var menuBarShowsUsage = false
 
     init() {
         // Before the store reads any setting or opens the stats database.
@@ -34,18 +36,11 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         }
 
         MenuBarExtra(isInserted: $showMenuBarExtra) {
-            MenuBarContent().environment(store)
+            MenuBarPanel().environment(store).tint(.sbAccent)
         } label: {
-            if store.activeAlerts.isEmpty {
-                Label("Arca", systemImage: "shippingbox.fill")
-            } else {
-                HStack(spacing: 3) {
-                    Image(systemName: "shippingbox.circle.fill")
-                    Text("\(store.activeAlerts.count)")
-                }
-                .accessibilityLabel("Arca, \(store.activeAlerts.count) active alerts")
-            }
+            MenuBarLabel(store: store, colour: colourMenuBarIcon, showsUsage: menuBarShowsUsage)
         }
+        .menuBarExtraStyle(.window)
     }
 }
 

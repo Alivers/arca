@@ -232,6 +232,10 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 enum Preference {
     static let appearance = "appearance"
     static let menuBarExtra = "showMenuBarExtra"
+    /// The menu bar mark in the app icon's colours (default) or as a monochrome template.
+    static let menuBarColourIcon = "menuBarColourIcon"
+    /// CPU and memory of all running containers next to the menu bar mark (off by default).
+    static let menuBarShowsUsage = "menuBarShowsUsage"
     static let notifications = "notifyWhenInactive"
     static let updateCheck = "checkForUpdates"
     static let collapseClustersAtLaunch = "collapseClustersAtLaunch"
@@ -1863,6 +1867,20 @@ struct SlowRefreshScope: OptionSet {
         return try await statsSource.readStats(ids: [id], consumer: .live).first { $0.id == id }
     }
 
+    /// The Deck's Disk mode, with a fresh `system df`.
+    func openDiskDeck() {
+        deckMode = .disk
+        if deckHeight == .min { deckHeight = .std }
+        Task { await refreshSlow(.df) }
+    }
+
+    /// The menu bar panel's reading of every running container, with its own `.menuBar` delta baseline (it borrows the
+    /// history loop's when that one is newer, so the first reading after opening already has CPU). Nil when it fails.
+    func readMenuBarStats(ids: [String]) async -> [ContainerStats]? {
+        guard !SnapshotMode.isSampleMode, engine.isRunning, !ids.isEmpty else { return nil }
+        return try? await statsSource.readStats(ids: ids, consumer: .menuBar)
+    }
+
     /// Prevents App Nap from coalescing the 1 s background stats timer while Arca is inactive with the menu bar extra
     /// shown, retention enabled, and at least one container running; allows idle system and display sleep.
     func updateBackgroundStatsActivity(isActive: Bool? = nil) {
@@ -3133,9 +3151,7 @@ struct SlowRefreshScope: OptionSet {
         case .stopEngine:
             confirmStopEngine()
         case .openDisk:
-            deckMode = .disk
-            if deckHeight == .min { deckHeight = .std }
-            Task { await refreshSlow(.df) }
+            openDiskDeck()
         case .writeKubeconfig(let cluster):
             writeKubeconfig(cluster: cluster)
         case .noClusters:
