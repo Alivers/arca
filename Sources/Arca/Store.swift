@@ -241,6 +241,9 @@ enum Preference {
     static let buildFolder = "buildFolder"
     static let recentBuilds = "recentBuilds"
     static let composeRecents = "composeRecents"
+    /// Remembered file → the `-p` name its stack ran under, for files whose stack was up under another name than the
+    /// file's own, so it keeps that name once it is down.
+    static let composeRecentNames = "composeRecentNames"
     static let statsRetention = "statsRetention"
     static let alertsMasterEnabled = "alertsMasterEnabled"
     static let alertsCPUEnabled = "alertsCPUEnabled"
@@ -360,6 +363,8 @@ struct SlowRefreshScope: OptionSet {
     /// Bytes "Remove all unused images" frees, from the images service (`XPCImageReclaimReader`); nil uses `system df`'s figure.
     private(set) var imagesFreedByCleanup: Int64?
     private(set) var bundleSizes: [String: Int64] = [:]
+    /// Linux machine folders under `<appRoot>/machines` (their disks), by machine name.
+    private(set) var machineSizes: [String: Int64] = [:]
     private(set) var hostDisk: HostDiskCapacity?
     private(set) var liveMetrics: [String: ContainerMetricSample] = [:]
     private(set) var liveNetworkRates: [String: LiveNetworkRate] = [:]
@@ -499,10 +504,7 @@ struct SlowRefreshScope: OptionSet {
     var sheet: SheetRoute?
     var confirmation: ConfirmationRequest?
 
-    // Agent sandbox markers & Topology (preserved for context JSON export & context menu)
-    private(set) var markedAgentIDs: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "markedAgentIDs") ?? [])
-    private(set) var takenOverIDs: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "takenOverIDs") ?? [])
-    private(set) var takeoverSnapshots: [String: String] = (UserDefaults.standard.dictionary(forKey: "takeoverSnapshots") as? [String: String]) ?? [:]
+    // Topology behind the Agent Context JSON export
     private(set) var topology: TopologyGraph = TopologyGraph.build(containers: [])
 
     // Compose stacks (`arca up` projects): the files read for them, remembered files and Arca's own health probes.
@@ -510,7 +512,11 @@ struct SlowRefreshScope: OptionSet {
     var composeFiles: [String: ComposeFileRead] = [:]
     var composeRecents: [String] = UserDefaults.standard.stringArray(forKey: Preference.composeRecents) ?? []
     var composeHealth: [String: ComposeHealth] = [:]
+    /// The text of every `env_file` the read compose files name (read with them, off main), for the Up plan's config hash.
+    var composeEnvTexts: [String: String] = [:]
     var foldedStacks: Set<String> = []
+    @ObservationIgnored var composeRecentNames: [String: String] =
+        (UserDefaults.standard.dictionary(forKey: Preference.composeRecentNames) as? [String: String]) ?? [:]
     @ObservationIgnored var composeFileStamps: [String: ComposeFileStamp] = [:]
     @ObservationIgnored var composeFilesReading = false
     @ObservationIgnored var composeProbes: [String: ComposeProbeState] = [:]
@@ -586,6 +592,7 @@ struct SlowRefreshScope: OptionSet {
         let clusters: [ClusterRecord]
         let containerError: String?
         let imageError: String?
+        let unhealthy: Set<String>
     }
     private struct TraceGraphKey: Equatable {
         let containers: [ContainerRow]
@@ -615,6 +622,7 @@ struct SlowRefreshScope: OptionSet {
         let machines: [MachineRecord]
         let builder: BuilderStatus?
         let bundleSizes: [String: Int64]
+        let machineSizes: [String: Int64]
         let imagesFreedByCleanup: Int64?
     }
     private struct EffectiveNetworksKey: Equatable {
@@ -773,6 +781,7 @@ struct SlowRefreshScope: OptionSet {
         dnsDomains = sample.dnsDomains
         diskUsage = sample.diskUsage
         bundleSizes = sample.bundleSizes
+        machineSizes = sample.machineSizes
         hostDisk = sample.hostDisk
         liveMetrics = sample.liveMetrics
         liveNetworkRates = sample.liveNetworkRates
@@ -791,12 +800,7 @@ struct SlowRefreshScope: OptionSet {
         preferredDeckSubTab = nil
         preferredStatsRange = nil
         deckHeight = .std
-        topology = TopologyGraph.build(
-            containers: containers,
-            markedAgentIDs: markedAgentIDs,
-            takenOverIDs: takenOverIDs,
-            snapshots: takeoverSnapshots
-        )
+        topology = TopologyGraph.build(containers: containers)
         seededInitialSelection = true
         initialRefreshCompleted = true
     }
@@ -841,7 +845,8 @@ struct SlowRefreshScope: OptionSet {
             containers: containers,
             clusters: clusters,
             containerError: containerError,
-            imageError: imageError
+            imageError: imageError,
+            unhealthy: unhealthyContainerIDs
         )
         return activeFaultsMemo.get(for: key) {
             let stopReason: String? = if case .stopped(let msg) = key.engine { msg } else { nil }
@@ -853,8 +858,29 @@ struct SlowRefreshScope: OptionSet {
                 containers: key.containers,
                 clusters: key.clusters,
                 containerError: key.containerError,
-                imageError: key.imageError
+                imageError: key.imageError,
+                unhealthyContainerIDs: key.unhealthy
             )
+        }
+    }
+
+    /// Containers whose compose healthcheck currently fails.
+    var unhealthyContainerIDs: Set<String> {
+        Set(composeHealth.lazy.filter { $0.value == .unhealthy }.map(\.key))
+    }
+
+    /// Why a container needs attention (faulted state, or running but unhealthy), or nil.
+    func containerIssueText(_ row: ContainerRow) -> String? {
+        SwitchboardFault.containerIssueText(state: row.state, running: row.running, unhealthy: composeHealth[row.id] == .unhealthy)
+    }
+
+    /// Column 01's All / Up / Issues / Ports filter, shared by stack and network groups.
+    func containerMatches(_ row: ContainerRow, filter: ContainerFilter) -> Bool {
+        switch filter {
+        case .all: true
+        case .up: row.running
+        case .issues: containerIssueText(row) != nil
+        case .ports: !row.portMappings.isEmpty
         }
     }
 
@@ -981,6 +1007,7 @@ struct SlowRefreshScope: OptionSet {
             machines: machines,
             builder: builderStatus,
             bundleSizes: bundleSizes,
+            machineSizes: machineSizes,
             imagesFreedByCleanup: imagesFreedByCleanup
         )
         return diskOverviewCoreMemo.get(for: key) {
@@ -993,6 +1020,7 @@ struct SlowRefreshScope: OptionSet {
                 machines: key.machines,
                 builder: key.builder,
                 bundleSizes: key.bundleSizes,
+                machineSizes: key.machineSizes,
                 hostDisk: nil,
                 imagesFreedByCleanup: key.imagesFreedByCleanup
             )
@@ -1169,7 +1197,7 @@ struct SlowRefreshScope: OptionSet {
             return .none
         case .container(let id):
             guard let c = containers.first(where: { $0.id == id }) else { return .idle }
-            if SwitchboardFault.containerCauseText(state: c.state) != nil { return .bad }
+            if containerIssueText(c) != nil { return .bad }
             return c.running ? .ok : .idle
         case .cluster(let name):
             guard let clu = clusters.first(where: { $0.name == name }) else { return .idle }
@@ -1621,6 +1649,7 @@ struct SlowRefreshScope: OptionSet {
             if diskUsage != nil { diskUsage = nil }
             if imagesFreedByCleanup != nil { imagesFreedByCleanup = nil }
             if !bundleSizes.isEmpty { bundleSizes = [:] }
+            if !machineSizes.isEmpty { machineSizes = [:] }
             if hostDisk != nil { hostDisk = nil }
             if !liveMetrics.isEmpty { liveMetrics = [:] }
             if !liveNetworkRates.isEmpty { liveNetworkRates = [:] }
@@ -2284,6 +2313,7 @@ struct SlowRefreshScope: OptionSet {
                 }.value
                 guard config == snap, engine.isRunning else { return }
                 if bundleSizes != scanned.bundleSizes { bundleSizes = scanned.bundleSizes }
+                if machineSizes != scanned.machineSizes { machineSizes = scanned.machineSizes }
                 if hostDisk != scanned.hostDisk { hostDisk = scanned.hostDisk }
                 lastBundleScan = Date()
                 lastBundleScanChangeCount = changeCount
@@ -2320,12 +2350,7 @@ struct SlowRefreshScope: OptionSet {
     }
 
     private func rebuildTopology() {
-        let next = TopologyGraph.build(
-            containers: containers,
-            markedAgentIDs: markedAgentIDs,
-            takenOverIDs: takenOverIDs,
-            snapshots: takeoverSnapshots
-        )
+        let next = TopologyGraph.build(containers: containers)
         if topology != next { topology = next }
     }
 

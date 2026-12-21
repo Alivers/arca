@@ -6,7 +6,8 @@ import ArcaCore
 // Compose stacks in the Switchboard: the `arca up` projects found by their labels, joined with their compose files.
 // Up, Restart and Down run the bundled `arca` command, so the app does exactly what the Terminal command does.
 
-/// When a compose file (and the `.env` beside it) was last read, and for which project name.
+/// When a compose file (with the `.env` beside it and the env files its services name) was last read, and for which
+/// project name.
 struct ComposeFileStamp: Equatable, Sendable {
     var modified: Date?
     var projectName: String?
@@ -36,6 +37,7 @@ struct ComposePlansKey: Equatable {
     let images: [ImageRow]
     let dnsDefaults: ContainerDNSDefaults
     let presets: [SizePreset]
+    let envTexts: [String: String]
 }
 
 extension Store {
@@ -60,13 +62,16 @@ extension Store {
     var composePlans: [String: ComposeStackPlan] {
         let stacks = composeStacks
         let key = ComposePlansKey(stacks: stacks, containers: containers, networks: networks, volumes: volumes, images: images,
-                                  dnsDefaults: dnsDefaults, presets: CLIDefaults.load().sizePresets)
+                                  dnsDefaults: dnsDefaults, presets: CLIDefaults.load().sizePresets, envTexts: composeEnvTexts)
         return composePlansMemo.get(for: key) {
             let state = ComposeState(containers: key.containers, networks: key.networks, volumes: key.volumes, images: key.images,
                                      dnsDefaults: key.dnsDefaults)
             var plans: [String: ComposeStackPlan] = [:]
             for stack in key.stacks {
-                if let plan = ComposeStackPlan.compute(stack, state: state, presets: key.presets) { plans[stack.name] = plan }
+                // An env file not read yet (or unreadable) falls back to reading it here, as `arca up` would.
+                let plan = ComposeStackPlan.compute(stack, state: state, presets: key.presets,
+                                                    envFileText: { key.envTexts[$0] ?? ComposePlanner.readText($0) })
+                if let plan { plans[stack.name] = plan }
             }
             return plans
         }
@@ -87,7 +92,7 @@ extension Store {
     func stackStatusKind(_ stack: ComposeStack) -> SBStatusKind {
         guard engine.isRunning, !stack.isDown else { return .idle }
         let rows = stack.containers
-        if rows.contains(where: { SwitchboardFault.containerCauseText(state: $0.state) != nil || composeHealth[$0.id] == .unhealthy }) {
+        if rows.contains(where: { containerIssueText($0) != nil }) {
             return .bad
         }
         // One-shot services (another service waits for them to complete) are done when they have exited.
@@ -139,9 +144,28 @@ extension Store {
     func setComposeRecents(_ list: [String]) {
         composeRecents = list
         UserDefaults.standard.set(list, forKey: Preference.composeRecents)
+        let names = composeRecentNames.filter { list.contains($0.key) }
+        if names != composeRecentNames { setComposeRecentNames(names) }
     }
 
-    /// Reads the compose files of every stack and remembered file again when they (or their `.env`) changed. Off main.
+    func setComposeRecentNames(_ names: [String: String]) {
+        composeRecentNames = names
+        UserDefaults.standard.set(names, forKey: Preference.composeRecentNames)
+    }
+
+    /// The project name to read a compose file under: the label of a stack that is up from it, else the `-p` name its
+    /// stack last ran under (nil: the file's own name).
+    func composeProjectName(forFile path: String) -> String? {
+        for row in containers {
+            guard let labels = row.details?.labels, labels[ComposeLabels.file] == path,
+                  let name = ComposeStacks.project(of: labels) else { continue }
+            return name
+        }
+        return composeRecentNames[path]
+    }
+
+    /// Reads the compose files of every stack and remembered file again when they, their `.env` or their services'
+    /// env files changed. Off main. A remembered file whose stack is down is read under the `-p` name it last ran under.
     func reloadComposeFiles(force: Bool = false) {
         guard !composeFilesReading else { return }
         var wanted: [String: String?] = [:]
@@ -149,41 +173,69 @@ extension Store {
             guard let labels = row.details?.labels, let file = labels[ComposeLabels.file], !file.isEmpty else { continue }
             if wanted[file] == nil { wanted[file] = .some(labels[ComposeLabels.project]) }
         }
-        for path in composeRecents where wanted[path] == nil { wanted[path] = .some(nil) }
+        for path in composeRecents where wanted[path] == nil { wanted[path] = .some(composeRecentNames[path]) }
         let paths = wanted
         let stamps = force ? [:] : composeFileStamps
         let known = Set(composeFiles.keys)
+        let envFiles = composeFiles.mapValues(Self.envFiles)
         composeFilesReading = true
         Task {
             let environment = ProcessInfo.processInfo.environment
-            let result = await Task.detached(priority: .utility) { () -> [String: (ComposeFileStamp, ComposeFileRead?)] in
-                var out: [String: (ComposeFileStamp, ComposeFileRead?)] = [:]
+            let result = await Task.detached(priority: .utility) { () -> [String: (ComposeFileStamp, ComposeFileRead, [String: String])] in
+                var out: [String: (ComposeFileStamp, ComposeFileRead, [String: String])] = [:]
                 for (path, projectName) in paths {
-                    let stamp = ComposeFileStamp(modified: Self.modified(path), projectName: projectName)
+                    let stamp = ComposeFileStamp(modified: Self.modified(path, envFiles: envFiles[path] ?? []), projectName: projectName)
                     if known.contains(path), stamps[path] == stamp { continue }
-                    out[path] = (stamp, ComposeFileRead.read(path: path, projectName: projectName, environment: environment))
+                    let read = ComposeFileRead.read(path: path, projectName: projectName, environment: environment)
+                    // Stamp with the env files this read names, so the next pass compares the same set.
+                    let names = Self.envFiles(read)
+                    let fresh = ComposeFileStamp(modified: Self.modified(path, envFiles: names), projectName: projectName)
+                    out[path] = (fresh, read, Self.readEnvTexts(names))
                 }
                 return out
             }.value
             composeFilesReading = false
             var files = composeFiles
-            for (path, (stamp, read)) in result {
+            var texts = composeEnvTexts
+            var names = composeRecentNames
+            for (path, (stamp, read, envTexts)) in result {
                 composeFileStamps[path] = stamp
-                if let read { files[path] = read }
+                files[path] = read
+                for name in Self.envFiles(read) { texts[name] = envTexts[name] }
+                // A stack up under another name than the file's own (`arca up -p custom`) keeps that name once down.
+                if let label = paths[path] ?? nil, let project = read.project, project.name == label {
+                    names[path] = project.ownName == label ? nil : label
+                }
             }
-            // Drop files no stack or remembered entry needs any more.
+            // Drop files no stack or remembered entry needs any more, and env files no read file names.
             for path in files.keys where paths[path] == nil { files[path] = nil; composeFileStamps[path] = nil }
+            let used = Set(files.values.flatMap(Self.envFiles))
+            texts = texts.filter { used.contains($0.key) }
             if files != composeFiles { composeFiles = files }
+            if texts != composeEnvTexts { composeEnvTexts = texts }
+            if names != composeRecentNames { setComposeRecentNames(names) }
         }
     }
 
-    /// The newest modification date of the file and the `.env` beside it (nil when the file is gone).
-    nonisolated static func modified(_ path: String) -> Date? {
+    /// The env files a read compose file's services name.
+    nonisolated static func envFiles(_ read: ComposeFileRead) -> [String] {
+        Array(Set(read.project?.services.flatMap(\.envFiles) ?? [])).sorted()
+    }
+
+    nonisolated static func readEnvTexts(_ paths: [String]) -> [String: String] {
+        var texts: [String: String] = [:]
+        for path in paths { texts[path] = ComposePlanner.readText(path) }
+        return texts
+    }
+
+    /// The newest modification date of the file, the `.env` beside it and the given env files (nil when the file is gone).
+    /// A missing env file counts as distant past, so creating it counts as a change.
+    nonisolated static func modified(_ path: String, envFiles: [String] = []) -> Date? {
         let fm = FileManager.default
         guard let date = (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date else { return nil }
         let env = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(".env").path
-        let envDate = (try? fm.attributesOfItem(atPath: env))?[.modificationDate] as? Date
-        return max(date, envDate ?? .distantPast)
+        let others = ([env] + envFiles).map { (try? fm.attributesOfItem(atPath: $0))?[.modificationDate] as? Date ?? .distantPast }
+        return ([date] + others).max()
     }
 
     // MARK: Health
@@ -301,6 +353,7 @@ extension Store {
     func forgetStack(_ stack: ComposeStack) {
         guard stack.isDown, let file = stack.file else { return }
         setComposeRecents(composeRecents.filter { $0 != file })
+        if composeRecentNames[file] != nil { setComposeRecentNames(composeRecentNames.filter { $0.key != file }) }
         composeFiles[file] = nil
         composeFileStamps[file] = nil
         observeInventory(SwitchboardInventory(stacks: Set(composeStacks.map(\.name))))
@@ -310,9 +363,13 @@ extension Store {
     func addComposeFile(_ path: String) {
         setComposeRecents(ComposeRecents.adding(path, to: composeRecents))
         composeFileStamps[path] = nil
-        let read = ComposeFileRead.read(path: path, projectName: nil, environment: ProcessInfo.processInfo.environment)
+        // Under the name its stack runs (or last ran) under, the way the next reload reads it.
+        let projectName = composeProjectName(forFile: path)
+        let read = ComposeFileRead.read(path: path, projectName: projectName, environment: ProcessInfo.processInfo.environment)
         composeFiles[path] = read
-        composeFileStamps[path] = ComposeFileStamp(modified: Self.modified(path), projectName: nil)
+        let envFiles = Self.envFiles(read)
+        for (name, text) in Self.readEnvTexts(envFiles) { composeEnvTexts[name] = text }
+        composeFileStamps[path] = ComposeFileStamp(modified: Self.modified(path, envFiles: envFiles), projectName: projectName)
         observeInventory(SwitchboardInventory(stacks: Set(composeStacks.map(\.name))))
         switch read {
         case .loaded(let project):

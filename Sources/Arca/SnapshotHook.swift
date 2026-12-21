@@ -44,6 +44,7 @@ struct SnapshotSamplePayload {
     var dnsDomains: [DNSDomainRecord]
     var diskUsage: SystemDiskUsage
     var bundleSizes: [String: Int64] = [:]
+    var machineSizes: [String: Int64] = [:]
     var hostDisk: HostDiskCapacity? = nil
     var liveMetrics: [String: ContainerMetricSample]
     var liveNetworkRates: [String: LiveNetworkRate]
@@ -301,8 +302,8 @@ enum SnapshotSampleData {
             "cluster-dev": 480_000_000,
             "cluster-dev-worker-1": 310_000_000,
             "cluster-dev-worker-2": 210_000_000,
-            "ubuntu-dev": 190_000_000,
-            "fedora-arm": 110_000_000,
+            // The running machine's container bundle; a stopped machine has none (it is removed when it stops).
+            "ubuntu-dev-3f9a1c": 190_000_000,
             "shop-web": 41_000_000,
             "shop-api": 88_000_000,
             "shop-worker": 52_000_000,
@@ -399,6 +400,7 @@ enum SnapshotSampleData {
             dnsDomains: [DNSDomainRecord(domain: "container.local")],
             diskUsage: disk,
             bundleSizes: bundleSizes,
+            machineSizes: ["ubuntu-dev": 6_400_000_000, "fedora-arm": 2_100_000_000],
             hostDisk: hostDisk,
             liveMetrics: metrics,
             liveNetworkRates: netRates,
