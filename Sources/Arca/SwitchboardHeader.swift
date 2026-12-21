@@ -300,6 +300,44 @@ private final class ToolbarSearchFieldCell: NSSearchFieldCell {
         ToolbarSearchField.cancelButtonRect(in: rect)
     }
 
+    override func titleRect(forBounds rect: NSRect) -> NSRect {
+        ToolbarSearchField.textRect(in: rect, font: font)
+    }
+
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        ToolbarSearchField.textRect(in: rect, font: font)
+    }
+
+    // A borderless search cell hands the field editor the whole cell frame, so the text (and the placeholder,
+    // which the field editor draws while focused) would start under the magnifier at the top edge.
+    override func edit(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, event: NSEvent?) {
+        super.edit(withFrame: rect, in: controlView, editor: textObj, delegate: delegate, event: event)
+        Self.place(textObj, in: rect, font: font)
+    }
+
+    override func select(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, start selStart: Int, length selLength: Int) {
+        super.select(withFrame: rect, in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
+        Self.place(textObj, in: rect, font: font)
+    }
+
+    override func resetCursorRect(_ cellFrame: NSRect, in controlView: NSView) {
+        super.resetCursorRect(cellFrame, in: controlView)
+        if let editor = (controlView as? NSControl)?.currentEditor() {
+            Self.place(editor, in: cellFrame, font: font)
+        }
+    }
+
+    /// Moves the field editor onto the text line. AppKit wraps it in a clip view, so the clip view is what moves.
+    private static func place(_ editor: NSText, in cellFrame: NSRect, font: NSFont?) {
+        let target = ToolbarSearchField.textRect(in: cellFrame, font: font)
+        if let clip = editor.superview as? NSClipView, clip.superview != nil {
+            if clip.frame != target { clip.frame = target }
+            if editor.frame.origin != .zero { editor.setFrameOrigin(.zero) }
+        } else if editor.frame != target {
+            editor.frame = target
+        }
+    }
+
     override func focusRingMaskBounds(forFrame cellFrame: NSRect, in controlView: NSView) -> NSRect {
         cellFrame
     }
