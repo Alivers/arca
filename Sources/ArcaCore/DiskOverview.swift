@@ -20,12 +20,13 @@ public struct HostDiskCapacity: Equatable, Sendable {
     public var usedBytes: Int64 { max(0, totalBytes - availableBytes) }
 }
 
-/// Off-main filesystem scan of `<appRoot>/containers/*` bundle sizes, `<appRoot>/machines/*` Linux machine disks and
-/// host volume capacity.
+/// Off-main filesystem scan of `<appRoot>/containers/*` bundle sizes, Linux machine disks
+/// (`DiskStorageScanner.machinesPath`) and host volume capacity.
 public struct DiskStorageSnapshot: Equatable, Sendable {
     public var bundleSizes: [String: Int64]
-    /// Allocated bytes of each Linux machine's own folder (`<appRoot>/machines/<name>`: its `rootfs.ext4` disk, config
-    /// and logs), by machine name. A running machine also has a container bundle `<name>-<6 hex>` in `bundleSizes`.
+    /// Allocated bytes of each Linux machine's own folder (`<appRoot>/plugin-state/machine-apiserver/machines/<name>`:
+    /// its `rootfs.ext4` disk, config and logs), by machine name. A running machine also has a container bundle
+    /// `<name>-<6 hex>` in `bundleSizes`.
     public var machineSizes: [String: Int64]
     public var hostDisk: HostDiskCapacity?
 
@@ -36,12 +37,17 @@ public struct DiskStorageSnapshot: Equatable, Sendable {
     }
 }
 
-/// Walks `<appRoot>/containers/*` and `<appRoot>/machines/*` off the main thread to read real allocated sizes and
-/// host disk capacity.
+/// Walks `<appRoot>/containers/*` and the machine service's `machines/*` off the main thread to read real allocated
+/// sizes and host disk capacity.
 public enum DiskStorageScanner {
+    /// Where Apple Container 1.8.0 keeps Linux machines, relative to the app root: the machine API server is a plugin and
+    /// its `MachinesService` roots at `PluginStateRoot(plugin: "machine-apiserver")`, i.e. `<appRoot>/plugin-state/
+    /// machine-apiserver`, with one folder per machine under `machines/`.
+    public static let machinesPath = "plugin-state/machine-apiserver/machines"
+
     /// Reads allocated sizes of every bundle directory under `<appRoot>/containers` and every machine folder under
-    /// `<appRoot>/machines`, and the free/total capacity of the volume holding `appRoot`. Safe to call from a detached
-    /// utility task.
+    /// `<appRoot>/plugin-state/machine-apiserver/machines`, and the free/total capacity of the volume holding `appRoot`.
+    /// Safe to call from a detached utility task.
     public static func scan(appRoot: String) -> DiskStorageSnapshot {
         let trimmed = appRoot.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return DiskStorageSnapshot() }
@@ -50,7 +56,7 @@ public enum DiskStorageScanner {
         let host = hostDiskCapacity(for: rootURL)
         let containersURL = rootURL.appendingPathComponent("containers", isDirectory: true)
         let sizes = scanBundleDirectory(containersURL)
-        let machines = scanBundleDirectory(rootURL.appendingPathComponent("machines", isDirectory: true))
+        let machines = scanBundleDirectory(rootURL.appendingPathComponent(machinesPath, isDirectory: true))
         return DiskStorageSnapshot(bundleSizes: sizes, machineSizes: machines, hostDisk: host)
     }
 
@@ -648,9 +654,9 @@ public struct DiskOverview: Equatable, Sendable {
                 ))
             }
         }
-        // A Linux machine is its folder under `<appRoot>/machines/<name>` (the `rootfs.ext4` disk) plus, while it runs,
-        // the container bundle `<name>-<6 hex>` the machine service boots it in. Folders of machines the list doesn't
-        // name (it failed, or the machine service isn't up) still count.
+        // A Linux machine is its folder under `<appRoot>/plugin-state/machine-apiserver/machines/<name>` (the `rootfs.ext4`
+        // disk) plus, while it runs, the container bundle `<name>-<6 hex>` the machine service boots it in. Folders of
+        // machines the list doesn't name (it failed, or the machine service isn't up) still count.
         var machineStates: [String: String] = [:]
         for machine in machines { machineStates[machine.name] = machineStates[machine.name] ?? machine.state.lowercased() }
         for name in machineSizes.keys where machineStates[name] == nil { machineStates[name] = "" }

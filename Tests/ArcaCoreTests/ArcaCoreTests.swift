@@ -4346,7 +4346,7 @@ final class ArcaCoreTests {
         XCTAssertNil(overview.wholeCategoryArguments(for: .machinesAndNodes))
         XCTAssertNil(overview.selectedDeleteArguments(in: .machinesAndNodes, selectedIDs: ["dev-k8s-worker-1", "ubuntu-dev"]))
 
-        // A machine's disk lives in `<appRoot>/machines/<name>`; while it runs, its container bundle is `<name>-<6 hex>`.
+        // A machine's disk lives in `<appRoot>/plugin-state/machine-apiserver/machines/<name>`; while it runs, its container bundle is `<name>-<6 hex>`.
         XCTAssertEqual(DiskOverview.machineName(ofBundle: "ubuntu-dev-3f9a1c"), "ubuntu-dev")
         XCTAssertNil(DiskOverview.machineName(ofBundle: "ubuntu-dev"))
         XCTAssertNil(DiskOverview.machineName(ofBundle: "vm-a1b2c3d4"))
@@ -4368,7 +4368,7 @@ final class ArcaCoreTests {
         // The scanner reads both folders.
         let scanRoot = FileManager.default.temporaryDirectory.appendingPathComponent("arca-scan-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: scanRoot) }
-        for folder in ["containers/web", "machines/ubuntu-dev"] {
+        for folder in ["containers/web", "\(DiskStorageScanner.machinesPath)/ubuntu-dev", "machines/stray"] {
             let dir = scanRoot.appendingPathComponent(folder)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try Data(repeating: 1, count: 64 * 1024).write(to: dir.appendingPathComponent("disk.img"))

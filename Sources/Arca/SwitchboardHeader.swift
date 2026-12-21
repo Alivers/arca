@@ -1437,7 +1437,7 @@ enum CommandDropdownSearch {
                 ?? matches([c.name, c.image, c.state, c.ports, nets, ips, "ctr"])
             if hit {
                 let firstPort = c.portMappings.first(where: { $0.url != nil })
-                let bad = SwitchboardFault.isFaultedState(c.state)
+                let bad = store.containerIssueText(c) != nil
                 hits.append(ResourceHit(
                     id: .container(c.id),
                     icon: .container,

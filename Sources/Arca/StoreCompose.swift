@@ -9,7 +9,9 @@ import ArcaCore
 /// When a compose file (with the `.env` beside it and the env files its services name) was last read, and for which
 /// project name.
 struct ComposeFileStamp: Equatable, Sendable {
-    var modified: Date?
+    /// The modification date of each of those files, compose file first (nil: missing). Kept per file rather than the
+    /// newest one, so deleting an env file or moving an older copy into place also counts as a change.
+    var modified: [Date?]
     var projectName: String?
 }
 
@@ -228,14 +230,12 @@ extension Store {
         return texts
     }
 
-    /// The newest modification date of the file, the `.env` beside it and the given env files (nil when the file is gone).
-    /// A missing env file counts as distant past, so creating it counts as a change.
-    nonisolated static func modified(_ path: String, envFiles: [String] = []) -> Date? {
+    /// The modification dates of the file, the `.env` beside it and the given env files, in that order (nil for a missing
+    /// one), so creating, editing or deleting any of them counts as a change.
+    nonisolated static func modified(_ path: String, envFiles: [String] = []) -> [Date?] {
         let fm = FileManager.default
-        guard let date = (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date else { return nil }
         let env = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(".env").path
-        let others = ([env] + envFiles).map { (try? fm.attributesOfItem(atPath: $0))?[.modificationDate] as? Date ?? .distantPast }
-        return ([date] + others).max()
+        return ([path, env] + envFiles).map { (try? fm.attributesOfItem(atPath: $0))?[.modificationDate] as? Date }
     }
 
     // MARK: Health
