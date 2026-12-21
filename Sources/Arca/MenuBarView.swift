@@ -152,6 +152,10 @@ struct MenuBarLabel: View {
             // A read without a CPU baseline keeps the previous value rather than flashing a dash.
             if row.cpuUtilization == nil, carriesCPU { row.cpuUtilization = stats[row.id]?.cpuUtilization }
             nextStats[row.id] = row
+            if counters[row.id] == nil, let seeded = store.liveNetworkRates[row.id] {
+                // First read of an opening: the stats loop's last 10 s rate until two of these reads give one.
+                nextRates[row.id] = seeded
+            }
             if let previous = counters[row.id] {
                 let interval = now.timeIntervalSince(previous.at)
                 nextRates[row.id] = LiveNetworkRate(
@@ -229,9 +233,7 @@ private struct MenuBarHeader: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(nsImage: ArcaMark.menuBarImage(colour: true))
-                .renderingMode(.original)
-                .accessibilityHidden(true)
+            ArcaMarkView()
             VStack(alignment: .leading, spacing: 1) {
                 Text("Arca").font(SBFont.nameBold).foregroundStyle(Color.sbInk)
                 HStack(spacing: 5) {

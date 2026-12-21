@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import CoreGraphics
 
 /// Arca's mark in the menu bar: the app icon's "A" shelter with the container box as its crossbar
@@ -31,6 +32,8 @@ enum ArcaMark {
             return true
         }
         image.isTemplate = !colour
+        // Draw on every display so the dynamic colours resolve against the appearance it draws in, never a cached one.
+        image.cacheMode = .never
         image.accessibilityDescription = "Arca"
         cache[key] = image
         return image
@@ -51,12 +54,12 @@ enum ArcaMark {
     private static let centre: CGFloat = 9
     private static let box = CGRect(x: centre - 2.5, y: 8.3, width: 5, height: 5)
     private static let boxCorner: CGFloat = 1.2
-    private static var boxPath: CGPath {
+    static var boxPath: CGPath {
         CGPath(roundedRect: box, cornerWidth: boxCorner, cornerHeight: boxCorner, transform: nil)
     }
 
     /// The "A" with room cut out around the box.
-    private static func framePath(gap: CGFloat) -> CGPath {
+    static func framePath(gap: CGFloat) -> CGPath {
         let top: CGFloat = 1.5, bottom: CGFloat = 16.5, halfWidth: CGFloat = 7.4, leg: CGFloat = 3.1
         // The inner edges run parallel to the outer ones, `leg` points further in.
         let innerApex = top + leg * (bottom - top) / halfWidth
@@ -85,5 +88,18 @@ enum ArcaMark {
         }
         path.closeSubpath()
         return path
+    }
+}
+
+/// The mark inside Arca's own views (the menu bar panel's header), drawn as SwiftUI shapes in `sbInk` and `sbAccent`,
+/// so it follows the view's appearance like any other ink.
+struct ArcaMarkView: View {
+    var body: some View {
+        ZStack {
+            Path(ArcaMark.framePath(gap: 0.6)).fill(Color.sbInk)
+            Path(ArcaMark.boxPath).fill(Color.sbAccent)
+        }
+        .frame(width: 18, height: 18)
+        .accessibilityHidden(true)
     }
 }
