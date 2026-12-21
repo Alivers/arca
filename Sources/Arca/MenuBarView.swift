@@ -32,6 +32,9 @@ struct MenuBarPanel: View {
             MenuBarFooter()
         }
         .frame(width: 348)
+        // Opaque Crisp surface, like the Deck's chrome: the panel's own glass picked up the wallpaper behind the
+        // header and totals and drifted off the palette.
+        .background(Color.sbWell)
         .background(MenuBarWindowReader { window in live.attach(to: window, store: store) })
         .onAppear { store.onOpenMainWindow = { openWindow(id: "main") } }
     }
@@ -480,7 +483,6 @@ private struct MenuBarContainerRow: View {
                     .foregroundStyle(issue != nil ? Color.sbBad : (store.composeHealth[container.id] == .starting ? Color.sbWarn : Color.sbInk2))
                     .lineLimit(1).truncationMode(.middle)
             }
-            .help(container.name)
             Spacer(minLength: 6)
             // The numbers stay while the pointer is on the row; the actions take the port plug's place.
             if container.running, let stats {
