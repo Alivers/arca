@@ -94,7 +94,7 @@ public struct XPCStatsDeltaTracker: Equatable, Sendable {
     public init() {}
 
     /// Minimum interval between consecutive samples before updating the CPU delta baseline.
-    /// Prevents noisy spikes when the 10 s background loop and the ~1.5 s Live loop overlap within milliseconds.
+    /// Prevents noisy spikes when the 1 s history loop and the ~1.5 s Live loop overlap within milliseconds.
     public static let defaultMinInterval: TimeInterval = 0.25
 
     /// Derives fractional core utilization (`1.0` = 100% = 1 fully busy core) from two cumulative microsecond readings.
@@ -152,6 +152,24 @@ public struct XPCStatsDeltaTracker: Equatable, Sendable {
 
     /// Seeds a baseline for `id` (e.g. giving `.live` a read-only copy of `.history`'s latest baseline).
     public mutating func seedBaseline(for id: String, baseline: Baseline) {
+        baselines[id] = baseline
+    }
+
+    /// Every consumer but `.history` may borrow `.history`'s baseline (`adoptNewer`).
+    public static func borrowing(_ consumer: StatsConsumer) -> Bool { consumer != .history }
+
+    /// A consumer whose own baseline is this old has paused (Live closed, a recording ended or its reads failed):
+    /// Live reads every ~1.5 s and recordings at most every 9 s while they run.
+    public static let pausedAfter: TimeInterval = 12
+
+    /// Takes `baseline` for `id` when there is none yet, or when the one kept is from a pause (older than
+    /// `pausedAfter` at `now`) and `baseline` is newer, so the first delta after a pause covers only the time since
+    /// `.history`'s last reading. A consumer that is reading on its own keeps its baseline: taking a newer one mid-stream would leave
+    /// the time between its own last reading and the borrowed one out of every value it reports.
+    public mutating func adoptNewer(_ baseline: Baseline?, for id: String, now: Date) {
+        guard let baseline else { return }
+        if let own = baselines[id],
+           own.timestamp >= baseline.timestamp || now.timeIntervalSince(own.timestamp) < Self.pausedAfter { return }
         baselines[id] = baseline
     }
 

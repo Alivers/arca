@@ -123,7 +123,7 @@ public struct ResourceAlertEvaluation: Equatable, Sendable {
     }
 }
 
-/// Pure, cross-platform resource alert engine evaluated alongside `ResourceEventDetector` on existing 10 s stats
+/// Pure, cross-platform resource alert engine evaluated alongside `ResourceEventDetector` on a stats batch every 10 s
 /// batches and container list refreshes (zero extra polling).
 public struct ResourceAlertEngine: Sendable {
     private struct AlertKey: Hashable {
@@ -306,7 +306,7 @@ public struct ResourceAlertEngine: Sendable {
         )
     }
 
-    /// Evaluates one 10 s stats batch for sustained CPU high and Memory high alerts (with hysteresis and cooldown).
+    /// Evaluates one stats batch (one every 10 s) for sustained CPU high and Memory high alerts (with hysteresis and cooldown).
     public mutating func evaluateStats(
         _ rows: [ContainerStats],
         containers: [ContainerRow],
