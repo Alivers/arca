@@ -281,10 +281,11 @@ extension Store {
 
     func confirmStackDown(_ stack: ComposeStack) {
         let made = stack.networks.filter { !$0.external }
-        let file = stack.file.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "its compose file"
+        // Up needs a readable compose file (`stackUp`), so only promise it when there is one.
+        let file = stack.project == nil ? nil : stack.file.map { URL(fileURLWithPath: $0).lastPathComponent }
         confirm(
             title: "Take \(stack.name) down?",
-            message: "Volumes stay. Up starts it again from \(file).",
+            message: "Volumes stay." + (file.map { " Up starts it again from \($0)." } ?? ""),
             groups: [
                 ConfirmGroup("Containers deleted", stack.containers.map { .container($0.name, $0.running ? "running" : $0.state) }),
                 ConfirmGroup("Networks deleted", made.map { .network($0.name, $0.subnet.isEmpty ? nil : $0.subnet) })

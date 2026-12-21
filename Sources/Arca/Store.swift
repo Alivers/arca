@@ -2631,7 +2631,8 @@ struct SlowRefreshScope: OptionSet {
         alertEngine.markArcaIssuedStop(containerID: container.id)
         xpcExitWaiter?.cancelWait(for: container.id)
         let snapshot = config
-        run("Delete \(container.name)", subject: container.id, cliPreview: "container delete \(Command.quote(container.id))", target: .container(container.id)) { [self] job in
+        let preview = (container.running ? "container stop \(Command.quote(container.id)) && " : "") + "container delete \(Command.quote(container.id))"
+        run("Delete \(container.name)", subject: container.id, cliPreview: preview, target: .container(container.id)) { [self] job in
             if container.running { try await stream(snapshot.nativeCommand(["stop", container.id]), into: job, timeout: 120) }
             try await stream(snapshot.nativeCommand(["delete", container.id]), into: job, timeout: 120)
         }
@@ -2712,8 +2713,10 @@ struct SlowRefreshScope: OptionSet {
     func tag(_ image: ImageRow, as target: String) {
         perform("Tag \(target)", command: config.nativeCommand(["image", "tag", image.reference, target]), subject: "image " + target, target: .image(target))
     }
+    /// `image push` as Push runs it and its confirmation shows it.
+    static func pushArguments(_ reference: String) -> [String] { ["image", "push", "--progress", "plain", reference] }
     func push(_ image: ImageRow) {
-        perform("Push \(image.reference)", command: config.nativeCommand(["image", "push", "--progress", "plain", image.reference]), subject: "image " + image.reference, timeout: 3600, target: .image(image.reference))
+        perform("Push \(image.reference)", command: config.nativeCommand(Self.pushArguments(image.reference)), subject: "image " + image.reference, timeout: 3600, target: .image(image.reference))
     }
     func save(_ images: [ImageRow]) {
         let panel = NSSavePanel(); panel.title = "Save images as archive"

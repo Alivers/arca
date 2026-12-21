@@ -132,7 +132,7 @@ extension Store {
             title: "Push image?",
             message: "Uploads it to \(registry).",
             items: [.image(image.reference, image.size)],
-            commands: [Self.cli(["image", "push", image.reference])],
+            commands: [Self.cli(Self.pushArguments(image.reference))],
             confirmTitle: "Push",
             destructive: false
         ) { self.push(image) }
