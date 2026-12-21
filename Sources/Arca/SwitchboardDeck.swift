@@ -330,7 +330,6 @@ private struct PinnedTabItem: View {
 
 private struct ResourceDeckContent: View {
     @Environment(Store.self) private var store
-    @ViewState<Bool> private var confirmRemove = false
 
     private var availableSubTabs: [DeckSubTab] {
         store.activeTarget.supportedDeckTabs
@@ -386,7 +385,6 @@ private struct ResourceDeckContent: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onChange(of: store.activeTarget) { _, _ in confirmRemove = false }
     }
 
     private func resourceActionBar(target: SwitchboardResourceID) -> some View {
@@ -461,16 +459,9 @@ private struct ResourceDeckContent: View {
                     .buttonStyle(SBButtonStyle(tone: (!c.running && !bad) ? .primary : .normal, compact: true))
                     .disabled(busy)
 
-                    if confirmRemove {
-                        inlineConfirm(label: "Remove \(c.name)?") {
-                            confirmRemove = false
-                            store.delete(c)
-                        }
-                    } else {
-                        Button("Remove") { confirmRemove = true }
-                            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                            .disabled(busy)
-                    }
+                    Button("Delete") { store.confirmDelete(c) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .disabled(busy)
                 }
             case .clusterNode(let cluName, _):
                 // Strictly Apple Container 1.8.0: NO node start/stop/restart/delete.
@@ -483,16 +474,9 @@ private struct ResourceDeckContent: View {
                 Button("Write kubeconfig") { store.writeKubeconfig(cluster: name) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     .disabled(busy)
-                if confirmRemove {
-                    inlineConfirm(label: "Delete \(name)?") {
-                        confirmRemove = false
-                        store.deleteCluster(name)
-                    }
-                } else {
-                    Button("Delete") { confirmRemove = true }
-                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                        .disabled(busy)
-                }
+                Button("Delete") { store.confirmDeleteCluster(name) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .disabled(busy)
             case .machine(let name):
                 if let vm = store.machines.first(where: { $0.name == name }) {
                     let busy = store.isBusy("machine " + name)
@@ -509,38 +493,22 @@ private struct ResourceDeckContent: View {
                         .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
                     Button("Tag") { store.present(.tag(img)) }
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                    if confirmRemove {
-                        inlineConfirm(label: "Delete image?") {
-                            confirmRemove = false
-                            store.delete(img)
-                        }
-                    } else {
-                        Button("Delete") { confirmRemove = true }
-                            .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                            .disabled(busy)
-                    }
+                    Button("Delete") { store.confirmDelete(img) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .disabled(busy)
                 }
             case .unusedImages:
                 let pruneBusy = store.isBusy("prune-images") || store.isBusy("prune-all")
-                Button("Prune all unused") {
-                    store.confirm(title: "Prune all unused images?", message: "Runs container image prune --all. Active images stay protected. This also removes Apple Container's hidden init image (and the builder image if no builder exists); they are downloaded again the next time a container or build starts.", confirmTitle: "Prune images", destructive: true) {
-                        store.pruneImages(all: true)
-                    }
-                }
+                Button("Remove all unused") { store.confirmRemoveUnusedImages() }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 .disabled(store.imageCatalog.unused.isEmpty || pruneBusy || !store.engine.isRunning)
             case .volume(let name):
                 let busy = store.isBusy("volume " + name)
-                if confirmRemove {
-                    inlineConfirm(label: "Delete \(name)?") {
-                        confirmRemove = false
-                        store.deleteVolume(name)
-                    }
-                } else {
-                    Button("Delete volume") { confirmRemove = true }
-                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                        .disabled(busy)
-                }
+                let mounted = store.volumeSummaries.first { $0.volume.name == name }?.isMounted == true
+                Button("Delete volume") { store.confirmDeleteVolume(name) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .disabled(busy || mounted)
+                    .help(mounted ? "Mounted volumes can't be deleted" : "")
             case .engine:
                 Button("Engine & DNS") { store.present(.engine) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
@@ -592,21 +560,6 @@ private struct ResourceDeckContent: View {
         .fixedSize()
     }
 
-    private func inlineConfirm(label: String, action: @escaping () -> Void) -> some View {
-        HStack(spacing: 5) {
-            Text(label).font(SBFont.secondaryMedium).foregroundStyle(Color.sbInk)
-            Button("Cancel") { confirmRemove = false }
-                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-            // Inline confirms are all destructive (remove/delete), so they stay neutral; blue is for safe "go" actions.
-            Button("Confirm", action: action)
-                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-        }
-        .padding(.horizontal, 6).padding(.vertical, 2)
-        .background(Color.sbControlFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.sbBorder, lineWidth: 1)
-        }
-    }
 
     private func stateColor(for status: SBStatusKind) -> Color {
         switch status {
@@ -846,7 +799,7 @@ private struct DeckLogsAndExecSplit: View {
     }
 
     private var logCommandPreview: String {
-        guard let args = logCommandArgs else { return "no live log stream for \(target.code)" }
+        guard let args = logCommandArgs else { return "no live log stream" }
         return "container " + args.map(Command.quote).joined(separator: " ")
     }
 
@@ -910,12 +863,12 @@ private struct DeckLogsAndExecSplit: View {
                         .accessibilityLabel("Copy latest output")
                     }
                 } else {
-                    Text("$").font(SBFont.monoSmallMedium).foregroundStyle(Color.sbAccent)
-                    Text(logCommandPreview)
-                        .font(SBFont.monoSmall)
-                        .foregroundStyle(Color.sbInk2)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    if logCommandArgs == nil {
+                        Text("No live log stream")
+                            .font(SBFont.secondary)
+                            .foregroundStyle(Color.sbInk2)
+                            .lineLimit(1)
+                    }
                     Spacer(minLength: 4)
                     if !entries.isEmpty {
                         Button("Command output") { store.deckExecOutputTarget = target }
@@ -940,7 +893,7 @@ private struct DeckLogsAndExecSplit: View {
                     .sbFocusRing(filterFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     Button(followLogs ? "FOLLOW" : "TAIL") { followLogs.toggle() }
                         .buttonStyle(SBButtonStyle(tone: followLogs ? .primary : .normal, compact: true))
-                        .help("Toggle streaming follow (--follow)")
+                        .help((followLogs ? "Following new lines. " : "Showing the last lines. ") + "$ " + logCommandPreview)
                         .disabled(!store.engine.isRunning)
                     Button { reloadToken += 1 } label: { Image(systemName: "arrow.clockwise").font(.system(size: 11)) }
                         .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
@@ -1528,13 +1481,12 @@ private struct DeckOverviewPane: View {
             ]
         case .registry:
             if store.registries.isEmpty {
-                return [("logins", "None configured", .sbInk2), ("cli", "container registry login <host>", .sbAccent)]
+                return [("logins", "None configured", .sbInk2)]
             }
             return store.registries.map { ($0.hostname, $0.username.isEmpty ? "authenticated" : $0.username, .sbInk) }
         default:
             return [
-                ("platform", "linux/arm64 (Apple Container \(store.installedVersion ?? ReleaseVersion.minimumSupported))", .sbInk2),
-                ("inspect", inspectCommandString(for: target), .sbAccent)
+                ("platform", "linux/arm64 (Apple Container \(store.installedVersion ?? ReleaseVersion.minimumSupported))", .sbInk2)
             ]
         }
     }
@@ -1999,12 +1951,6 @@ private struct DeckFilesPane: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("$ container copy <id>:<path> ./ · browsed via ls -1Ap on running containers")
-                        .font(SBFont.monoSmall)
-                        .foregroundStyle(Color.sbInk2)
-                        .padding(.bottom, 4)
-                        .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
-
                     switch target {
                     case .engine, .dns:
                         let cfg = ContainerDNSDefaults.configFile()
@@ -2144,11 +2090,6 @@ private struct DeckInspectPane: View {
         let current = Self.resolved(currentMatch, count: matches.count)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("$ " + inspectCommandString(for: target))
-                    .font(SBFont.monoSmall)
-                    .foregroundStyle(Color.sbInk2)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
                 Spacer()
                 if isContainer {
                     SBSegmentedGroup {
@@ -2162,6 +2103,7 @@ private struct DeckInspectPane: View {
                     store.showToast("Copied JSON for \(store.displayName(for: target))")
                 }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .help("$ " + inspectCommandString(for: target))
             }
             .padding(.horizontal, 12)
             .frame(height: 28)
@@ -2369,7 +2311,7 @@ private struct ChangesDeckContent: View {
                     Text("No changes recorded since \(store.lastVisitTimeLabel)")
                         .font(SBFont.bodyMedium)
                         .foregroundStyle(Color.sbInk)
-                    Text("Container starts, stops, builds, pulls, prunes, and runtime state transitions appear here with their exact CLI commands.")
+                    Text("Starts, stops, builds, pulls, cleanups and state changes appear here; what Arca ran shows its command.")
                         .font(SBFont.secondary)
                         .foregroundStyle(Color.sbInk2)
                 }
@@ -2440,11 +2382,15 @@ private struct ChangesDeckContent: View {
                 .foregroundStyle(Color.sbInk)
                 .lineLimit(1)
                 .frame(maxWidth: 280, alignment: .leading)
-            Text("$ " + ev.cliCommand)
-                .font(SBFont.monoSmall)
-                .foregroundStyle(Color.sbInk2)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            // Only commands Arca ran: a state change seen in a list read has no command behind it.
+            if ev.jobID != nil, !ev.cliCommand.isEmpty {
+                Text("$ " + ev.cliCommand)
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help("$ " + ev.cliCommand)
+            }
             Spacer(minLength: 4)
             if let jobID = ev.jobID, let job = store.jobs.first(where: { $0.id == jobID }) {
                 Button("Output") { store.present(.output(job)) }

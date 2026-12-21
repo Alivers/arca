@@ -52,14 +52,51 @@ enum SheetRoute: Identifiable {
     }
 }
 
-/// Unified in-window confirmation prompt rendered over the Switchboard window.
+/// Unified in-window confirmation shown as a sheet over the Switchboard window (`ConfirmationSheet`):
+/// a short title, the affected items one per line, one short consequence line, and the exact command in small type.
 struct ConfirmationRequest: Identifiable {
     let id = UUID()
     let title: String
+    /// One short line under the list: what happens or what it frees. Empty for none.
     let message: String
+    let groups: [ConfirmGroup]
+    /// Exact command lines, shown last in small monospaced type.
+    let commands: [String]
     let confirmTitle: String
     let destructive: Bool
     let action: @MainActor () -> Void
+}
+
+/// A titled run of affected items in a confirmation (the title is left out when the dialog has one group).
+struct ConfirmGroup: Identifiable {
+    let id = UUID()
+    var title: String? = nil
+    var items: [ConfirmItem]
+
+    init(_ title: String? = nil, _ items: [ConfirmItem]) {
+        self.title = title
+        self.items = items
+    }
+}
+
+/// One affected item: its name, an optional right-aligned detail (size, state), and a kind symbol.
+struct ConfirmItem: Identifiable {
+    let id = UUID()
+    let name: String
+    var detail: String? = nil
+    var symbol: String = "circle"
+    var monospaced: Bool = false
+
+    static func container(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "shippingbox") }
+    static func image(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "square.stack.3d.up") }
+    static func volume(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "externaldrive") }
+    static func network(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "network") }
+    static func cluster(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "hexagon") }
+    static func machine(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "desktopcomputer") }
+    static func builder(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "hammer") }
+    static func engine(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "cpu") }
+    static func registry(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "key") }
+    static func command(_ line: String) -> ConfirmItem { .init(name: line, symbol: "terminal", monospaced: true) }
 }
 
 /// Filter segments for Column 01 (Networks & Containers).
@@ -320,6 +357,8 @@ struct SlowRefreshScope: OptionSet {
     private(set) var containerResourceDefaults = ContainerResourceDefaults.Values()
     private(set) var systemStatus: SystemStatusInfo?
     private(set) var diskUsage: SystemDiskUsage?
+    /// Bytes "Remove all unused images" frees, from the images service (`XPCImageReclaimReader`); nil uses `system df`'s figure.
+    private(set) var imagesFreedByCleanup: Int64?
     private(set) var bundleSizes: [String: Int64] = [:]
     private(set) var hostDisk: HostDiskCapacity?
     private(set) var liveMetrics: [String: ContainerMetricSample] = [:]
@@ -576,6 +615,7 @@ struct SlowRefreshScope: OptionSet {
         let machines: [MachineRecord]
         let builder: BuilderStatus?
         let bundleSizes: [String: Int64]
+        let imagesFreedByCleanup: Int64?
     }
     private struct EffectiveNetworksKey: Equatable {
         let engineRunning: Bool
@@ -940,7 +980,8 @@ struct SlowRefreshScope: OptionSet {
             clusters: clusters,
             machines: machines,
             builder: builderStatus,
-            bundleSizes: bundleSizes
+            bundleSizes: bundleSizes,
+            imagesFreedByCleanup: imagesFreedByCleanup
         )
         return diskOverviewCoreMemo.get(for: key) {
             DiskOverview.build(
@@ -952,7 +993,8 @@ struct SlowRefreshScope: OptionSet {
                 machines: key.machines,
                 builder: key.builder,
                 bundleSizes: key.bundleSizes,
-                hostDisk: nil
+                hostDisk: nil,
+                imagesFreedByCleanup: key.imagesFreedByCleanup
             )
         }
     }
@@ -1099,15 +1141,6 @@ struct SlowRefreshScope: OptionSet {
         case .unusedImages: return "+\(imageCatalog.unused.count) unused images"
         case .stack(let name): return name
         }
-    }
-
-    func confirmPruneUnusedImages() {
-        confirm(
-            title: "Prune all unused images?",
-            message: "Deletes every image not referenced by a container (container image prune --all). Active images stay protected. This also removes Apple Container's hidden init image (and the builder image if no builder exists); they are downloaded again the next time a container or build starts.",
-            confirmTitle: "Prune images",
-            destructive: true
-        ) { self.pruneImages(all: true) }
     }
 
     func statusKind(for target: SwitchboardResourceID) -> SBStatusKind {
@@ -1586,6 +1619,7 @@ struct SlowRefreshScope: OptionSet {
             if builderStatus != offline.builderStatus { builderStatus = offline.builderStatus }
             if systemStatus != offline.systemStatus { systemStatus = offline.systemStatus }
             if diskUsage != nil { diskUsage = nil }
+            if imagesFreedByCleanup != nil { imagesFreedByCleanup = nil }
             if !bundleSizes.isEmpty { bundleSizes = [:] }
             if hostDisk != nil { hostDisk = nil }
             if !liveMetrics.isEmpty { liveMetrics = [:] }
@@ -2178,11 +2212,16 @@ struct SlowRefreshScope: OptionSet {
         async let vmOut: String? = readMachines ? (try? Runner.checked(snap.nativeCommand(["machine", "list", "--format", "json"]), timeout: 10)) : nil
         async let nodesOut: String? = readNodes ? (try? Runner.checked(snap.nativeCommand(["cluster", "list", "--nodes"]), timeout: 10)) : nil
 
+        async let freedOut: Int64? = readDF ? readImagesFreedByCleanup() : nil
+
         let (dfJSON, statusJSON, bldResult, regJSON, dnsJSON, propJSON, vmJSON, nodesTable) =
             await (dfOut, statusOut, bldRes, regOut, dnsOut, propOut, vmOut, nodesOut)
+        let freedByCleanup = await freedOut
 
         guard config == snap else { return }
 
+        // Both together, so the Disk figures never show `df`'s image total for a moment before the corrected one.
+        if readDF, dfJSON != nil, imagesFreedByCleanup != freedByCleanup { imagesFreedByCleanup = freedByCleanup }
         if let dfJSON, let parsed = try? SystemDiskUsage.parse(dfJSON), diskUsage != parsed {
             diskUsage = parsed
         }
@@ -2295,6 +2334,18 @@ struct SlowRefreshScope: OptionSet {
         config.container = path; save()
         statsConfigBox.update(config: config)
         fallbackStatsSource?.reset()
+    }
+
+    /// What deleting every unused and untagged image frees, asked of the images service with the images Arca keeps
+    /// (in use, and the ones `image list` hides) as active. Nil when the service can't be read or the image list is unknown.
+    private func readImagesFreedByCleanup() async -> Int64? {
+        #if canImport(XPC)
+        guard imageError == nil else { return nil }
+        let deleted = Set(imageCatalog.unused.map(\.reference))
+        return await XPCImageReclaimReader.reclaimableBytes(listed: images, deleted: deleted)
+        #else
+        return nil
+        #endif
     }
 
     func refreshVersion() async {
@@ -2516,12 +2567,15 @@ struct SlowRefreshScope: OptionSet {
         sheet = nil
     }
 
-    func confirm(title: String, message: String, confirmTitle: String, destructive: Bool = true, action: @escaping @MainActor () -> Void) {
+    func confirm(title: String, message: String = "", items: [ConfirmItem] = [], groups: [ConfirmGroup] = [],
+                 commands: [String] = [], confirmTitle: String, destructive: Bool = true, action: @escaping @MainActor () -> Void) {
         hostPopoverOpen = false
         legendPopoverOpen = false
         commandStartersOpen = false
         commandSelectedIndex = nil
-        confirmation = ConfirmationRequest(title: title, message: message, confirmTitle: confirmTitle, destructive: destructive, action: action)
+        let allGroups = (items.isEmpty ? [] : [ConfirmGroup(nil, items)]) + groups.filter { !$0.items.isEmpty }
+        confirmation = ConfirmationRequest(title: title, message: message, groups: allGroups, commands: commands,
+                                           confirmTitle: confirmTitle, destructive: destructive, action: action)
     }
 
     func dismissConfirmation() {
@@ -2558,11 +2612,17 @@ struct SlowRefreshScope: OptionSet {
     }
     /// Restarts the builder with debug endpoints on or off, after a confirmation that says what changes.
     func setBuilderDebug(_ on: Bool) {
-        let message = on
-            ? BuilderDebugDefault.warning + " Builds from Arca keep debug on until you turn it off here."
-            : "The builder is recreated without debug endpoints, which stops any build in progress."
-        confirm(title: on ? "Start the builder with debug?" : "Turn off builder debug?", message: message,
-                confirmTitle: on ? "Start with debug" : "Restart without debug", destructive: on) { [self] in
+        let running = builderStatus?.running == true
+        confirm(
+            title: on ? "Start the builder with debug?" : "Turn off builder debug?",
+            message: on
+                ? "pprof (port 10000) and BuildKit debug (port 10001) are open without authentication. Arca builds keep debug on until you turn it off."
+                : "Stops any build in progress.",
+            items: [.builder("buildkit", on ? "ports 10000, 10001" : (running ? "running" : nil))],
+            commands: [Self.cli(["builder", "start"] + (on ? ["--debug"] : []))],
+            confirmTitle: on ? "Start with debug" : "Restart without debug",
+            destructive: on
+        ) { [self] in
             startBuilder(debug: on)
         }
     }
@@ -2594,7 +2654,8 @@ struct SlowRefreshScope: OptionSet {
         alertEngine.markArcaIssuedStop(containerID: container.id)
         xpcExitWaiter?.cancelWait(for: container.id)
         let snapshot = config
-        run("Delete \(container.name)", subject: container.id, cliPreview: "container delete \(Command.quote(container.id))", target: .container(container.id)) { [self] job in
+        let preview = (container.running ? "container stop \(Command.quote(container.id)) && " : "") + "container delete \(Command.quote(container.id))"
+        run("Delete \(container.name)", subject: container.id, cliPreview: preview, target: .container(container.id)) { [self] job in
             if container.running { try await stream(snapshot.nativeCommand(["stop", container.id]), into: job, timeout: 120) }
             try await stream(snapshot.nativeCommand(["delete", container.id]), into: job, timeout: 120)
         }
@@ -2675,8 +2736,10 @@ struct SlowRefreshScope: OptionSet {
     func tag(_ image: ImageRow, as target: String) {
         perform("Tag \(target)", command: config.nativeCommand(["image", "tag", image.reference, target]), subject: "image " + target, target: .image(target))
     }
+    /// `image push` as Push runs it and its confirmation shows it.
+    static func pushArguments(_ reference: String) -> [String] { ["image", "push", "--progress", "plain", reference] }
     func push(_ image: ImageRow) {
-        perform("Push \(image.reference)", command: config.nativeCommand(["image", "push", "--progress", "plain", image.reference]), subject: "image " + image.reference, timeout: 3600, target: .image(image.reference))
+        perform("Push \(image.reference)", command: config.nativeCommand(Self.pushArguments(image.reference)), subject: "image " + image.reference, timeout: 3600, target: .image(image.reference))
     }
     func save(_ images: [ImageRow]) {
         let panel = NSSavePanel(); panel.title = "Save images as archive"
@@ -2738,8 +2801,9 @@ struct SlowRefreshScope: OptionSet {
             if !failed.isEmpty { throw ArcaError.message("Unchanged: \(DiskOverview.formatItemList(failed)).") }
         }
     }
-    func pruneImages(all: Bool) {
-        perform(all ? "Prune unused images" : "Prune dangling images", command: config.nativeCommand(["image", "prune"] + (all ? ["--all"] : [])), subject: "prune-images", timeout: 600)
+    /// `image prune`: untagged images and orphaned layers only.
+    func pruneDanglingImages() {
+        perform("Remove untagged images", command: config.nativeCommand(["image", "prune"]), subject: "prune-images", timeout: 600)
     }
 
     func createNetwork(_ options: NetworkOptions) throws {
@@ -2786,17 +2850,6 @@ struct SlowRefreshScope: OptionSet {
 
     func logoutRegistry(_ hostname: String) {
         perform("Log out of \(hostname)", command: config.nativeCommand(["registry", "logout", hostname]), subject: "registry " + hostname)
-    }
-
-    func confirmLogoutRegistry(_ hostname: String) {
-        confirm(
-            title: "Log out of \(hostname)?",
-            message: "Removes saved credentials from macOS Keychain.\n\nExact command:\ncontainer registry logout \(Command.quote(hostname))",
-            confirmTitle: "Log out",
-            destructive: true
-        ) {
-            self.logoutRegistry(hostname)
-        }
     }
 
     /// Runs the exact commands the confirmation showed (`DiskOverview.safePruneCommands()` at confirm time),
@@ -2893,9 +2946,7 @@ struct SlowRefreshScope: OptionSet {
         case .startEngine:
             startEngine()
         case .stopEngine:
-            confirm(title: "Stop Apple Container?", message: "All running containers stop with it.", confirmTitle: "Stop engine", destructive: true) {
-                self.stopEngine()
-            }
+            confirmStopEngine()
         case .openDisk:
             deckMode = .disk
             if deckHeight == .min { deckHeight = .std }
@@ -2923,8 +2974,9 @@ struct SlowRefreshScope: OptionSet {
             }
             if parsed.requiresConfirmation {
                 confirm(
-                    title: "Run destructive command?",
-                    message: "Exact command:\n\(preview)",
+                    title: "Run this command?",
+                    message: parsed.runsInTerminal ? "It opens in Terminal." : "It stops or deletes what it names.",
+                    items: [.command(preview)],
                     confirmTitle: parsed.runsInTerminal ? "Open in Terminal" : "Run",
                     destructive: true,
                     action: runNow

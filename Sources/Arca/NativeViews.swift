@@ -41,20 +41,12 @@ struct OperationTile: View {
                     .frame(width: 18)
                     .padding(.top, 2)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(operation.title)
-                        .font(SBFont.bodySemibold)
-                        .foregroundStyle(Color.sbInk)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("container " + operation.id)
-                        .font(SBFont.monoSmall)
-                        .foregroundStyle(Color.sbInk2)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text(operation.title)
+                    .font(SBFont.bodySemibold)
+                    .foregroundStyle(Color.sbInk)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 if operation.admin {
                     Image(systemName: "lock").font(.system(size: 11)).foregroundStyle(Color.sbInk2)
@@ -82,6 +74,7 @@ struct OperationTile: View {
         .focused($isFocused)
         .focusEffectDisabled()
         .onHover { hovering = $0 }
+        .help("$ container " + operation.id)
     }
 }
 
@@ -345,10 +338,12 @@ struct NativeOperationSheet: View {
     private func attempt() {
         do { _ = try makeCommand(); validation = nil } catch { validation = error.localizedDescription; return }
         if operation.destructive {
+            let line = (try? makeCommand()).map { (operation.admin ? "sudo " : "") + DiskOverview.formatCommand($0.arguments) } ?? "container " + operation.id
             store.confirm(
                 title: "Run “\(operation.title)”?",
-                message: "This stops services or deletes resources. Check the names in the arguments.",
-                confirmTitle: "Run",
+                message: "It stops or deletes what the arguments name.",
+                items: [.command(line)],
+                confirmTitle: terminal ? "Open in Terminal" : "Run",
                 destructive: true
             ) { execute() }
         } else {

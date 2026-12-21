@@ -366,7 +366,8 @@ public struct DiskOverview: Equatable, Sendable {
         machines: [MachineRecord],
         builder: BuilderStatus?,
         bundleSizes: [String: Int64],
-        hostDisk: HostDiskCapacity? = nil
+        hostDisk: HostDiskCapacity? = nil,
+        imagesFreedByCleanup: Int64? = nil
     ) -> DiskOverview {
         let builderID = (builder?.id.isEmpty == false ? builder!.id : "buildkit")
         let clusterNodeNames = Set(clusters.flatMap(\.nodes).map(\.name))
@@ -447,7 +448,10 @@ public struct DiskOverview: Equatable, Sendable {
         var imagesUnlistedNote: String? = nil
         if let df = diskUsage {
             imagesTotal = max(0, df.images.sizeInBytes)
-            imagesReclaimable = min(imagesTotal, max(0, df.images.reclaimable))
+            // `df` counts the images `image list` hides (init image, idle builder image) as reclaimable, but the cleanup
+            // keeps them; the images service's own figure for what the cleanup deletes replaces it when Arca could read it.
+            let dfReclaimable = max(0, df.images.reclaimable)
+            imagesReclaimable = min(imagesTotal, imagesFreedByCleanup.map { min(dfReclaimable, max(0, $0)) } ?? dfReclaimable)
             let hiddenInfraCount = max(0, df.images.total - images.count)
             let unlistedReclaimable = imagesReclaimable > listedUnusedSum + 50_000_000
             let unlistedTotal = imagesTotal > listedImagesSum + 50_000_000
@@ -719,10 +723,11 @@ public struct DiskOverview: Equatable, Sendable {
     /// Exact `container` argv array for the whole-category cleanup action.
     /// Containers always delete stopped user containers explicitly by ID (`delete <ids>`) rather than
     /// `container prune`, so a stopped BuildKit builder and its cache are never wiped by accident.
-    public func wholeCategoryArguments(for kind: CategoryKind, includeAllImages: Bool = true) -> [String]? {
+    /// Images prune only dangling images and orphaned layers here; `unusedImageCommands()` removes the unused tagged ones.
+    public func wholeCategoryArguments(for kind: CategoryKind) -> [String]? {
         switch kind {
         case .images:
-            return includeAllImages ? ["image", "prune", "--all"] : ["image", "prune"]
+            return ["image", "prune"]
         case .volumes:
             return ["volume", "prune"]
         case .containers:
@@ -733,6 +738,15 @@ public struct DiskOverview: Equatable, Sendable {
         case .machinesAndNodes:
             return nil
         }
+    }
+
+    /// Exact `container` argv arrays for "Remove all unused" images: the unused tagged images by reference, then
+    /// `image prune` for dangling images and orphaned layers. Never `image prune --all`, which in Apple Container 1.8.0
+    /// also deletes the hidden init (`vminit`) image and, without a builder, the builder image.
+    public func unusedImageCommands() -> [[String]] {
+        let refs = images.selectableItems.map(\.id)
+        guard !refs.isEmpty || images.hasReclaimable else { return [] }
+        return (refs.isEmpty ? [] : [["image", "delete"] + refs]) + [["image", "prune"]]
     }
 
     /// Exact sequence of `container` argv arrays for "Prune all safe":
@@ -797,41 +811,6 @@ public struct DiskOverview: Equatable, Sendable {
         let head = names.prefix(cap).joined(separator: ", ")
         let remaining = names.count - cap
         return "\(head), and \(remaining) more"
-    }
-
-    /// Builds a consistent confirmation alert message listing exact items, freed bytes, optional note, and exact CLI commands.
-    public static func confirmationMessage(
-        lead: String,
-        itemNames: [String] = [],
-        freedBytes: Int64? = nil,
-        freedPrefix: String = "Frees up to",
-        additionalRemovedLabel: String? = nil,
-        additionalRemovedNames: [String] = [],
-        note: String? = nil,
-        commands: [[String]]
-    ) -> String {
-        var parts: [String] = []
-        var first = lead
-        if let freedBytes, freedBytes > 0 {
-            first += " \(freedPrefix) \(formatBytes(freedBytes))."
-        }
-        parts.append(first)
-
-        if !itemNames.isEmpty {
-            parts.append("Items: \(formatItemList(itemNames))")
-        }
-        if let additionalRemovedLabel, !additionalRemovedNames.isEmpty {
-            parts.append("\(additionalRemovedLabel): \(formatItemList(additionalRemovedNames))")
-        }
-        if let note, !note.isEmpty {
-            parts.append(note)
-        }
-        if !commands.isEmpty {
-            let label = commands.count == 1 ? "Exact command:" : "Exact commands:"
-            let lines = commands.map { formatCommand($0) }.joined(separator: "\n")
-            parts.append("\(label)\n\(lines)")
-        }
-        return parts.joined(separator: "\n\n")
     }
 
     /// Distributes `totalWidth` across positive segment `values` with `spacing` between segments, ensuring every

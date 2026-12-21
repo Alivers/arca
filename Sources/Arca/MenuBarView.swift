@@ -80,10 +80,13 @@ struct MenuBarContent: View {
         NSApp.activate()
         let alert = NSAlert()
         alert.messageText = "Stop Apple Container?"
-        alert.informativeText = "All running containers stop with it."
-        alert.addButton(withTitle: "Stop engine").hasDestructiveAction = true
+        let running = store.containers.filter(\.running).map(\.name)
+        alert.informativeText = running.isEmpty ? "No containers are running."
+            : "These stop with it:\n" + running.prefix(8).joined(separator: "\n") + (running.count > 8 ? "\nand \(running.count - 8) more" : "")
+        // Cancel first: it is the default (Return), and the neutral Stop button is never red, like the window's confirms.
         alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn { store.stopEngine() }
+        alert.addButton(withTitle: "Stop engine")
+        if alert.runModal() == .alertSecondButtonReturn { store.stopEngine() }
     }
 
     private var engineTitle: String {

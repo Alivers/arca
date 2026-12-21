@@ -510,9 +510,7 @@ private struct NetworkHeaderRow: View {
             Button("Create network…") { store.present(.createNetwork) }
             if !network.isBuiltin {
                 Button("Delete network…", role: .destructive) {
-                    store.confirm(title: "Delete network \(network.name)?", message: "Containers attached to this network must disconnect first.", confirmTitle: "Delete", destructive: true) {
-                        store.deleteNetwork(network.name)
-                    }
+                    store.confirmDeleteNetwork(network)
                 }
                 .disabled(busy)
             }
@@ -767,9 +765,7 @@ private struct ContainerRowCard: View {
             Button("Copy ID") { store.copy(container.id) }
             Divider()
             Button("Delete…", role: .destructive) {
-                store.confirm(title: "Delete \(container.name)?", message: "The container and its writable layer will be removed.", confirmTitle: "Delete", destructive: true) {
-                    store.delete(container)
-                }
+                store.confirmDelete(container)
             }.disabled(busy)
         }
         .accessibilityIdentifier("col1.ctr.\(container.name)")
@@ -1076,9 +1072,7 @@ private struct ClusterHeaderRow: View {
 
                 if hovering || rowFocused || actionFocus != nil || vis.isSelected {
                     Button("Delete") {
-                        store.confirm(title: "Delete cluster \(cluster.name)?", message: "Deletes the cluster and all its node containers.", confirmTitle: "Delete", destructive: true) {
-                            store.deleteCluster(cluster.name)
-                        }
+                        store.confirmDeleteCluster(cluster.name)
                     }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     .focused($actionFocus, equals: 1)
@@ -1122,9 +1116,7 @@ private struct ClusterHeaderRow: View {
             Button("Inspect cluster JSON") { store.focus(id, subTab: .inspect, forceTrace: true) }
             Divider()
             Button("Delete cluster…", role: .destructive) {
-                store.confirm(title: "Delete cluster \(cluster.name)?", message: "Deletes the cluster and all its node containers.", confirmTitle: "Delete", destructive: true) {
-                    store.deleteCluster(cluster.name)
-                }
+                store.confirmDeleteCluster(cluster.name)
             }.disabled(busy)
         }
     }
@@ -1371,9 +1363,7 @@ private struct MachineRowCard: View {
             }
             Divider()
             Button("Delete…", role: .destructive) {
-                store.confirm(title: "Delete Linux machine \(machine.name)?", message: "The machine and its disk image will be removed.", confirmTitle: "Delete", destructive: true) {
-                    store.deleteMachine(machine.name)
-                }
+                store.confirmDeleteMachine(machine.name)
             }.disabled(busy)
         }
     }
@@ -1488,7 +1478,7 @@ private struct VolumesImagesColumn: View {
                                     ? "Prune \(SystemDiskUsage.formatCompact(imgReclaim))"
                                     : "Prune"
                                 Button(reclaimText) {
-                                    store.confirmPruneUnusedImages()
+                                    store.confirmRemoveUnusedImages()
                                 }
                                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                                 .lineLimit(1)
@@ -1719,14 +1709,7 @@ private struct VolumePillRow: View {
 
             if !summary.isMounted && (showSecondary || busy) {
                 Button(busy ? "…" : "Delete") {
-                    store.confirm(
-                        title: "Delete unattached volume \(vol.name)?",
-                        message: "Data inside this volume will be permanently deleted.\n\nExact command:\ncontainer volume delete \(Command.quote(vol.name))",
-                        confirmTitle: "Delete",
-                        destructive: true
-                    ) {
-                        store.deleteVolume(vol.name)
-                    }
+                    store.confirmDeleteVolume(vol.name)
                 }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 .focused($actionFocus, equals: 1)
@@ -1754,15 +1737,8 @@ private struct VolumePillRow: View {
             }
             Divider()
             Button("Delete volume…", role: .destructive) {
-                store.confirm(
-                    title: "Delete volume \(vol.name)?",
-                    message: "Mounted volumes cannot be deleted while in use.\n\nExact command:\ncontainer volume delete \(Command.quote(vol.name))",
-                    confirmTitle: "Delete",
-                    destructive: true
-                ) {
-                    store.deleteVolume(vol.name)
-                }
-            }.disabled(busy)
+                store.confirmDeleteVolume(vol.name)
+            }.disabled(busy || summary.isMounted)
         }
     }
 }
@@ -1837,18 +1813,14 @@ private struct ImageCompactCard: View {
             Divider()
             Button("Tag…") { store.present(.tag(img)) }
             Button("Push…") {
-                store.confirm(title: "Push \(img.reference)?", message: "Uploads the image to its registry.", confirmTitle: "Push", destructive: false) {
-                    store.push(img)
-                }
+                store.confirmPush(img)
             }.disabled(busy)
             Button("Save archive…") { store.save([img]) }
             Button("Inspect JSON") { store.focus(id, subTab: .inspect, forceTrace: true) }
             Button("Copy reference") { store.copy(img.reference) }
             Divider()
             Button("Delete…", role: .destructive) {
-                store.confirm(title: "Delete \(img.reference)?", message: "Containers using this image keep it from being deleted.", confirmTitle: "Delete", destructive: true) {
-                    store.delete(img)
-                }
+                store.confirmDelete(img)
             }.disabled(busy)
         }
     }
@@ -1904,7 +1876,7 @@ private struct UnusedImagesGroupRow: View {
             .focusEffectDisabled()
 
             if hovering || rowFocused || actionFocus != nil || vis.isSelected {
-                Button("Prune") { store.confirmPruneUnusedImages() }
+                Button("Prune") { store.confirmRemoveUnusedImages() }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     .focused($actionFocus, equals: 1)
                     .disabled(pruneDisabled)
@@ -1926,7 +1898,7 @@ private struct UnusedImagesGroupRow: View {
                 store.focus(.unusedImages, noTrace: true)
             }
             Divider()
-            Button("Prune unused images…") { store.confirmPruneUnusedImages() }
+            Button("Remove unused images…") { store.confirmRemoveUnusedImages() }
                 .disabled(pruneDisabled)
         }
     }
@@ -1998,9 +1970,7 @@ private struct UnusedImageItemRow: View {
             Button("Copy reference") { store.copy(image.reference) }
             Divider()
             Button("Delete…", role: .destructive) {
-                store.confirm(title: "Delete \(image.reference)?", message: "Removes this image from the local store.", confirmTitle: "Delete", destructive: true) {
-                    store.delete(image)
-                }
+                store.confirmDelete(image)
             }.disabled(busy)
         }
     }
