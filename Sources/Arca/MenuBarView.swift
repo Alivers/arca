@@ -598,7 +598,7 @@ private struct MenuBarDiskLine: View {
         let overview = store.diskOverviewCore
         MenuBarRow {
             showMainWindow(store)
-            store.runFaultAction(.openDisk)
+            store.openDiskDeck()
         } content: { _ in
             Image(systemName: "internaldrive").foregroundStyle(Color.sbInk2).frame(width: 14)
             Text("Arca uses \(DiskOverview.formatBytes(overview.totalBytes))").font(SBFont.body).foregroundStyle(Color.sbInk)

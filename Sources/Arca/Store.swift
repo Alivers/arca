@@ -1867,6 +1867,13 @@ struct SlowRefreshScope: OptionSet {
         return try await statsSource.readStats(ids: [id], consumer: .live).first { $0.id == id }
     }
 
+    /// The Deck's Disk mode, with a fresh `system df`.
+    func openDiskDeck() {
+        deckMode = .disk
+        if deckHeight == .min { deckHeight = .std }
+        Task { await refreshSlow(.df) }
+    }
+
     /// The menu bar panel's reading of every running container, with its own `.menuBar` delta baseline (it borrows the
     /// history loop's when that one is newer, so the first reading after opening already has CPU). Nil when it fails.
     func readMenuBarStats(ids: [String]) async -> [ContainerStats]? {
@@ -3144,9 +3151,7 @@ struct SlowRefreshScope: OptionSet {
         case .stopEngine:
             confirmStopEngine()
         case .openDisk:
-            deckMode = .disk
-            if deckHeight == .min { deckHeight = .std }
-            Task { await refreshSlow(.df) }
+            openDiskDeck()
         case .writeKubeconfig(let cluster):
             writeKubeconfig(cluster: cluster)
         case .noClusters:
