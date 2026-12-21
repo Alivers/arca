@@ -220,8 +220,8 @@ private final class ToolbarSearchField: NSSearchField {
     private static let cancelSize: CGFloat = 14
 
     var onBecomeFirstResponder: (() -> Void)?
-    /// A mouse-down elsewhere in the toolbar while this field is editing. The dropdown's backdrop covers only
-    /// the content area, so clicks on empty toolbar space would otherwise leave the list open.
+    /// A mouse-down elsewhere in the toolbar. The dropdown's backdrop covers only the content area, so clicks on
+    /// empty toolbar space would otherwise leave the list open.
     var onToolbarClickOutside: (() -> Void)?
     private var mouseMonitor: Any?
 
@@ -260,7 +260,7 @@ private final class ToolbarSearchField: NSSearchField {
     }
 
     private func handleMouseDown(at point: NSPoint, windowNumber: Int) {
-        guard let window, window.windowNumber == windowNumber, currentEditor() != nil else { return }
+        guard let window, window.windowNumber == windowNumber else { return }
         // Only the toolbar strip: clicks in the content area go to the dropdown or its backdrop.
         guard point.y > window.contentLayoutRect.maxY else { return }
         guard !bounds.contains(convert(point, from: nil)) else { return }
@@ -425,7 +425,8 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
             coordinator?.didFocusSearchField()
         }
         field.onToolbarClickOutside = { [weak coordinator = context.coordinator, weak field] in
-            coordinator?.dismissForOutsideClick(window: field?.window)
+            guard let field else { return }
+            coordinator?.toolbarClickOutside(field)
         }
         field.placeholderString = "Find or run (⌘K)"
         field.isBordered = false
@@ -483,8 +484,14 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
             self.text = text
         }
 
-        func dismissForOutsideClick(window: NSWindow?) {
-            SwitchboardCommandActions.dismissForOutsideClick(store: store, window: window)
+        /// Closes the list (and ends editing) when it is open or the field is editing; any other toolbar click
+        /// leaves focus where it is, e.g. in a Deck filter field.
+        func toolbarClickOutside(_ field: NSSearchField) {
+            let editing = field.currentEditor() != nil
+            let query = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            let listOpen = !store.commandDropdownDismissed && (store.commandStartersOpen || !query.isEmpty)
+            guard editing || listOpen else { return }
+            SwitchboardCommandActions.dismissForOutsideClick(store: store, window: editing ? field.window : nil)
         }
 
         func didFocusSearchField() {
