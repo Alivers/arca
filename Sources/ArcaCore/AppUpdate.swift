@@ -134,6 +134,8 @@ public enum AppUpdateRoute: Equatable, Sendable {
     public static let distributionKey = "ArcaDistribution"
     /// Info.plist's full version (`1.0.0-rc.1`); `CFBundleShortVersionString` only holds `1.0.0`.
     public static let versionKey = "ArcaVersion"
+    /// The cask, qualified with this project's tap so another `arca` cask can't be meant.
+    public static let caskName = "alivers/arca/arca"
     /// Where Homebrew keeps installed casks.
     public static let caskrooms = ["/opt/homebrew/Caskroom/arca", "/usr/local/Caskroom/arca"]
 
@@ -150,7 +152,7 @@ public enum AppUpdateRoute: Equatable, Sendable {
             return .manual(reason: "macOS runs this copy of Arca from a temporary location. Move Arca to Applications, open it from there, and check again.")
         }
         if appPath == "/Applications/Arca.app", caskrooms.contains(where: exists) {
-            guard let brew else { return .manual(reason: "Arca was installed with Homebrew, but brew was not found. Run brew upgrade --cask arca in Terminal.") }
+            guard let brew else { return .manual(reason: "Arca was installed with Homebrew, but brew was not found. Run brew upgrade --cask \(caskName) in Terminal.") }
             return .homebrew(brew: brew)
         }
         let folder = (appPath as NSString).deletingLastPathComponent
@@ -158,5 +160,38 @@ public enum AppUpdateRoute: Equatable, Sendable {
             return .manual(reason: "Arca can't replace itself in \(folder). Download the new version from the release page instead.")
         }
         return .inPlace
+    }
+}
+
+/// Checks on a downloaded update made before anything is unpacked or trusted.
+public enum AppUpdateArchive {
+    /// Why a zip must not be unpacked, from `zipinfo -1` (one entry name per line) and `zipinfo` (the long listing,
+    /// whose first column is the entry's Unix mode): every entry must sit inside `Arca.app/` (or ditto's
+    /// `__MACOSX/`), with no absolute path,
+    /// no `..` component and no symbolic link, so unpacking can't write outside the work folder or through a link.
+    /// The app bundle itself holds no links.
+    public static func problem(names: String, listing: String) -> String? {
+        let entries = names.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
+        guard !entries.isEmpty else { return "The download is an empty archive." }
+        for name in entries {
+            let parts = name.split(separator: "/", omittingEmptySubsequences: false)
+            if name.hasPrefix("/") || parts.contains("..") || name.contains("\\") {
+                return "The download has an entry outside its folder (\(name))."
+            }
+            // ditto may keep extended attributes as AppleDouble files under __MACOSX/.
+            guard parts.count > 1, parts[0] == "Arca.app" || parts[0] == "__MACOSX" else {
+                return "The download holds more than Arca.app (\(name))."
+            }
+        }
+        if listing.split(whereSeparator: \.isNewline).contains(where: { $0.hasPrefix("l") }) {
+            return "The download contains a symbolic link."
+        }
+        return nil
+    }
+
+    /// Whether `spctl --assess --verbose=2` said the app is a notarized Developer ID app. With Gatekeeper turned off
+    /// spctl accepts anything (`override=security disabled`), so its exit status alone proves nothing.
+    public static func notarized(spctlOutput: String) -> Bool {
+        spctlOutput.split(whereSeparator: \.isNewline).contains { $0.trimmingCharacters(in: .whitespaces) == "source=Notarized Developer ID" }
     }
 }

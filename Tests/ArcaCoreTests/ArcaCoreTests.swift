@@ -564,6 +564,20 @@ final class ArcaCoreTests {
         if case .manual = AppUpdateRoute.of(distribution: "release", appPath: "/private/var/folders/x/AppTranslocation/ABC/d/Arca.app", exists: nothing, brew: nil, writable: everything) {} else { XCTFail("translocated copies update by hand") }
         if case .manual = AppUpdateRoute.of(distribution: "release", appPath: "/Applications/Arca.app", exists: nothing, brew: nil, writable: nothing) {} else { XCTFail("read-only folders update by hand") }
         if case .manual = AppUpdateRoute.of(distribution: "release", appPath: "/Applications/Arca.app", exists: everything, brew: nil, writable: everything) {} else { XCTFail("a cask without brew updates by hand") }
+
+        // The zip is listed before it is unpacked: only Arca.app (and ditto's __MACOSX), no traversal, no links.
+        let goodNames = "Arca.app/\nArca.app/Contents/\nArca.app/Contents/Info.plist\nArca.app/Contents/MacOS/Arca\n__MACOSX/Arca.app/._Contents\n"
+        let goodListing = "Archive:  Arca-1.0.0.zip\nZip file size: 9 bytes, number of entries: 4\ndrwxr-xr-x  2.1 unx        0 bx stor 26-Dec-21 10:00 Arca.app/\n-rw-r--r--  2.1 unx     1234 bX defN 26-Dec-21 10:00 Arca.app/Contents/Info.plist\n4 files, 1234 bytes uncompressed\n"
+        XCTAssertNil(AppUpdateArchive.problem(names: goodNames, listing: goodListing))
+        XCTAssertNotNil(AppUpdateArchive.problem(names: "", listing: ""))
+        for bad in ["Arca.app/../../Library/LaunchAgents/x.plist", "/etc/hosts", "Other.app/Contents/Info.plist", "Arca.app", "evil", "Arca.app\\..\\x"] {
+            XCTAssertNotNil(AppUpdateArchive.problem(names: goodNames + bad + "\n", listing: goodListing))
+        }
+        XCTAssertNotNil(AppUpdateArchive.problem(names: goodNames, listing: goodListing + "lrwxr-xr-x  2.1 unx       12 bX stor 26-Dec-21 10:00 Arca.app/Contents/link\n"))
+        XCTAssertTrue(AppUpdateArchive.notarized(spctlOutput: "/tmp/Arca.app: accepted\nsource=Notarized Developer ID\norigin=Developer ID Application: Someone (ABCDE12345)\n"))
+        XCTAssertFalse(AppUpdateArchive.notarized(spctlOutput: "/tmp/Arca.app: accepted\noverride=security disabled\n"))
+        XCTAssertFalse(AppUpdateArchive.notarized(spctlOutput: "/tmp/Arca.app: accepted\nsource=Developer ID\n"))
+        XCTAssertEqual(AppUpdateRoute.caskName, "alivers/arca/arca")
     }
     func testTerminalScriptQuotesEveryPart() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("arca it's \(UUID().uuidString)").path

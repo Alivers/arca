@@ -192,10 +192,10 @@ extension Store {
             case .homebrew(let brew):
                 var environment = RuntimeConfig.toolEnvironment
                 environment["HOMEBREW_NO_ENV_HINTS"] = "1"; environment["HOMEBREW_NO_COLOR"] = "1"
-                job.note("Updating with Homebrew: brew upgrade --cask arca")
+                job.note("Updating with Homebrew: brew upgrade --cask \(AppUpdateRoute.caskName)")
                 try await stream(Command(brew, ["update"], environment: environment), into: job, timeout: 600)
                 environment["HOMEBREW_NO_AUTO_UPDATE"] = "1"
-                try await stream(Command(brew, ["upgrade", "--cask", "arca"], environment: environment), into: job, timeout: 1800)
+                try await stream(Command(brew, ["upgrade", "--cask", AppUpdateRoute.caskName], environment: environment), into: job, timeout: 1800)
                 let installed = (NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))?[AppUpdateRoute.versionKey] as? String)
                 guard installed.flatMap(AppVersion.init) == AppVersion(release.version) else {
                     throw ArcaError.message("Homebrew left Arca at \(installed ?? AppInfo.version); its cask may not offer \(release.version) yet. Try again later.")
@@ -234,6 +234,11 @@ extension Store {
             throw ArcaError.message("The download's SHA-256 (\(actual)) is not the one GitHub lists (\(expected)). Nothing was replaced.")
         }
         job.note("SHA-256 matches the release.")
+        let names = try await Runner.checked(Command("/usr/bin/zipinfo", ["-1", archive.path]), timeout: 60)
+        let listing = try await Runner.checked(Command("/usr/bin/zipinfo", [archive.path]), timeout: 60)
+        if let problem = AppUpdateArchive.problem(names: names, listing: listing) {
+            throw ArcaError.message(problem + " Nothing was unpacked or replaced.")
+        }
         let unpacked = work.appendingPathComponent("unpacked")
         try await stream(Command("/usr/bin/ditto", ["-x", "-k", archive.path, unpacked.path]), into: job, timeout: 300)
         let newApp = unpacked.appendingPathComponent("Arca.app")
@@ -250,7 +255,11 @@ extension Store {
         job.note("Checking its Developer ID signature (team \(team))…")
         try AppSignature.verify(newApp, team: team, identifier: AppInfo.bundleIdentifier)
         job.note("Asking Gatekeeper…")
-        try await stream(Command("/usr/sbin/spctl", ["--assess", "--type", "execute", "--verbose=2", newApp.path]), into: job, timeout: 120)
+        let assessment = try await Runner.run(Command("/usr/sbin/spctl", ["--assess", "--type", "execute", "--verbose=2", newApp.path]), timeout: 120)
+        job.note(assessment.combined)
+        guard assessment.status == 0, AppUpdateArchive.notarized(spctlOutput: assessment.combined) else {
+            throw ArcaError.message("Gatekeeper doesn't confirm the download as a notarized Developer ID app. Nothing was replaced.")
+        }
         job.note("Replacing \(app.path)…")
         _ = try fm.replaceItemAt(app, withItemAt: newApp)
     }
