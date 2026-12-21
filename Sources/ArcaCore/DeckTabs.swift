@@ -16,6 +16,8 @@ public struct SwitchboardInventory: Equatable, Sendable {
     public var machines: Set<String>?
     /// Saved registry logins, by hostname.
     public var registries: Set<String>?
+    /// Compose stacks Switchboard shows (running ones and remembered files that are down).
+    public var stacks: Set<String>?
 
     public init(
         containers: Set<String>? = nil,
@@ -25,11 +27,12 @@ public struct SwitchboardInventory: Equatable, Sendable {
         volumes: Set<String>? = nil,
         clusters: [String: Set<String>]? = nil,
         machines: Set<String>? = nil,
-        registries: Set<String>? = nil
+        registries: Set<String>? = nil,
+        stacks: Set<String>? = nil
     ) {
         self.containers = containers; self.images = images; self.hasUnusedImages = hasUnusedImages
         self.networks = networks; self.volumes = volumes; self.clusters = clusters
-        self.machines = machines; self.registries = registries
+        self.machines = machines; self.registries = registries; self.stacks = stacks
     }
 
     /// `true` when the resource is listed, `false` when its list was read and it is not there,
@@ -58,6 +61,8 @@ public struct SwitchboardInventory: Equatable, Sendable {
             return clusters.map { $0[cluster]?.contains(node) == true }
         case .machine(let name):
             return machines.map { $0.contains(name) }
+        case .stack(let name):
+            return stacks.map { $0.contains(name) }
         }
     }
 
@@ -71,7 +76,8 @@ public struct SwitchboardInventory: Equatable, Sendable {
             volumes: newer.volumes ?? volumes,
             clusters: newer.clusters ?? clusters,
             machines: newer.machines ?? machines,
-            registries: newer.registries ?? registries
+            registries: newer.registries ?? registries,
+            stacks: newer.stacks ?? stacks
         )
     }
 }
