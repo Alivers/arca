@@ -203,6 +203,7 @@ private final class ToolbarSearchField: NSSearchField {
     private static let leadingInset: CGFloat = 8
     private static let iconSize: CGFloat = 14
     private static let iconTextGap: CGFloat = 5
+    private static let textCancelGap: CGFloat = 2
     private static let trailingInset: CGFloat = 6
     private static let cancelSize: CGFloat = 14
 
@@ -262,7 +263,7 @@ private final class ToolbarSearchField: NSSearchField {
         let font = font ?? NSFont.preferredFont(forTextStyle: .callout)
         let lineHeight = ceil(font.ascender - font.descender + font.leading)
         let minX = bounds.minX + leadingInset + iconSize + iconTextGap
-        let maxX = bounds.maxX - trailingInset - cancelSize - 2
+        let maxX = bounds.maxX - trailingInset - cancelSize - textCancelGap
         return NSRect(
             x: minX,
             y: (bounds.minY + (bounds.height - lineHeight) / 2).rounded(),
