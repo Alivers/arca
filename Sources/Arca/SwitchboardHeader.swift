@@ -160,6 +160,18 @@ enum SwitchboardCommandActions {
         return true
     }
 
+    /// A click outside the field and the dropdown: close the list but keep a typed query as the live
+    /// Switchboard filter, and end editing.
+    @MainActor
+    static func dismissForOutsideClick(store: Store, window: NSWindow?) {
+        store.commandStartersOpen = false
+        store.commandSelectedIndex = nil
+        if !store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            store.commandDropdownDismissed = true
+        }
+        window?.makeFirstResponder(nil)
+    }
+
     @MainActor
     static func closeDropdown(store: Store) {
         store.commandStartersOpen = false
@@ -190,10 +202,37 @@ enum SwitchboardCommandActions {
     }
 }
 
-/// Subclass of `NSSearchField` that notifies SwiftUI immediately upon becoming first responder
-/// (since `controlTextDidBeginEditing` only fires on the first keystroke, not on click/focus).
+/// Borderless `NSSearchField` for the toolbar's glass capsule.
+///
+/// Without a bezel, AppKit on macOS 27 starts the text and placeholder at the field's left edge, under the
+/// magnifier, and draws a square focus ring around the text line instead of the capsule. So this field lays
+/// out its own parts (magnifier, text line centred vertically, clear button), draws a capsule focus ring, and
+/// fills the item's full height so the ring sits exactly on the toolbar's capsule.
+/// It also notifies SwiftUI immediately upon becoming first responder (since `controlTextDidBeginEditing`
+/// only fires on the first keystroke, not on click/focus).
 private final class ToolbarSearchField: NSSearchField {
+    static let height: CGFloat = 24
+    private static let leadingInset: CGFloat = 8
+    private static let iconSize: CGFloat = 14
+    private static let iconTextGap: CGFloat = 5
+    private static let textCancelGap: CGFloat = 2
+    private static let trailingInset: CGFloat = 6
+    private static let cancelSize: CGFloat = 14
+
     var onBecomeFirstResponder: (() -> Void)?
+    /// A mouse-down elsewhere in the toolbar. The dropdown's backdrop covers only the content area, so clicks on
+    /// empty toolbar space would otherwise leave the list open.
+    var onToolbarClickOutside: (() -> Void)?
+    private var mouseMonitor: Any?
+
+    override class var cellClass: AnyClass? {
+        get { ToolbarSearchFieldCell.self }
+        set { super.cellClass = newValue }
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: Self.height)
+    }
 
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
@@ -201,6 +240,152 @@ private final class ToolbarSearchField: NSSearchField {
             onBecomeFirstResponder?()
         }
         return accepted
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let mouseMonitor {
+            NSEvent.removeMonitor(mouseMonitor)
+            self.mouseMonitor = nil
+        }
+        guard window != nil else { return }
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            let point = event.locationInWindow
+            let windowNumber = event.windowNumber
+            MainActor.assumeIsolated {
+                self?.handleMouseDown(at: point, windowNumber: windowNumber)
+            }
+            return event
+        }
+    }
+
+    private func handleMouseDown(at point: NSPoint, windowNumber: Int) {
+        guard let window, window.windowNumber == windowNumber else { return }
+        // Only the toolbar strip: clicks in the content area go to the dropdown or its backdrop.
+        guard point.y > window.contentLayoutRect.maxY else { return }
+        guard !bounds.contains(convert(point, from: nil)) else { return }
+        onToolbarClickOutside?()
+    }
+
+    // MARK: Layout
+
+    override func rectForSearchButton(whenCentered isCentered: Bool) -> NSRect {
+        Self.searchButtonRect(in: bounds)
+    }
+
+    override func rectForSearchText(whenCentered isCentered: Bool) -> NSRect {
+        Self.textRect(in: bounds, font: font)
+    }
+
+    override func rectForCancelButton(whenCentered isCentered: Bool) -> NSRect {
+        Self.cancelButtonRect(in: bounds)
+    }
+
+    static func searchButtonRect(in bounds: NSRect) -> NSRect {
+        NSRect(
+            x: bounds.minX + leadingInset,
+            y: bounds.midY - iconSize / 2,
+            width: iconSize,
+            height: iconSize
+        ).integral
+    }
+
+    static func cancelButtonRect(in bounds: NSRect) -> NSRect {
+        NSRect(
+            x: bounds.maxX - trailingInset - cancelSize,
+            y: bounds.midY - cancelSize / 2,
+            width: cancelSize,
+            height: cancelSize
+        ).integral
+    }
+
+    /// One text line, centred vertically, between the magnifier and the clear button.
+    static func textRect(in bounds: NSRect, font: NSFont?) -> NSRect {
+        let font = font ?? NSFont.preferredFont(forTextStyle: .callout)
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        let minX = bounds.minX + leadingInset + iconSize + iconTextGap
+        let maxX = bounds.maxX - trailingInset - cancelSize - textCancelGap
+        return NSRect(
+            x: minX,
+            y: (bounds.minY + (bounds.height - lineHeight) / 2).rounded(),
+            width: max(0, maxX - minX),
+            height: min(lineHeight, bounds.height)
+        )
+    }
+
+    // MARK: Focus ring
+
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func drawFocusRingMask() {
+        Self.capsule(in: bounds).fill()
+    }
+
+    static func capsule(in rect: NSRect) -> NSBezierPath {
+        let radius = rect.height / 2
+        return NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    }
+}
+
+/// Cell for `ToolbarSearchField`: the same layout and capsule focus ring, because AppKit asks the cell (not the
+/// view) for the text frame while editing and for the focus ring of the field editor.
+private final class ToolbarSearchFieldCell: NSSearchFieldCell {
+    override func searchButtonRect(forBounds rect: NSRect) -> NSRect {
+        ToolbarSearchField.searchButtonRect(in: rect)
+    }
+
+    override func searchTextRect(forBounds rect: NSRect) -> NSRect {
+        ToolbarSearchField.textRect(in: rect, font: font)
+    }
+
+    override func cancelButtonRect(forBounds rect: NSRect) -> NSRect {
+        ToolbarSearchField.cancelButtonRect(in: rect)
+    }
+
+    override func titleRect(forBounds rect: NSRect) -> NSRect {
+        ToolbarSearchField.textRect(in: rect, font: font)
+    }
+
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        ToolbarSearchField.textRect(in: rect, font: font)
+    }
+
+    // A borderless search cell hands the field editor the whole cell frame, so the text (and the placeholder,
+    // which the field editor draws while focused) would start under the magnifier at the top edge.
+    override func edit(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, event: NSEvent?) {
+        super.edit(withFrame: rect, in: controlView, editor: textObj, delegate: delegate, event: event)
+        Self.place(textObj, in: rect, font: font)
+    }
+
+    override func select(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, start selStart: Int, length selLength: Int) {
+        super.select(withFrame: rect, in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
+        Self.place(textObj, in: rect, font: font)
+    }
+
+    override func resetCursorRect(_ cellFrame: NSRect, in controlView: NSView) {
+        super.resetCursorRect(cellFrame, in: controlView)
+        if let editor = (controlView as? NSControl)?.currentEditor() {
+            Self.place(editor, in: cellFrame, font: font)
+        }
+    }
+
+    /// Moves the field editor onto the text line. AppKit wraps it in a clip view, so the clip view is what moves.
+    private static func place(_ editor: NSText, in cellFrame: NSRect, font: NSFont?) {
+        let target = ToolbarSearchField.textRect(in: cellFrame, font: font)
+        if let clip = editor.superview as? NSClipView, clip.superview != nil {
+            if clip.frame != target { clip.frame = target }
+            if editor.frame.origin != .zero { editor.setFrameOrigin(.zero) }
+        } else if editor.frame != target {
+            editor.frame = target
+        }
+    }
+
+    override func focusRingMaskBounds(forFrame cellFrame: NSRect, in controlView: NSView) -> NSRect {
+        cellFrame
+    }
+
+    override func drawFocusRingMask(withFrame cellFrame: NSRect, in controlView: NSView) {
+        ToolbarSearchField.capsule(in: cellFrame).fill()
     }
 }
 
@@ -215,7 +400,7 @@ private struct HeaderCommandSearchField: View {
             store: store
         )
         .frame(minWidth: 120, idealWidth: 165, maxWidth: 320)
-        .frame(height: 24)
+        .frame(height: ToolbarSearchField.height)
     }
 }
 
@@ -239,6 +424,10 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
         field.onBecomeFirstResponder = { [weak coordinator = context.coordinator] in
             coordinator?.didFocusSearchField()
         }
+        field.onToolbarClickOutside = { [weak coordinator = context.coordinator, weak field] in
+            guard let field else { return }
+            coordinator?.toolbarClickOutside(field)
+        }
         field.placeholderString = "Find or run (⌘K)"
         field.isBordered = false
         field.isBezeled = false
@@ -253,6 +442,11 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
         field.setAccessibilityIdentifier("header.commandInput")
         field.stringValue = text
         return field
+    }
+
+    /// Always the full item height, so the capsule focus ring matches the toolbar's glass capsule.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ToolbarSearchField, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 165, height: ToolbarSearchField.height)
     }
 
     func updateNSView(_ nsView: ToolbarSearchField, context: Context) {
@@ -288,6 +482,16 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
         init(store: Store, text: Binding<String>) {
             self.store = store
             self.text = text
+        }
+
+        /// Closes the list (and ends editing) when it is open or the field is editing; any other toolbar click
+        /// leaves focus where it is, e.g. in a Deck filter field.
+        func toolbarClickOutside(_ field: NSSearchField) {
+            let editing = field.currentEditor() != nil
+            let query = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            let listOpen = !store.commandDropdownDismissed && (store.commandStartersOpen || !query.isEmpty)
+            guard editing || listOpen else { return }
+            SwitchboardCommandActions.dismissForOutsideClick(store: store, window: editing ? field.window : nil)
         }
 
         func didFocusSearchField() {

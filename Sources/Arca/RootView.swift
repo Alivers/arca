@@ -92,13 +92,8 @@ private struct CommandDropdownLayer: View {
                         Color.clear
                             .contentShape(.rect)
                             .onTapGesture {
-                                store.commandStartersOpen = false
-                                store.commandSelectedIndex = nil
-                                if !store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    // Dismiss the dropdown while keeping the live Switchboard filter active.
-                                    store.commandDropdownDismissed = true
-                                }
-                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                // Dismiss the dropdown while keeping the live Switchboard filter active.
+                                SwitchboardCommandActions.dismissForOutsideClick(store: store, window: NSApp.keyWindow)
                             }
                             .zIndex(20)
 
