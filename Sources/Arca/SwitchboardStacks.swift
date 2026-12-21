@@ -15,7 +15,7 @@ struct StackRailSection: View {
         let folded = store.foldedStacks.contains(stack.name)
         let services = stack.services.filter { service in
             guard let row = service.container else { return filter == .all }
-            return StackRailSection.matches(row, filter: filter)
+            return store.containerMatches(row, filter: filter)
         }
         let visCtx = store.visualContext
         let groupVis = visCtx.stackState(name: stack.name, memberContainerIDs: stack.containers.map(\.id))
@@ -101,15 +101,6 @@ struct StackRailSection: View {
         guard let row = service.container else { return .none }
         if store.composeHealth[row.id] == .unhealthy { return .bad }
         return containerStatus(row, engineRunning: engineRunning)
-    }
-
-    static func matches(_ row: ContainerRow, filter: ContainerFilter) -> Bool {
-        switch filter {
-        case .all: true
-        case .up: row.running
-        case .issues: SwitchboardFault.containerCauseText(state: row.state) != nil
-        case .ports: !row.portMappings.isEmpty
-        }
     }
 }
 
