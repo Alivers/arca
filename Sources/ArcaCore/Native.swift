@@ -25,7 +25,8 @@ public enum NativeParser {
             let memory = (resources["memoryInBytes"] as? NSNumber)?.int64Value ?? 0
             let mappings = (config["publishedPorts"] as? [[String: Any]] ?? []).compactMap { port -> PortMapping? in
                 guard let host = (port["hostPort"] as? NSNumber)?.intValue, let target = (port["containerPort"] as? NSNumber)?.intValue else { return nil }
-                return PortMapping(hostAddress: port["hostAddress"] as? String ?? "", hostPort: host, containerPort: target, transport: port["proto"] as? String ?? "tcp")
+                return PortMapping(hostAddress: port["hostAddress"] as? String ?? "", hostPort: host, containerPort: target, transport: port["proto"] as? String ?? "tcp",
+                                   count: (port["count"] as? NSNumber)?.intValue ?? 1)
             }
             let summary = "\(cpus) CPU · \(ByteCountFormatter.string(fromByteCount: memory, countStyle: .memory))" + (addresses.isEmpty ? "" : " · " + addresses)
             return ContainerRow(id: id, name: id, image: reference, state: state, status: summary, ports: mappings.map(\.label).joined(separator: ", "),

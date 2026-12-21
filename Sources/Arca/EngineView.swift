@@ -979,11 +979,11 @@ private struct TerminalSection: View {
     var body: some View {
         SBFormSection(
             title: "Terminal",
-            footer: "arca is container with a few Docker habits: run --privileged, --sysctl and --size, pulls of this Mac's platform only, and prune that shows what it frees before asking. Every other command goes to container unchanged. The docker link turns docker build, push and tag into container commands and hands other docker commands to Docker when it is installed. Arca never replaces a command it didn't install; while its docker link is in /opt/homebrew/bin, `brew install docker` can't link its own, so remove it first."
+            footer: "arca is container with a few Docker habits: run --privileged, --sysctl and --size, pulls of this Mac's platform only, and prune that shows what it frees before asking. Every other command goes to container unchanged. The docker link runs docker command lines (ps, run, logs, exec, build, …) as container commands and never calls another docker. Arca never replaces a command it didn't install; while its docker link is in /opt/homebrew/bin, `brew install docker` can't link its own, so remove it first."
         ) {
             TerminalLinkRow(link: .arca, title: "arca command", done: "arca is ready in Terminal", removed: "Removed the arca command")
             Rectangle().fill(Color.sbHairline).frame(height: 1)
-            TerminalLinkRow(link: .docker, title: "docker build uses Apple Container", done: "docker build now uses Apple Container",
+            TerminalLinkRow(link: .docker, title: "docker uses Apple Container", done: "docker now uses Apple Container",
                             removed: "Removed Arca's docker command")
             Rectangle().fill(Color.sbHairline).frame(height: 1)
             HStack {
@@ -1052,8 +1052,10 @@ private struct TerminalLinkRow: View {
             return "\(installed) points at an Arca.app that moved, is gone, or is older. Reinstall links it to this one."
         }
         if let installed {
+            let others = link.others
+            let otherNote = others.isEmpty ? "" : " Another \(link.name) is at \(others.joined(separator: ", ")); Terminal runs whichever comes first on PATH (which -a \(link.name) shows the order)."
             return "Installed at \(installed)" + (link.needsPathNote(for: installed)
-                ? ". Add \((installed as NSString).deletingLastPathComponent) to PATH, before any other \(link.name)." : ".")
+                ? ". Add \((installed as NSString).deletingLastPathComponent) to PATH, before any other \(link.name)." : ".") + otherNote
         }
         if !TerminalLink.helperExists { return "Not part of this Arca build." }
         guard let target = link.target else { return "Not installed: another \(link.name) already sits in every folder Arca would use." }
