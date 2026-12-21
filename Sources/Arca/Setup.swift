@@ -231,6 +231,13 @@ struct TerminalLink {
         return destination != Self.helper || !FileManager.default.isExecutableFile(atPath: destination)
     }
 
+    /// Other commands of this name that a Terminal could run instead of the link, depending on PATH order.
+    var others: [String] {
+        let fm = FileManager.default
+        return DockerCommand.otherCommands(name: name, home: Self.home, linkTarget: Self.linkTarget,
+                                           exists: { fm.fileExists(atPath: $0) || Self.linkTarget($0) != nil })
+    }
+
     /// A link in the home folder (`~/.local/bin`) works only once that folder is on PATH.
     func needsPathNote(for link: String) -> Bool { link.hasPrefix(Self.home + "/") }
 

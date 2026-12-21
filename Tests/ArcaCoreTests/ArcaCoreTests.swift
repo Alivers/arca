@@ -1364,12 +1364,6 @@ final class ArcaCoreTests {
         XCTAssertEqual(DockerCommand.installTarget(home: "/Users/me", isWritableFolder: { _ in true },
                                                    linkTarget: { $0 == "/opt/homebrew/bin/docker" ? "/Applications/Harbor.app/Contents/MacOS/harbor-docker" : nil },
                                                    exists: { $0 == "/opt/homebrew/bin/docker" }), "/opt/homebrew/bin/docker")
-        // A second, older link to harbor-docker on PATH is not "the real docker": it would pass the command back.
-        let mixed = ["/opt/homebrew/bin/docker": "/Applications/Arca.app/Contents/MacOS/arca-docker",
-                     "/Users/me/.local/bin/docker": "/Applications/Harbor.app/Contents/MacOS/harbor-docker",
-                     "/usr/local/bin/docker": "/Applications/Docker.app/Contents/Resources/bin/docker"]
-        XCTAssertEqual(DockerCommand.realDocker(path: "/opt/homebrew/bin:/Users/me/.local/bin:/usr/local/bin",
-                                                isExecutable: { mixed[$0] != nil }, resolve: { mixed[$0] ?? $0 }), "/usr/local/bin/docker")
     }
 
     func testDockerCommandRoutes() throws {
@@ -1387,23 +1381,19 @@ final class ArcaCoreTests {
         else { return XCTFail("not a build") }
         XCTAssertEqual(ttyLine.options.progress, "plain"); XCTAssertEqual(ttyLine.options.dockerfile, "-")
         guard case .build = try DockerCommand.route(["image", "build", "."], folder: folder, environment: [:]) else { return XCTFail("not a build") }
-        XCTAssertEqual(try DockerCommand.route(["push", "registry.example.com/a:1"], folder: folder, environment: [:]),
-                       .container(["image", "push", "registry.example.com/a:1"]))
-        XCTAssertEqual(try DockerCommand.route(["image", "push", "--platform=linux/amd64", "a:1"], folder: folder, environment: [:]),
-                       .container(["image", "push", "--platform", "linux/amd64", "a:1"]))
-        XCTAssertEqual(try DockerCommand.route(["tag", "a:1", "b:2"], folder: folder, environment: [:]), .container(["image", "tag", "a:1", "b:2"]))
+        func arca(_ docker: [String]) throws -> [String]? {
+            guard case .arca(let args, _) = try DockerCommand.route(docker, folder: folder, environment: [:]) else { return nil }
+            return args
+        }
+        XCTAssertEqual(try arca(["push", "registry.example.com/a:1"]), ["image", "push", "registry.example.com/a:1"])
+        XCTAssertEqual(try arca(["image", "push", "--platform=linux/amd64", "a:1"]), ["image", "push", "--platform", "linux/amd64", "a:1"])
+        XCTAssertEqual(try arca(["tag", "a:1", "b:2"]), ["image", "tag", "a:1", "b:2"])
         XCTAssertThrowsError(try DockerCommand.route(["push", "--all-tags", "a"], folder: folder, environment: [:]))
-        XCTAssertEqual(try DockerCommand.route(["ps", "-a"], folder: folder, environment: [:]), .passthrough)
-        XCTAssertEqual(try DockerCommand.route(["build", "--help"], folder: folder, environment: [:]), .container(["build", "--help"]))
-        XCTAssertEqual(try DockerCommand.route(["buildx", "ls"], folder: folder, environment: [:]), .passthrough)
+        XCTAssertEqual(try arca(["build", "--help"]), ["build", "--help"])
         XCTAssertEqual(try DockerCommand.route([], folder: folder, environment: [:]), .help)
-
-        // The real docker is the first one on PATH that isn't this helper.
+        XCTAssertEqual(try DockerCommand.route(["--help"], folder: folder, environment: [:]), .help)
         let links = ["/opt/homebrew/bin/docker": "/Applications/Arca.app/Contents/MacOS/arca-docker",
                      "/usr/local/bin/docker": "/Applications/Docker.app/Contents/Resources/bin/docker"]
-        XCTAssertEqual(DockerCommand.realDocker(path: "/opt/homebrew/bin:/usr/local/bin", isExecutable: { links[$0] != nil },
-                                                resolve: { links[$0] ?? $0 }), "/usr/local/bin/docker")
-        XCTAssertNil(DockerCommand.realDocker(path: "/opt/homebrew/bin", isExecutable: { links[$0] != nil }, resolve: { links[$0] ?? $0 }))
 
         // Install where the user can write and docker is free (or already Arca's); never over another docker.
         let home = "/Users/me"
@@ -1420,6 +1410,225 @@ final class ArcaCoreTests {
         XCTAssertNil(DockerCommand.installTarget(home: home, isWritableFolder: { _ in true }, linkTarget: { taken[$0] }, exists: { taken[$0] != nil }))
         XCTAssertEqual(DockerCommand.installedLink(home: home, linkTarget: { links[$0] }), "/opt/homebrew/bin/docker")
         XCTAssertNil(DockerCommand.installedLink(home: home, linkTarget: { _ in nil }))
+    }
+
+    func testDockerTranslationsAndListings() throws {
+        let folder = "/work/app"
+        func route(_ docker: [String]) throws -> DockerCommand.Route { try DockerCommand.route(docker, folder: folder, environment: [:]) }
+        func arca(_ docker: [String]) throws -> [String]? {
+            guard case .arca(let args, _) = try route(docker) else { return nil }
+            return args
+        }
+        func notes(_ docker: [String]) throws -> [String] {
+            guard case .arca(_, let notes) = try route(docker) else { return [] }
+            return notes
+        }
+        // run: docker-only options are named and left out, Apple Container's own pass, the command after the image is untouched.
+        let run = ["run", "-d", "--restart", "always", "-h", "web", "--cpus", "1.5", "-p", "8080:80", "--name", "web",
+                   "nginx:alpine", "sh", "-c", "x --restart"]
+        XCTAssertEqual(try arca(run), ["run", "-d", "--cpus", "2", "-p", "8080:80", "--name", "web", "nginx:alpine", "sh", "-c", "x --restart"])
+        XCTAssertEqual(try notes(run).count, 3)
+        XCTAssertEqual(try arca(["container", "create", "--net=back", "--privileged", "alpine"]), ["create", "--network", "back", "--privileged", "alpine"])
+        // docker's default network is Apple Container's `default`; host and container: networks don't exist.
+        XCTAssertEqual(try arca(["run", "--network", "bridge", "--net=bridge,alias=web.shop", "alpine"]),
+                       ["run", "--network", "default", "--network", "default,alias=web.shop", "alpine"])
+        XCTAssertThrowsError(try route(["run", "--network=host", "nginx"]))
+        XCTAssertThrowsError(try route(["run", "--net", "container:web", "nginx"]))
+        XCTAssertThrowsError(try route(["run", "-P", "nginx"]))
+        XCTAssertThrowsError(try route(["run", "--add-host", "a:1.2.3.4", "nginx"]))
+        // The arca layer still reads the result (--privileged, --size, …).
+        let expanded = try ArcaCLI.route(try XCTUnwrap(try arca(["run", "--privileged", "alpine"])), defaults: CLIDefaults(), environment: [:])
+        XCTAssertEqual(expanded.route, .container(["run"] + RunFlags.privilegedArguments + ["alpine"]))
+
+        XCTAssertEqual(try arca(["rm", "-fv", "a", "b"]), ["delete", "--force", "a", "b"])
+        XCTAssertEqual(try notes(["rm", "-v", "a"]).count, 1)
+        XCTAssertEqual(try arca(["rmi", "-f", "a:1"]), ["image", "delete", "a:1"])
+        XCTAssertEqual(try arca(["image", "rm", "a:1"]), ["image", "delete", "a:1"])
+        XCTAssertEqual(try arca(["logs", "--tail", "20", "-f", "web"]), ["logs", "-n", "20", "-f", "web"])
+        XCTAssertEqual(try arca(["logs", "--tail=all", "web"]), ["logs", "web"])
+        XCTAssertThrowsError(try route(["logs", "--since", "1h", "web"]))
+        XCTAssertThrowsError(try route(["logs", "a", "b"]))
+        XCTAssertEqual(try arca(["stop", "--time", "3", "a", "b"]), ["stop", "-t", "3", "a", "b"])
+        // docker waits 10 seconds before killing, container stop only 5.
+        XCTAssertEqual(try arca(["stop", "a"]), ["stop", "-t", "10", "a"])
+        XCTAssertEqual(try route(["restart", "a"]), .restart(stop: ["-t", "10"], names: ["a"]))
+        XCTAssertEqual(try route(["restart", "-t", "2", "a", "b"]), .restart(stop: ["-t", "2"], names: ["a", "b"]))
+        XCTAssertEqual(DockerCommand.restartCommands(stop: ["-t", "2"], names: ["a", "b"]),
+                       [["stop", "-t", "2", "a"], ["start", "a"], ["stop", "-t", "2", "b"], ["start", "b"]])
+        // A container run with --rm (options.json in its bundle) is deleted by its stop, so restart refuses it up front.
+        XCTAssertEqual(DockerCommand.createOptionsPath(appRoot: "/Users/me/Library/Application Support/com.apple.container", id: "web"),
+                       "/Users/me/Library/Application Support/com.apple.container/containers/web/options.json")
+        XCTAssertTrue(DockerCommand.autoRemoves(optionsJSON: Data(#"{"autoRemove":true}"#.utf8)))
+        XCTAssertFalse(DockerCommand.autoRemoves(optionsJSON: Data(#"{"autoRemove":false,"rootFsOverride":null}"#.utf8)))
+        XCTAssertFalse(DockerCommand.autoRemoves(optionsJSON: nil))
+        XCTAssertNil(DockerCommand.restartRefusal(autoRemoving: []))
+        XCTAssertTrue(DockerCommand.restartRefusal(autoRemoving: ["web"])?.contains("web was run with --rm") == true)
+        XCTAssertEqual(try route(["start", "a", "b"]), .steps([["start", "a"], ["start", "b"]]))
+        XCTAssertEqual(try arca(["start", "-ai", "a"]), ["start", "-a", "-i", "a"])
+        XCTAssertThrowsError(try route(["start", "-a", "a", "b"]))
+        XCTAssertEqual(try arca(["exec", "-it", "web", "sh"]), ["exec", "-it", "web", "sh"])
+        XCTAssertEqual(try arca(["cp", "-a", "./f", "web:/tmp/f"]), ["copy", "./f", "web:/tmp/f"])
+        XCTAssertThrowsError(try route(["cp", "web:/etc", "-"]))
+        XCTAssertEqual(try arca(["stats", "--no-stream", "-a"]), ["stats", "--no-stream"])
+        XCTAssertThrowsError(try route(["stats", "--format", "{{.Name}}"]))
+
+        // inspect: --type picks the command; without it the engine's container list decides.
+        XCTAssertEqual(try arca(["inspect", "--type", "image", "nginx"]), ["image", "inspect", "nginx"])
+        XCTAssertEqual(try arca(["volume", "inspect", "data"]), ["volume", "inspect", "data"])
+        XCTAssertEqual(try route(["inspect", "web"]), .inspect(["web"]))
+        XCTAssertThrowsError(try route(["inspect", "-f", "{{.State}}", "web"]))
+        XCTAssertEqual(try DockerCommand.inspectArguments(["web", "db"], containers: ["web", "db", "x"]), ["inspect", "web", "db"])
+        XCTAssertEqual(try DockerCommand.inspectArguments(["nginx"], containers: ["web"]), ["image", "inspect", "nginx"])
+        XCTAssertThrowsError(try DockerCommand.inspectArguments(["web", "nginx"], containers: ["web"]))
+
+        // Prunes go through arca prune, which lists and asks; image prune without -a stays dangling-only.
+        XCTAssertEqual(try arca(["system", "prune", "-af", "--volumes"]), ["prune", "--all", "-f", "--volumes"])
+        XCTAssertEqual(try arca(["system", "prune", "--filter", "until=24h"]), ["prune", "--older-than", "24h"])
+        XCTAssertThrowsError(try route(["system", "prune", "--filter", "label=x"]))
+        // Prunes that delete at once ask first, as docker does, unless -f.
+        XCTAssertEqual(try route(["image", "prune"]), .confirm(question: "WARNING! This will remove all dangling images.", command: ["image", "prune"]))
+        XCTAssertEqual(try arca(["image", "prune", "-f"]), ["image", "prune"])
+        guard case .confirm(_, ["network", "prune"]) = try route(["network", "prune"]) else { return XCTFail("network prune asks") }
+        XCTAssertEqual(try arca(["network", "prune", "--force"]), ["network", "prune"])
+        XCTAssertEqual(try notes(["builder", "prune"]).count, 1)
+        XCTAssertEqual(try notes(["system", "prune"]).count, 2)
+        XCTAssertEqual(try notes(["system", "prune", "-a"]).count, 1)
+        // Settings names other dockers beside Arca's link; the link itself and an older helper don't count.
+        let beside = ["/usr/local/bin/docker": "/Applications/OrbStack.app/Contents/MacOS/xbin/docker",
+                      "/opt/homebrew/bin/docker": "/Applications/Arca.app/Contents/MacOS/arca-cli",
+                      "/Users/me/.local/bin/docker": "/Applications/Harbor.app/Contents/MacOS/harbor-docker"]
+        XCTAssertEqual(DockerCommand.otherCommands(home: "/Users/me", linkTarget: { beside[$0] }, exists: { beside[$0] != nil || $0 == "/usr/bin/docker" }),
+                       ["/usr/local/bin/docker", "/usr/bin/docker"])
+        XCTAssertEqual(try arca(["image", "prune", "-a", "-f"]), ["prune", "--images", "-f"])
+        XCTAssertEqual(try arca(["container", "prune", "-f"]), ["prune", "--containers", "-f"])
+        XCTAssertEqual(try arca(["volume", "prune", "-f"]), ["prune", "--volumes", "-f"])
+        XCTAssertEqual(try arca(["builder", "prune"]), ["prune", "--build-cache"])
+
+        XCTAssertEqual(try arca(["volume", "create", "--name", "data", "-d", "local", "--opt=journal=none"]), ["volume", "create", "--opt", "journal=none", "data"])
+        XCTAssertThrowsError(try route(["volume", "create", "-d", "nfs", "x"]))
+        XCTAssertEqual(try arca(["volume", "ls", "-q"]), ["volume", "list", "-q"])
+        XCTAssertEqual(try arca(["network", "create", "-d", "bridge", "--subnet", "192.168.100.0/24", "back"]),
+                       ["network", "create", "--subnet", "192.168.100.0/24", "back"])
+        XCTAssertEqual(try arca(["network", "create", "--subnet", "fd00:1::/64", "--subnet=10.9.0.0/24", "dual"]),
+                       ["network", "create", "--subnet-v6", "fd00:1::/64", "--subnet", "10.9.0.0/24", "dual"])
+        XCTAssertEqual(try arca(["network", "rm", "back"]), ["network", "delete", "back"])
+        XCTAssertThrowsError(try route(["network", "connect", "back", "web"]))
+        XCTAssertEqual(try arca(["login", "-u", "me", "--password-stdin"]), ["registry", "login", "--username", "me", "--password-stdin", "docker.io"])
+        XCTAssertThrowsError(try route(["login", "-p", "secret"]))
+        XCTAssertEqual(try arca(["logout", "ghcr.io"]), ["registry", "logout", "ghcr.io"])
+        XCTAssertEqual(try arca(["compose", "-p", "shop", "up", "-d"]), ["compose", "-p", "shop", "up", "-d"])
+        XCTAssertEqual(try arca(["pull", "-q", "nginx"]), ["pull", "nginx"])
+        XCTAssertEqual(try arca(["save", "-o", "x.tar", "nginx"]), ["image", "save", "-o", "x.tar", "nginx"])
+        XCTAssertEqual(try arca(["version"]), ["--version"])
+        XCTAssertEqual(try arca(["--version"]), ["--version"])
+        XCTAssertEqual(try arca(["info"]), ["system", "status"])
+        XCTAssertEqual(try route(["port", "web", "80"]), .port(container: "web", privatePort: "80"))
+        // Docker's own global options: harmless ones are dropped, a daemon address is refused.
+        guard case .ps = try route(["-D", "--context", "default", "ps"]) else { return XCTFail("not ps") }
+        XCTAssertThrowsError(try route(["-H", "tcp://1.2.3.4:2375", "ps"]))
+        XCTAssertThrowsError(try route(["--context", "orbstack", "ps"]))
+        // Nothing is handed to another docker: commands Apple Container can't do fail with the reason.
+        for command in ["pause", "top", "attach", "wait", "events", "swarm", "buildx"] { XCTAssertThrowsError(try route([command, "x"])) }
+        XCTAssertThrowsError(try route(["frobnicate"]))
+        guard case .text = try route(["ps", "--help"]) else { return XCTFail("ps --help") }
+        XCTAssertEqual(ArcaCLI.dockerArguments(["-n", "docker", "ps"])?.globals, ["-n"])
+        XCTAssertEqual(ArcaCLI.dockerArguments(["-n", "docker", "ps"])?.docker, ["ps"])
+        XCTAssertNil(ArcaCLI.dockerArguments(["ps"]))
+
+        // docker ps, read from container list rows.
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let utc = TimeZone(identifier: "UTC")!
+        var webDetails = ContainerDetails()
+        webDetails.created = now.addingTimeInterval(-7200); webDetails.started = now.addingTimeInterval(-3000)
+        webDetails.command = ["/docker-entrypoint.sh", "nginx", "-g", "daemon off;"]
+        webDetails.labels = ["tier": "front", "com.arca.compose.project": "shop"]
+        webDetails.networks = [.init(name: "default")]
+        webDetails.mounts = [.init(kind: "volume", source: "html", destination: "/usr/share/nginx/html", readOnly: true)]
+        let web = ContainerRow(id: "web", name: "web", image: "docker.io/library/nginx:alpine", state: "running", status: "", ports: "",
+                               portMappings: [PortMapping(hostPort: 8080, containerPort: 80)], details: webDetails)
+        var dbDetails = ContainerDetails()
+        dbDetails.created = now.addingTimeInterval(-86_400 * 3); dbDetails.started = now.addingTimeInterval(-86_400)
+        dbDetails.command = ["postgres"]
+        let db = ContainerRow(id: "db", name: "db", image: "docker.io/library/postgres:17", state: "stopped", status: "", ports: "", details: dbDetails)
+        var newDetails = ContainerDetails(); newDetails.created = now.addingTimeInterval(-30)
+        let fresh = ContainerRow(id: "fresh", name: "fresh", image: "ghcr.io/acme/tool:1", state: "stopped", status: "", ports: "", details: newDetails)
+        let rows = [db, web, fresh]
+
+        let table = try DockerPS.parse([]).render(rows, now: now, timeZone: utc)
+        XCTAssertEqual(table, """
+            CONTAINER ID   IMAGE                            COMMAND                  CREATED       STATUS          PORTS                  NAMES
+            web            docker.io/library/nginx:alpine   "/docker-entrypoint.…"   2 hours ago   Up 50 minutes   0.0.0.0:8080->80/tcp   web
+            """)
+        XCTAssertEqual(try DockerPS.parse(["-aq"]).render(rows, now: now), "fresh\nweb\ndb")
+        XCTAssertEqual(try DockerPS.parse(["-a", "--format", "{{.Names}}: {{.Status}} ({{.State}})"]).render(rows, now: now),
+                       "fresh: Created (created)\nweb: Up 50 minutes (running)\ndb: Exited (exited)")
+        XCTAssertEqual(try DockerPS.parse(["-q", "-f", "status=exited"]).render(rows, now: now), "db")
+        XCTAssertEqual(try DockerPS.parse(["-aq", "-f", "ancestor=nginx"]).render(rows, now: now), "web")
+        XCTAssertEqual(try DockerPS.parse(["-aq", "-f", "label=tier=front", "-f", "network=default"]).render(rows, now: now), "web")
+        XCTAssertEqual(try DockerPS.parse(["-q", "-n", "2"]).render(rows, now: now), "fresh\nweb")
+        XCTAssertEqual(try DockerPS.parse(["-ql"]).render(rows, now: now), "fresh")
+        XCTAssertEqual(try DockerPS.parse(["--format", "{{.Label \"tier\"}}|{{.Mounts}}|{{.LocalVolumes}}|{{.Networks}}"]).render(rows, now: now),
+                       "front|html|1|default")
+        XCTAssertEqual(try DockerPS.parse(["--no-trunc", "--format", "{{.Command}}"]).render(rows, now: now),
+                       "\"/docker-entrypoint.sh nginx -g daemon off;\"")
+        XCTAssertEqual(try DockerPS.parse(["--format", "table {{.Names}}\\t{{.RunningFor}}"]).render(rows, now: now),
+                       "NAMES     CREATED\nweb       2 hours ago")
+        let jsonLine = try DockerPS.parse(["--format", "json"]).render(rows, now: now, timeZone: utc)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(jsonLine.utf8)) as? [String: String])
+        XCTAssertEqual(object["Names"], "web"); XCTAssertEqual(object["State"], "running"); XCTAssertEqual(object["Ports"], "0.0.0.0:8080->80/tcp")
+        XCTAssertTrue(object["CreatedAt"]?.hasPrefix("2027-01-15 06:00:00 +0000 ") == true)   // then the zone's abbreviation
+        XCTAssertTrue(jsonLine.hasPrefix("{\"Command\":"))   // keys sorted, as Go writes a map
+        XCTAssertEqual(try DockerPS.parse(["--format", "{{json .Names}}"]).render(rows, now: now), "\"web\"")
+        XCTAssertThrowsError(try DockerPS.parse(["--format", "{{if .Names}}x{{end}}"]))
+        XCTAssertThrowsError(try DockerPS.parse(["--format", "{{.Nope}}"]))
+        XCTAssertThrowsError(try DockerPS.parse(["-f", "before=web"]))
+
+        XCTAssertEqual(DockerTime.human(0.5), "Less than a second")
+        XCTAssertEqual(DockerTime.human(61), "About a minute")
+        XCTAssertEqual(DockerTime.human(3500), "58 minutes")
+        XCTAssertEqual(DockerTime.human(5400), "2 hours")
+        XCTAssertEqual(DockerTime.human(86_400 * 3), "3 days")
+        XCTAssertEqual(DockerTime.human(86_400 * 20), "2 weeks")
+        XCTAssertEqual(DockerTime.size(187_300_000), "187MB")
+        XCTAssertEqual(DockerTime.size(7_800_000), "7.8MB")
+        XCTAssertEqual(DockerTime.size(1_234_000_000), "1.23GB")
+        XCTAssertEqual(DockerTime.size(512), "512B")
+
+        // docker images.
+        let nginx = ImageRow(reference: "docker.io/library/nginx:alpine", repository: "docker.io/library/nginx", tag: "alpine",
+                             digest: "sha256:0123456789abcdef0123", size: "", sizeBytes: 21_400_000, created: now.addingTimeInterval(-86_400 * 10))
+        let tool = ImageRow(reference: "ghcr.io/acme/tool:1", repository: "ghcr.io/acme/tool", tag: "1", digest: "sha256:fedcba9876543210ff",
+                            size: "", sizeBytes: 1_234_000_000, created: now.addingTimeInterval(-7200))
+        let dangling = ImageRow(reference: "sha256:aaaabbbbccccdddd", repository: "sha256", tag: "<none>", digest: "sha256:aaaabbbbccccdddd",
+                                size: "", sizeBytes: nil, created: nil)
+        let images = [nginx, tool, dangling]
+        XCTAssertEqual(try DockerImages.parse([]).render(images, containers: rows, now: now), """
+            REPOSITORY          TAG       IMAGE ID       CREATED       SIZE
+            ghcr.io/acme/tool   1         fedcba987654   2 hours ago   1.23GB
+            nginx               alpine    0123456789ab   10 days ago   21.4MB
+            <none>              <none>    aaaabbbbcccc   N/A           N/A
+            """)
+        XCTAssertEqual(try DockerImages.parse(["-q", "nginx"]).render(images, containers: rows, now: now), "nginx:alpine")
+        XCTAssertEqual(try DockerImages.parse(["-q", "-f", "dangling=true"]).render(images, containers: rows, now: now), "sha256:aaaabbbbccccdddd")
+        XCTAssertEqual(try DockerImages.parse(["-q", "-f", "reference=ghcr.io/*/*"]).render(images, containers: rows, now: now), "ghcr.io/acme/tool:1")
+        XCTAssertEqual(try DockerImages.parse(["-q", "-f", "reference=*"]).render(images, containers: rows, now: now), "nginx:alpine")
+        XCTAssertEqual(try DockerImages.parse(["--format", "{{.Repository}}:{{.Tag}} {{.Containers}}", "nginx:alpine"])
+                        .render(images, containers: rows, now: now), "nginx:alpine 1")
+        XCTAssertEqual(try DockerImages.parse(["--digests", "--format", "table"]).format, try DockerImages.parse(["--digests"]).format)
+        XCTAssertThrowsError(try DockerImages.parse(["-f", "label=x"]))
+
+        // docker port.
+        XCTAssertEqual(try DockerPort.render(web, privatePort: nil), "80/tcp -> 0.0.0.0:8080")
+        XCTAssertEqual(try DockerPort.render(web, privatePort: "80/tcp"), "0.0.0.0:8080")
+        XCTAssertThrowsError(try DockerPort.render(web, privatePort: "443"))
+        // A published range (-p 127.0.0.1:8000-8002:9000-9002/udp) is one mapping with a count.
+        let range = PortMapping(hostAddress: "127.0.0.1", hostPort: 8000, containerPort: 9000, transport: "udp", count: 3)
+        let ranged = ContainerRow(id: "r", name: "r", image: "x", state: "running", status: "", ports: "", portMappings: [range])
+        XCTAssertEqual(DockerPS.port(range), "127.0.0.1:8000-8002->9000-9002/udp")
+        XCTAssertEqual(range.label, "8000-8002 → 9000-9002/udp")
+        XCTAssertEqual(try DockerPort.render(ranged, privatePort: "9001/udp"), "127.0.0.1:8001")
+        XCTAssertEqual(try DockerPort.render(ranged, privatePort: nil).split(separator: "\n").count, 3)
+        XCTAssertEqual(DockerFormat.tabulate(["A\tBB", "CCCCCCCCCCCC\tD"]), "A" + String(repeating: " ", count: 14) + "BB\nCCCCCCCCCCCC   D")
     }
 
     func testArcaCLIRoutesAndRunFlags() throws {
@@ -1488,7 +1697,6 @@ final class ArcaCoreTests {
         XCTAssertEqual(try route(["-q"]).route, .help)
         XCTAssertEqual(try route(["help", "run"]).route, .container(["help", "run"]))
         XCTAssertEqual(try route(["--version"]).route, .version)
-        XCTAssertEqual(try route(["docker", "build", "."]).route, .docker(["build", "."]))
         XCTAssertTrue(try route(["-q", "ls"]).globals.quiet)
 
         // prune options and durations.
@@ -5139,6 +5347,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testSwitchboardColumnLayout()
         try suite.testDockerBuildCommandLines()
         try suite.testDockerCommandRoutes()
+        try suite.testDockerTranslationsAndListings()
         try suite.testArcaCLIRoutesAndRunFlags()
         try suite.testPrunePlanAndContainerResourceDefaults()
         try suite.testImageSlimPlan()
@@ -5168,6 +5377,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testPreparedStatsSeriesFilteringScalesAndEvents()
         suite.testDeckTabsCloseWhenResourcesAreGone()
         try suite.testLegacyHarborMigration()
-        print("PASS: 72 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, arca stats --record and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
+        print("PASS: 73 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, docker command translations (run, rm, logs, restart, inspect, prunes, volumes, networks, login, refusals) and docker ps / images / port listings and --format templates, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, arca stats --record and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
     }
 }

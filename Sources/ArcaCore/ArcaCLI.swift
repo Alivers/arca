@@ -23,8 +23,6 @@ public enum ArcaCLI {
         case compose(ComposeCommand)
         /// Print this text (a subcommand's help).
         case text(String)
-        /// Docker-syntax arguments for `DockerCommand` (`arca docker …`, or this binary linked as `docker`).
-        case docker([String])
         case help
         case version
     }
@@ -78,8 +76,6 @@ public enum ArcaCLI {
             return args.count > 1 && verb == "help" ? plain(.container(args)) : plain(.help)
         case "--version", "version":
             return plain(.version)
-        case "docker":
-            return plain(.docker(Array(args.dropFirst())))
         case "run", "create":
             let expanded = try RunFlags.expand(Array(args.dropFirst()), verb: verb, defaults: defaults, memoryAdvisor: memoryAdvisor)
             return Invocation(globals: globals, route: .container([verb] + expanded.arguments), notes: expanded.notes,
@@ -139,6 +135,16 @@ public enum ArcaCLI {
         }
     }
 
+    /// `arca [-n] [-q] docker …`: the global options and the docker arguments, which `DockerCommand` translates
+    /// into `arca` arguments first (this binary linked as `docker` does the same without the `docker` word).
+    public static func dockerArguments(_ arguments: [String]) -> (globals: [String], docker: [String])? {
+        var globals: [String] = []
+        var rest = arguments[...]
+        while let first = rest.first, ["-n", "--dry-run", "-q", "--quiet"].contains(first) { globals.append(first); rest = rest.dropFirst() }
+        guard rest.first == "docker" else { return nil }
+        return (globals, Array(rest.dropFirst()))
+    }
+
     public static let usage = """
         arca — Apple Container with a few Docker habits. Every other command goes to `container` unchanged.
 
@@ -168,7 +174,7 @@ public enum ArcaCLI {
           arca down [-v]                stop and delete it (-v: its volumes too)
           arca compose ps|logs|exec|start|stop|restart|config|build|pull …
                                         the rest of the compose subset (arca compose --help)
-          arca docker build|push|tag …  Docker syntax, run with Apple Container
+          arca docker …                 docker syntax (ps, run, logs, build, …), run with Apple Container
           arca <anything else>         the same as `container <anything else>`
 
           -n, --dry-run   print the container commands instead of running them

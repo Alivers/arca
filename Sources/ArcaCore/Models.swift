@@ -6,10 +6,17 @@ public struct PortMapping: Hashable, Sendable {
     public var hostPort: Int
     public var containerPort: Int
     public var transport: String
-    public init(hostAddress: String = "", hostPort: Int, containerPort: Int, transport: String = "tcp") {
+    /// How many consecutive ports this publishes (`-p 8000-8002:9000-9002` is one mapping with a count of 3).
+    public var count: Int
+    public init(hostAddress: String = "", hostPort: Int, containerPort: Int, transport: String = "tcp", count: Int = 1) {
         self.hostAddress = hostAddress; self.hostPort = hostPort; self.containerPort = containerPort; self.transport = transport.lowercased()
+        self.count = max(1, count)
     }
-    public var label: String { "\(hostPort) → \(containerPort)" + (transport == "tcp" ? "" : "/" + transport) }
+    /// `8080`, or `8000-8002` for a range.
+    public static func range(_ first: Int, _ count: Int) -> String { count > 1 ? "\(first)-\(first + count - 1)" : "\(first)" }
+    public var label: String {
+        "\(Self.range(hostPort, count)) → \(Self.range(containerPort, count))" + (transport == "tcp" ? "" : "/" + transport)
+    }
     public var url: URL? {
         guard transport == "tcp" else { return nil }
         let host = ["", "0.0.0.0", "::", "[::]"].contains(hostAddress) ? "localhost" : hostAddress.contains(":") && !hostAddress.hasPrefix("[") ? "[\(hostAddress)]" : hostAddress
