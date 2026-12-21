@@ -353,7 +353,6 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
         field.sendsSearchStringImmediately = true
         field.sendsWholeSearchString = false
         field.focusRingType = .default
-        field.centersPlaceholder = false
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setAccessibilityIdentifier("header.commandInput")
