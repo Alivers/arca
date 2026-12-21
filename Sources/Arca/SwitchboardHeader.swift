@@ -160,6 +160,18 @@ enum SwitchboardCommandActions {
         return true
     }
 
+    /// A click outside the field and the dropdown: close the list but keep a typed query as the live
+    /// Switchboard filter, and end editing.
+    @MainActor
+    static func dismissForOutsideClick(store: Store, window: NSWindow?) {
+        store.commandStartersOpen = false
+        store.commandSelectedIndex = nil
+        if !store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            store.commandDropdownDismissed = true
+        }
+        window?.makeFirstResponder(nil)
+    }
+
     @MainActor
     static func closeDropdown(store: Store) {
         store.commandStartersOpen = false
@@ -208,6 +220,10 @@ private final class ToolbarSearchField: NSSearchField {
     private static let cancelSize: CGFloat = 14
 
     var onBecomeFirstResponder: (() -> Void)?
+    /// A mouse-down elsewhere in the toolbar while this field is editing. The dropdown's backdrop covers only
+    /// the content area, so clicks on empty toolbar space would otherwise leave the list open.
+    var onToolbarClickOutside: (() -> Void)?
+    private var mouseMonitor: Any?
 
     override class var cellClass: AnyClass? {
         get { ToolbarSearchFieldCell.self }
@@ -224,6 +240,31 @@ private final class ToolbarSearchField: NSSearchField {
             onBecomeFirstResponder?()
         }
         return accepted
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let mouseMonitor {
+            NSEvent.removeMonitor(mouseMonitor)
+            self.mouseMonitor = nil
+        }
+        guard window != nil else { return }
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            let point = event.locationInWindow
+            let windowNumber = event.windowNumber
+            MainActor.assumeIsolated {
+                self?.handleMouseDown(at: point, windowNumber: windowNumber)
+            }
+            return event
+        }
+    }
+
+    private func handleMouseDown(at point: NSPoint, windowNumber: Int) {
+        guard let window, window.windowNumber == windowNumber, currentEditor() != nil else { return }
+        // Only the toolbar strip: clicks in the content area go to the dropdown or its backdrop.
+        guard point.y > window.contentLayoutRect.maxY else { return }
+        guard !bounds.contains(convert(point, from: nil)) else { return }
+        onToolbarClickOutside?()
     }
 
     // MARK: Layout
@@ -383,6 +424,9 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
         field.onBecomeFirstResponder = { [weak coordinator = context.coordinator] in
             coordinator?.didFocusSearchField()
         }
+        field.onToolbarClickOutside = { [weak coordinator = context.coordinator, weak field] in
+            coordinator?.dismissForOutsideClick(window: field?.window)
+        }
         field.placeholderString = "Find or run (⌘K)"
         field.isBordered = false
         field.isBezeled = false
@@ -437,6 +481,10 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
         init(store: Store, text: Binding<String>) {
             self.store = store
             self.text = text
+        }
+
+        func dismissForOutsideClick(window: NSWindow?) {
+            SwitchboardCommandActions.dismissForOutsideClick(store: store, window: window)
         }
 
         func didFocusSearchField() {
