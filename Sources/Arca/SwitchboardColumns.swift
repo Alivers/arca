@@ -351,13 +351,8 @@ private struct NetworkRailSection: View {
                         .foregroundStyle(Color.sbInk2)
                         .padding(.leading, 22).padding(.vertical, 4)
                 } else {
-                    VStack(spacing: 2) {
-                        ForEach(Array(members.enumerated()), id: \.element.id) { idx, ctr in
-                            if idx > 0 {
-                                Rectangle()
-                                    .fill(Color.sbHairline)
-                                    .frame(height: 1)
-                            }
+                    VStack(spacing: 4) {
+                        ForEach(members, id: \.id) { ctr in
                             let id = SwitchboardResourceID.container(ctr.id)
                             let netAddress = ctr.details?.networks.first { $0.name == network.name }?.address ?? ""
                             let vis = visCtx.rowState(
@@ -632,7 +627,7 @@ private struct ContainerRowCard: View {
                         SBStatusGlyph(status: statusKind, size: 8.5)
                         Text(container.name)
                             .font(SBFont.rowName)
-                            .foregroundStyle(Color.sbInk)
+                            .foregroundStyle(vis.highlight.nameInk)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         if !stateOrIP.isEmpty {
@@ -690,7 +685,7 @@ private struct ContainerRowCard: View {
                 }
 
                 // Exactly ONE primary action per row by state: Start, Stop, Logs (faulted), or outlined accent port plug.
-                primaryActionButton(bad: bad, busy: busy, firstPort: firstPort, id: id)
+                primaryActionButton(bad: bad, busy: busy, firstPort: firstPort, id: id, resting: !showSecondary)
             }
             .frame(minHeight: 22)
 
@@ -804,14 +799,20 @@ private struct ContainerRowCard: View {
     }
 
     @ViewBuilder
-    private func primaryActionButton(bad: Bool, busy: Bool, firstPort: PortMapping?, id: SwitchboardResourceID) -> some View {
-        if bad {
+    private func primaryActionButton(bad: Bool, busy: Bool, firstPort: PortMapping?, id: SwitchboardResourceID, resting: Bool) -> some View {
+        // At rest a row shows only its blue port plug; grey actions wait for hover, focus, or selection
+        // (the context menu always has them), so the columns read as names and state, not a wall of buttons.
+        if bad && resting {
+            EmptyView()
+        } else if bad {
             Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
         } else if container.running, let port = firstPort, let url = port.url {
             Button(":\(String(port.hostPort)) ↗") { store.openPort(url, for: id) }
                 .buttonStyle(SBButtonStyle(tone: .plug, compact: true))
                 .help("Open \(url.absoluteString)")
+        } else if resting {
+            EmptyView()
         } else if container.running {
             Button(busy ? "…" : "Stop") { store.stop(container) }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
@@ -966,13 +967,8 @@ private struct ClustersSectionList: View {
                     )
 
                     // Nodes as plain rows under a thin 1 pt secondary left rail (matching networks)
-                    VStack(spacing: 2) {
-                        ForEach(Array(cluster.nodes.enumerated()), id: \.element.id) { idx, node in
-                            if idx > 0 {
-                                Rectangle()
-                                    .fill(Color.sbHairline)
-                                    .frame(height: 1)
-                            }
+                    VStack(spacing: 4) {
+                        ForEach(cluster.nodes, id: \.id) { node in
                             let nodeID = SwitchboardResourceID.clusterNode(cluster: cluster.name, node: node.name)
                             let nodeVis = visCtx.rowState(
                                 for: nodeID,
@@ -1033,7 +1029,7 @@ private struct ClusterHeaderRow: View {
                         SBStatusGlyph(status: statusKind, size: 8.5)
                         Text(cluster.name)
                             .font(SBFont.rowName)
-                            .foregroundStyle(Color.sbInk)
+                            .foregroundStyle(vis.highlight.nameInk)
                             .lineLimit(1)
                         if !cluster.kubernetesVersion.isEmpty {
                             Text(cluster.kubernetesVersion)
@@ -1059,9 +1055,11 @@ private struct ClusterHeaderRow: View {
                     .disabled(busy)
                 }
 
-                Button("Kubeconfig") { store.writeKubeconfig(cluster: cluster.name) }
-                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                    .disabled(busy)
+                if hovering || rowFocused || vis.isSelected {
+                    Button("Kubeconfig") { store.writeKubeconfig(cluster: cluster.name) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .disabled(busy)
+                }
             }
             .frame(minHeight: 22)
 
@@ -1133,7 +1131,7 @@ private struct ClusterNodeRow: View {
                         SBStatusGlyph(status: statusKind, size: 8.5)
                         Text(shortName)
                             .font(SBFont.rowName)
-                            .foregroundStyle(Color.sbInk)
+                            .foregroundStyle(vis.highlight.nameInk)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .layoutPriority(1)
@@ -1150,8 +1148,10 @@ private struct ClusterNodeRow: View {
                     Button("Shell") { store.openNodeShell(node.name) }
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 }
-                Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
-                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                if showSecondary {
+                    Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                }
             }
             .frame(minHeight: 22)
 
@@ -1210,13 +1210,8 @@ private struct MachinesSectionList: View {
     var body: some View {
         let visCtx = store.visualContext
         let engineRunning = store.engine.isRunning
-        VStack(spacing: 2) {
-            ForEach(Array(machines.enumerated()), id: \.element.id) { idx, vm in
-                if idx > 0 {
-                    Rectangle()
-                        .fill(Color.sbHairline)
-                        .frame(height: 1)
-                }
+        VStack(spacing: 4) {
+            ForEach(machines, id: \.id) { vm in
                 let id = SwitchboardResourceID.machine(vm.name)
                 let vis = visCtx.rowState(for: id, searchableFields: [vm.name, vm.state, vm.ip, "vm", "machine"])
                 let status: SBStatusKind = engineRunning && vm.running ? .ok : .idle
@@ -1254,7 +1249,7 @@ private struct MachineRowCard: View {
                         SBStatusGlyph(status: statusKind, size: 8.5)
                         Text(machine.name)
                             .font(SBFont.rowName)
-                            .foregroundStyle(Color.sbInk)
+                            .foregroundStyle(vis.highlight.nameInk)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                     }
@@ -1273,13 +1268,16 @@ private struct MachineRowCard: View {
                     }
                 }
 
-                // Single primary action by state: Stop (when running) or Start (when stopped).
-                Button(busy ? "…" : (machine.running ? "Stop" : "Start")) {
-                    machine.running ? store.stopMachine(machine.name) : store.openMachineInTerminal(machine.name)
+                // Single primary action by state (Stop when running, Start when stopped), shown on hover,
+                // focus, or selection like every other grey row action.
+                if showSecondary || busy {
+                    Button(busy ? "…" : (machine.running ? "Stop" : "Start")) {
+                        machine.running ? store.stopMachine(machine.name) : store.openMachineInTerminal(machine.name)
+                    }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .accessibilityLabel(busy ? "Working" : (machine.running ? "Stop \(machine.name)" : "Start \(machine.name)"))
+                    .disabled(busy)
                 }
-                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                .accessibilityLabel(busy ? "Working" : (machine.running ? "Stop \(machine.name)" : "Start \(machine.name)"))
-                .disabled(busy)
             }
             .frame(minHeight: 22)
 
@@ -1543,14 +1541,8 @@ private struct VolumesSectionList: View {
 
     var body: some View {
         let visCtx = store.visualContext
-        VStack(spacing: 3) {
-            ForEach(Array(summaries.enumerated()), id: \.element.volume.id) { idx, summary in
-                let prevMounted = idx > 0 && summaries[idx - 1].isMounted
-                if idx > 0 && prevMounted && summary.isMounted {
-                    Rectangle()
-                        .fill(Color.sbHairline)
-                        .frame(height: 1)
-                }
+        VStack(spacing: 4) {
+            ForEach(summaries, id: \.volume.id) { summary in
                 let vol = summary.volume
                 let id = SwitchboardResourceID.volume(vol.name)
                 let vis = visCtx.rowState(for: id, searchableFields: [vol.name, summary.mountSummary, "vol"])
@@ -1559,7 +1551,6 @@ private struct VolumesSectionList: View {
                     visualState: vis,
                     busy: store.isBusy("volume " + vol.name)
                 )
-                .padding(.top, idx > 0 && prevMounted && !summary.isMounted ? 3 : 0)
             }
         }
     }
@@ -1574,13 +1565,8 @@ private struct ImagesSectionList: View {
     var body: some View {
         let visCtx = store.visualContext
         let expanded = store.unusedImagesExpanded
-        VStack(spacing: 2) {
-            ForEach(Array(catalog.active.enumerated()), id: \.element.id) { idx, entry in
-                if idx > 0 {
-                    Rectangle()
-                        .fill(Color.sbHairline)
-                        .frame(height: 1)
-                }
+        VStack(spacing: 4) {
+            ForEach(catalog.active, id: \.id) { entry in
                 let img = entry.image
                 let id = SwitchboardResourceID.image(img.reference)
                 let displayName = compactImageDisplayName(img)
@@ -1658,16 +1644,23 @@ private struct VolumePillRow: View {
                 store.focus(id)
             } label: {
                 HStack(spacing: 6) {
-                    SBIcon(kind: .volume, size: 11.5, color: .sbInk2)
+                    SBIcon(kind: .volume, size: 11.5, color: vis.highlight.glyphInk)
                     Text(vol.name)
                         .font(SBFont.rowName)
-                        .foregroundStyle(Color.sbInk)
+                        .foregroundStyle(vis.highlight.nameInk)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if let rel = vis.relation {
                         SBRelationTag(text: rel)
                     }
                     Spacer(minLength: 4)
+                    if !summary.isMounted {
+                        Text("unused")
+                            .font(SBFont.monoSmall)
+                            .foregroundStyle(Color.sbInk3)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
                     Text(vol.usedLabel)
                         .font(SBFont.monoSmall)
                         .foregroundStyle(Color.sbInk2)
@@ -1680,7 +1673,7 @@ private struct VolumePillRow: View {
             .focused($rowFocused)
             .focusEffectDisabled()
 
-            if !summary.isMounted {
+            if !summary.isMounted && (showSecondary || busy) {
                 Button(busy ? "…" : "Delete") {
                     store.confirm(
                         title: "Delete unattached volume \(vol.name)?",
@@ -1749,10 +1742,10 @@ private struct ImageCompactCard: View {
                 store.focus(id)
             } label: {
                 HStack(spacing: 6) {
-                    SBIcon(kind: .image, size: 11.5, color: .sbInk2)
+                    SBIcon(kind: .image, size: 11.5, color: vis.highlight.glyphInk)
                     Text(displayName)
                         .font(SBFont.rowName)
-                        .foregroundStyle(Color.sbInk)
+                        .foregroundStyle(vis.highlight.nameInk)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if let rel = vis.relation {
@@ -1838,7 +1831,7 @@ private struct UnusedImagesGroupRow: View {
                         .contentTransition(.symbolEffect(.replace))
                         .foregroundStyle(Color.sbInk2)
                         .frame(width: 10)
-                    SBIcon(kind: .image, size: 11.5, color: .sbInk2)
+                    SBIcon(kind: .image, size: 11.5, color: vis.highlight.glyphInk)
                     Text("+\(unusedCount) unused \(unusedCount == 1 ? "image" : "images")")
                         .font(SBFont.rowName)
                         .foregroundStyle(Color.sbInk)
@@ -1857,9 +1850,11 @@ private struct UnusedImagesGroupRow: View {
             .focused($rowFocused)
             .focusEffectDisabled()
 
-            Button("Prune") { store.confirmPruneUnusedImages() }
-                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                .disabled(pruneDisabled)
+            if hovering || rowFocused || vis.isSelected {
+                Button("Prune") { store.confirmPruneUnusedImages() }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .disabled(pruneDisabled)
+            }
         }
         .frame(minHeight: 24)
         .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
@@ -1893,10 +1888,10 @@ private struct UnusedImageItemRow: View {
                     store.focus(id)
                 } label: {
                     HStack(spacing: 6) {
-                        SBIcon(kind: .image, size: 11.5, color: .sbInk2)
+                        SBIcon(kind: .image, size: 11.5, color: vis.highlight.glyphInk)
                         Text(displayName)
                             .font(SBFont.rowName)
-                            .foregroundStyle(Color.sbInk)
+                            .foregroundStyle(vis.highlight.nameInk)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 4)

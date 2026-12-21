@@ -880,18 +880,12 @@ private struct SBGlassSurfaceModifier<S: Shape>: ViewModifier {
 }
 
 private struct SBChromeMaterialModifier: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
     let fallback: Color
 
     func body(content: Content) -> some View {
-        if reduceTransparency || contrast == .increased {
-            content.background(fallback)
-        } else {
-            content
-                .background(fallback.opacity(0.64))
-                .background(.bar)
-        }
+        // Opaque on purpose: `.bar` picks up the wallpaper through desktop tinting, which turned the
+        // Crisp near-white / near-black Deck into a tinted grey that no longer matched the columns.
+        content.background(fallback)
     }
 }
 
@@ -937,9 +931,9 @@ private struct SBListRowModifier: ViewModifier {
         let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(6)), isUniform: true)
         let bg: Color = if highlight == .tracedOrigin {
             .sbAccentSelected
-        } else if highlight == .traced || highlight == .related {
+        } else if highlight == .traced {
             .sbAccentSoft
-        } else if highlight == .selected {
+        } else if highlight == .selected || highlight == .related {
             .sbSelected
         } else if hovering {
             .sbHover
@@ -975,7 +969,7 @@ private struct SBListRowModifier: ViewModifier {
             }
             .clipShape(shape)
             .overlay {
-                if dashedUnused {
+                if dashedUnused && contrast == .increased {
                     shape.stroke(dashedColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 } else if contrast == .increased && (highlight.isSelectedStyle || highlight == .traced || highlight == .related) {
                     shape.stroke(Color.sbAccentLine, lineWidth: 1)
@@ -1015,6 +1009,16 @@ typealias SBHighlightState = SwitchboardHighlight
 
 extension SBHighlightState {
     var isSelectedStyle: Bool { self == .selected || self == .tracedOrigin }
+
+    /// The selection and everything related to it carry the Crisp accent in their names and glyphs,
+    /// so blue says "this is what you picked and what it touches" instead of being a faint wash only.
+    var isAccented: Bool { self != .normal }
+
+    /// Row name ink: accent when selected, traced, or related; primary ink otherwise.
+    var nameInk: Color { isAccented ? .sbAccent : .sbInk }
+
+    /// Row kind glyph ink (volume, image, cluster, machine icons): accent when accented, secondary otherwise.
+    var glyphInk: Color { isAccented ? .sbAccent : .sbInk2 }
 }
 
 extension View {
@@ -1042,8 +1046,8 @@ extension View {
         ))
     }
 
-    /// Vibrant macOS chrome material composited softly with Crisp palette tokens, falling back to an
-    /// opaque neutral surface whenever Reduce Transparency or Increase Contrast is enabled.
+    /// Docked chrome surface (the Deck). Always the opaque Crisp token: a vibrant material would take on
+    /// the wallpaper's tint and drift away from the design palette.
     func sbChromeMaterial(fallback: Color = .sbWell) -> some View {
         modifier(SBChromeMaterialModifier(fallback: fallback))
     }
@@ -1054,11 +1058,12 @@ extension View {
     }
 
     /// Calm box-free row surface for Columns 01, 02, and 03 with concentric corner geometry and focus ring.
-    /// - Resting: transparent (separated from siblings by spacing and faint hairlines).
+    /// - Resting: transparent (separated from siblings by spacing only).
     /// - Hover and selection: background fill only (no heavy outline, no red fault fill or left bar).
-    /// - Related Column 02 volume/image for a selected container: soft accent fill only.
+    /// - Related Column 02 volume/image for a selected container: same accent fill as the selection.
     /// - Active trace: soft accent fill + thin accent left bar.
-    /// - Unused volumes and unused images (`dashedUnused: true`): single calm dashed outline.
+    /// - Unused volumes and unused images (`dashedUnused: true`): no outline (the row says "unused");
+    ///   a dashed outline returns only under Increase Contrast.
     func sbListRow(
         dashedUnused: Bool = false,
         highlight: SBHighlightState,
