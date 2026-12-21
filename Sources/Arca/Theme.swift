@@ -330,7 +330,7 @@ private struct DiamondShape: Shape {
 // MARK: - Kind Icons (Optically Matched Hierarchical SF Symbols)
 
 enum SBIconKind {
-    case container, network, volume, image, cluster, node, machine, builder, engine, dns, registry
+    case container, network, volume, image, cluster, node, machine, builder, engine, dns, registry, stack
 
     var symbolName: String {
         switch self {
@@ -345,6 +345,7 @@ enum SBIconKind {
         case .engine: "cpu"
         case .dns: "globe"
         case .registry: "key"
+        case .stack: "square.3.layers.3d"
         }
     }
 }

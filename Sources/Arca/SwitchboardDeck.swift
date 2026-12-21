@@ -338,6 +338,9 @@ private struct ResourceDeckContent: View {
             }
 
             Group {
+                if case .stack(let name) = target {
+                    StackDeckContent(name: name, tab: effectiveSubTab)
+                } else {
                 switch effectiveSubTab {
                 case .logsExec:
                     DeckLogsAndExecSplit(target: target)
@@ -349,6 +352,7 @@ private struct ResourceDeckContent: View {
                     DeckFilesPane(target: target)
                 case .inspect:
                     DeckInspectPane(target: target)
+                }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -395,7 +399,7 @@ private struct ResourceDeckContent: View {
 
             Spacer(minLength: 4)
 
-            DeckSubTabPicker(availableTabs: availableSubTabs, activeTab: effectiveSubTab)
+            DeckSubTabPicker(availableTabs: availableSubTabs, activeTab: effectiveSubTab, stackTitles: target.isStack)
         }
         .padding(.horizontal, 12)
         .frame(height: 36)
@@ -413,6 +417,11 @@ private struct ResourceDeckContent: View {
                 if let c = store.containers.first(where: { $0.id == id }) {
                     let busy = store.isBusy(c.id)
                     let bad = SwitchboardFault.isFaultedState(c.state)
+                    if let stackName = store.composeStackName(ofContainer: c.id) {
+                        Button("‹ \(stackName) topology") { store.focus(.stack(stackName), subTab: .overview, rememberSubTab: false, forceTrace: true) }
+                            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                            .help("Back to the \(stackName) stack")
+                    }
                     if c.running, let port = c.portMappings.first(where: { $0.url != nil }), let url = port.url {
                         Button("Open :\(String(port.hostPort)) ↗") { store.openPort(url, for: target) }
                             .buttonStyle(SBButtonStyle(tone: .plug, compact: true))
@@ -545,6 +554,10 @@ private struct ResourceDeckContent: View {
             case .network(let name):
                 Button("+ Run here") { store.openCreate(mode: .run, network: name) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            case .stack(let name):
+                if let stack = store.composeStack(name) {
+                    StackDeckButtons(stack: stack)
+                }
             }
         }
         .fixedSize()
@@ -598,6 +611,14 @@ private struct ResourceDeckContent: View {
         case .clusterNode(let clu, let node):
             return store.clusters.first { $0.name == clu }?.nodes.first { $0.name == node }?.state ?? "stopped"
         case .machine(let name): return store.machines.first { $0.name == name }?.state ?? "stopped"
+        case .stack(let name):
+            guard let stack = store.composeStack(name) else { return "" }
+            switch store.stackStatusKind(stack) {
+            case .ok: return "up"
+            case .warn: return "partly up"
+            case .bad: return "needs attention"
+            case .idle, .none: return stack.isDown ? "down" : "stopped"
+            }
         default: return ""
         }
     }
@@ -632,6 +653,9 @@ private struct ResourceDeckContent: View {
             return "macOS Keychain"
         case .unusedImages:
             return "\(store.imageCatalog.unused.count) unreferenced images"
+        case .stack(let name):
+            guard let stack = store.composeStack(name) else { return "" }
+            return ([stack.file.map(abbreviatedPath), stack.isDown ? nil : store.stackCountText(stack)].compactMap { $0 }).joined(separator: " · ")
         }
     }
 
@@ -706,11 +730,12 @@ private struct DeckSubTabPicker: View {
     @Environment(Store.self) private var store
     let availableTabs: [DeckSubTab]
     let activeTab: DeckSubTab
+    var stackTitles = false
 
     var body: some View {
         SBSegmentedGroup {
             ForEach(availableTabs) { tab in
-                SBSegmentButton(label: tab.rawValue, active: activeTab == tab) {
+                SBSegmentButton(label: deckTabTitle(tab, stack: stackTitles), active: activeTab == tab) {
                     store.selectDeckSubTab(tab)
                 }
             }
@@ -2014,6 +2039,7 @@ private func inspectCommandArgs(for target: SwitchboardResourceID) -> [String] {
     case .registry: return ["registry", "list", "--format", "json"]
     case .engine: return ["system", "status", "--format", "json"]
     case .unusedImages: return ["image", "list", "--format", "json"]
+    case .stack(let name): return ["list", "--all", "--label", "\(ComposeLabels.project)=\(name)", "--format", "json"]
     }
 }
 

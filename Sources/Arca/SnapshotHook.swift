@@ -51,6 +51,9 @@ struct SnapshotSamplePayload {
     var changes: [ChangeEvent]
     var pinnedTabs: [SwitchboardResourceID]
     var activeTarget: SwitchboardResourceID
+    var composeFiles: [String: ComposeFileRead] = [:]
+    var composeRecents: [String] = []
+    var composeHealth: [String: ComposeHealth] = [:]
 }
 
 enum SnapshotSampleData {
@@ -81,7 +84,7 @@ enum SnapshotSampleData {
             return d
         }
 
-        let containers: [ContainerRow] = [
+        var containers: [ContainerRow] = [
             ContainerRow(
                 id: "web-api",
                 name: "web-api",
@@ -204,7 +207,7 @@ enum SnapshotSampleData {
             )
         ]
 
-        let networks: [NetworkRecord] = [
+        var networks: [NetworkRecord] = [
             NetworkRecord(
                 name: "default",
                 subnet: "192.168.64.0/24",
@@ -299,7 +302,12 @@ enum SnapshotSampleData {
             "cluster-dev-worker-1": 310_000_000,
             "cluster-dev-worker-2": 210_000_000,
             "ubuntu-dev": 190_000_000,
-            "fedora-arm": 110_000_000
+            "fedora-arm": 110_000_000,
+            "shop-web": 41_000_000,
+            "shop-api": 88_000_000,
+            "shop-worker": 52_000_000,
+            "shop-db": 164_000_000,
+            "shop-cache": 23_000_000
         ]
 
         let disk = SystemDiskUsage(
@@ -309,12 +317,19 @@ enum SnapshotSampleData {
         )
         let hostDisk = HostDiskCapacity(availableBytes: 182_000_000_000, totalBytes: 994_000_000_000)
 
-        let metrics: [String: ContainerMetricSample] = [
+        // A compose stack ("shop", started with arca up) and a remembered one that is down ("blog").
+        let compose = composeSample(now: now)
+        containers += compose.containers
+        networks += compose.networks
+
+        var metrics: [String: ContainerMetricSample] = [
             "web-api": .init(cpuPercent: 27, memoryBytes: 184_000_000, history: [18, 22, 26, 21, 29, 24, 31, 27]),
             "caddy-proxy": .init(cpuPercent: 8, memoryBytes: 54_000_000, history: [6, 8, 7, 9, 8, 11, 9, 8]),
             "postgres": .init(cpuPercent: 16, memoryBytes: 312_000_000, history: [14, 16, 15, 19, 17, 22, 18, 16]),
             "billing-svc": .init(cpuPercent: 12, memoryBytes: 142_000_000, history: [11, 13, 12, 15, 14, 16, 13, 12])
         ]
+        metrics["shop-api"] = .init(cpuPercent: 9, memoryBytes: 96_000_000, history: [6, 9, 8, 11, 7, 10, 9, 9])
+        metrics["shop-db"] = .init(cpuPercent: 4, memoryBytes: 128_000_000, history: [3, 4, 4, 5, 4, 6, 4, 4])
 
         let netRates: [String: LiveNetworkRate] = [
             "web-api": .init(rx: 38_400, tx: 19_200),
@@ -395,8 +410,105 @@ enum SnapshotSampleData {
                 .container("queue-worker"),
                 .clusterNode(cluster: "cluster-dev", node: "cluster-dev-worker-2")
             ],
-            activeTarget: .container("web-api")
+            activeTarget: .container("web-api"),
+            composeFiles: compose.files,
+            composeRecents: compose.recents,
+            composeHealth: ["shop-db": .healthy]
         )
+    }
+
+    static let composePath = "/Users/dev/shop/compose.yaml"
+    static let composeYAML = """
+        name: shop
+        services:
+          web:
+            image: caddy:2.9-alpine
+            ports: ["8443:443"]
+            networks: [front]
+            depends_on: [api]
+          api:
+            image: web-api:dev
+            networks: [front, back]
+            environment:
+              DATABASE_URL: postgres://db.shop:5432/shop
+              CACHE_URL: redis://cache.shop:6379
+            depends_on:
+              db: {condition: service_healthy}
+              cache: {condition: service_started}
+          worker:
+            image: web-api:dev
+            command: ["./worker", "--queue", "orders"]
+            networks: [back]
+            depends_on: [api]
+          db:
+            image: postgres:17
+            networks: [back]
+            environment:
+              PGDATA: /var/lib/postgresql/data/pgdata
+            healthcheck:
+              test: ["CMD-SHELL", "pg_isready -U shop"]
+              interval: 10s
+              retries: 3
+          cache:
+            image: redis:7-alpine
+            networks: [back]
+        networks:
+          front:
+          back:
+
+        """
+
+    /// The sample stacks: "shop" with its containers and networks (api's configuration changed since it started, worker
+    /// exited) and a remembered "blog" file whose stack is down. Built from inline YAML; nothing is read from disk.
+    static func composeSample(now: Date) -> (containers: [ContainerRow], networks: [NetworkRecord], files: [String: ComposeFileRead], recents: [String]) {
+        let blogPath = "/Users/dev/blog/compose.yaml"
+        let blogYAML = "services:\n  ghost:\n    image: ghost:5\n    ports: [\"2368:2368\"]\n"
+        guard let shop = try? ComposeLoader.load(text: composeYAML, file: composePath, directory: "/Users/dev/shop", projectName: nil,
+                                                 environment: [:], dotEnv: nil),
+              let blog = try? ComposeLoader.load(text: blogYAML, file: blogPath, directory: "/Users/dev/blog", projectName: nil,
+                                                 environment: [:], dotEnv: nil)
+        else { return ([], [], [:], []) }
+        let subnets = ["shop_front": ("192.168.70", "front"), "shop_back": ("192.168.71", "back")]
+        let networks = subnets.keys.sorted().map { name in
+            NetworkRecord(name: name, subnet: "\(subnets[name]!.0).0/24", gateway: "\(subnets[name]!.0).1", mode: "nat",
+                          creationDate: now.addingTimeInterval(-5400), plugin: "container-network-vmnet",
+                          labels: [ComposeLabels.project: "shop", ComposeLabels.network: subnets[name]!.1])
+        }
+        let presets = CLIDefaults.load().sizePresets
+        var rows: [ContainerRow] = []
+        for (index, service) in shop.services.enumerated() {
+            let name = ComposePlanner.containerName(service, project: shop)
+            let hash = (try? ComposePlanner.runArguments(service, project: shop, presets: presets, envFileText: { _ in nil }).hash) ?? ""
+            var details = ContainerDetails()
+            details.created = now.addingTimeInterval(-5400)
+            details.started = now.addingTimeInterval(-5300)
+            details.networks = service.networks.enumerated().map { offset, use in
+                let net = shop.network(use.key)?.name ?? use.key
+                let prefix = subnets[net]?.0 ?? "192.168.70"
+                return ContainerDetails.Network(name: net, address: "\(prefix).\(index + 2)", gateway: "\(prefix).1", hostname: name,
+                                                aliases: [offset == 0 ? "\(service.name).shop" : "\(service.name).\(use.key).shop"])
+            }
+            details.platform = "linux/arm64"
+            details.labels = [ComposeLabels.project: "shop", ComposeLabels.service: service.name, ComposeLabels.file: composePath,
+                              ComposeLabels.configHash: service.name == "api" ? "c0ffee" : hash]
+            let running = service.name != "worker"
+            let ports = service.name == "web" ? [PortMapping(hostAddress: "127.0.0.1", hostPort: 8443, containerPort: 443)] : []
+            rows.append(ContainerRow(id: name, name: name, image: ComposePlanner.imageName(service, project: shop),
+                                     state: running ? "running" : "stopped", status: "1 CPU · 256 MB",
+                                     ports: ports.isEmpty ? "" : "8443→443/tcp", portMappings: ports, details: details))
+        }
+        return (rows, networks, [composePath: .loaded(shop), blogPath: .loaded(blog)], [composePath, blogPath])
+    }
+
+    static func stackLogs(_ stack: ComposeStack) -> [ComposeStackLogs.Line] {
+        guard stack.name == "shop" else { return [] }
+        return ComposeStackLogs.merge([
+            (service: "db", text: "2026-12-20T09:12:01Z LOG:  database system is ready to accept connections\n2026-12-20T09:14:40Z LOG:  checkpoint complete: wrote 12 buffers"),
+            (service: "cache", text: "2026-12-20T09:12:01Z * Ready to accept connections tcp"),
+            (service: "api", text: "2026-12-20T09:12:13Z INFO  connected to postgres://db.shop:5432/shop\n2026-12-20T09:12:13Z INFO  listening on :8080\n2026-12-20T09:15:02Z INFO  GET /v1/orders 200 9.8ms"),
+            (service: "worker", text: "2026-12-20T09:12:14Z INFO  worker started queue=orders\n2026-12-20T09:13:50Z ERROR lost connection to cache; exiting (code 1)"),
+            (service: "web", text: "2026-12-20T09:12:15Z {\"level\":\"info\",\"msg\":\"serving initial configuration\"}")
+        ])
     }
 
     static func logs(for target: SwitchboardResourceID) -> String {
@@ -773,6 +885,22 @@ private struct SnapshotHookModifier: ViewModifier {
         store.deckHeight = .std
         await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-trace-dark.png"))
         await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-trace-light.png"))
+
+        // State 2b: Compose stack "shop" — Topology with the Up plan, then Tall, then merged logs.
+        store.focus(.stack("shop"), subTab: .overview, rememberSubTab: false, noTrace: true)
+        store.clearTrace()
+        store.deckHeight = .std
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stack-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stack-light.png"))
+        store.deckHeight = .tall
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stack-tall-dark.png"))
+        await capture(window: window, width: 1440, height: 900, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stack-tall-light.png"))
+        await capture(window: window, width: 1280, height: 800, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-stack-tall-1280x800-light.png"))
+        store.focus(.stack("shop"), subTab: .logsExec, rememberSubTab: false, noTrace: true)
+        store.deckHeight = .std
+        try? await Task.sleep(for: .milliseconds(300))
+        await capture(window: window, width: 1440, height: 900, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-stack-logs-dark.png"))
+        store.preferredDeckSubTab = nil
 
         // State 3: Deck Stats tab — running container (web-api) at Std / 1H (1440x900 and 1280x800).
         store.snapshotStatsHoverFraction = nil

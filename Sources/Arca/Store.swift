@@ -203,6 +203,7 @@ enum Preference {
     static let lastVisit = "lastVisitDate"
     static let buildFolder = "buildFolder"
     static let recentBuilds = "recentBuilds"
+    static let composeRecents = "composeRecents"
     static let statsRetention = "statsRetention"
     static let alertsMasterEnabled = "alertsMasterEnabled"
     static let alertsCPUEnabled = "alertsCPUEnabled"
@@ -464,6 +465,18 @@ struct SlowRefreshScope: OptionSet {
     private(set) var takenOverIDs: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "takenOverIDs") ?? [])
     private(set) var takeoverSnapshots: [String: String] = (UserDefaults.standard.dictionary(forKey: "takeoverSnapshots") as? [String: String]) ?? [:]
     private(set) var topology: TopologyGraph = TopologyGraph.build(containers: [])
+
+    // Compose stacks (`arca up` projects): the files read for them, remembered files and Arca's own health probes.
+    // Set from `StoreCompose.swift`.
+    var composeFiles: [String: ComposeFileRead] = [:]
+    var composeRecents: [String] = UserDefaults.standard.stringArray(forKey: Preference.composeRecents) ?? []
+    var composeHealth: [String: ComposeHealth] = [:]
+    var foldedStacks: Set<String> = []
+    @ObservationIgnored var composeFileStamps: [String: ComposeFileStamp] = [:]
+    @ObservationIgnored var composeFilesReading = false
+    @ObservationIgnored var composeProbes: [String: ComposeProbeState] = [:]
+    @ObservationIgnored var composeStacksMemo = ValueMemo<ComposeStacksKey, [ComposeStack]>()
+    @ObservationIgnored var composePlansMemo = ValueMemo<ComposePlansKey, [String: ComposeStackPlan]>()
 
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var pollTask: Task<Void, Never>?
@@ -727,6 +740,9 @@ struct SlowRefreshScope: OptionSet {
         changes = sample.changes
         pinnedTabs = sample.pinnedTabs
         activeTarget = sample.activeTarget
+        composeFiles = sample.composeFiles
+        composeRecents = sample.composeRecents
+        composeHealth = sample.composeHealth
         columnLayout = SwitchboardColumnLayout()
         traceActive = false
         tracedTarget = nil
@@ -1081,6 +1097,7 @@ struct SlowRefreshScope: OptionSet {
             let parts = ImageReference.displayParts(img?.reference ?? ref, digest: img?.digest ?? "")
             return parts.isDigestBadge ? parts.name : "\(parts.name):\(parts.badge)"
         case .unusedImages: return "+\(imageCatalog.unused.count) unused images"
+        case .stack(let name): return name
         }
     }
 
@@ -1102,6 +1119,8 @@ struct SlowRefreshScope: OptionSet {
                 return .idle
             case .dns, .registry, .network, .volume, .image, .unusedImages:
                 return .none
+            case .stack:
+                return .idle
             }
         }
         switch target {
@@ -1132,6 +1151,9 @@ struct SlowRefreshScope: OptionSet {
         case .machine(let name):
             guard let vm = machines.first(where: { $0.name == name }) else { return .idle }
             return vm.running ? .ok : .idle
+        case .stack(let name):
+            guard let stack = composeStacks.first(where: { $0.name == name }) else { return .idle }
+            return stackStatusKind(stack)
         }
     }
 
@@ -1148,6 +1170,7 @@ struct SlowRefreshScope: OptionSet {
         case .machine: .machine
         case .volume: .volume
         case .image, .unusedImages: .image
+        case .stack: .stack
         }
     }
 
@@ -1219,7 +1242,7 @@ struct SlowRefreshScope: OptionSet {
         case .machine: return .machines
         case .cluster, .clusterNode: return .clusterNodes
         case .volume, .image, .unusedImages: return .df
-        case .container, .network: return []
+        case .container, .network, .stack: return []
         }
     }
 
@@ -1275,7 +1298,7 @@ struct SlowRefreshScope: OptionSet {
     /// Takes in one refresh pass of resource lists (only the ones that were read successfully) and closes the
     /// deck tabs, trace and per-resource state of resources that are gone, whether Arca or the `container`
     /// CLI deleted them. Failed reads, a stopped engine and stopped resources never close anything.
-    private func observeInventory(_ pass: SwitchboardInventory) {
+    func observeInventory(_ pass: SwitchboardInventory) {
         guard engine.isRunning else { return }
         knownInventory = knownInventory.merging(pass)
         if let names = pass.networks, !foldedNetworks.isSubset(of: names) {
@@ -1574,6 +1597,8 @@ struct SlowRefreshScope: OptionSet {
             alertEngine.reset()
             xpcExitWaiter?.reset()
             if !activeAlerts.isEmpty { activeAlerts = [] }
+            if !composeHealth.isEmpty { composeHealth = [:] }
+            composeProbes = [:]
             if containerError != nil { containerError = nil }
             if imageError != nil { imageError = nil }
             if imageWarning != nil { imageWarning = nil }
@@ -1608,6 +1633,7 @@ struct SlowRefreshScope: OptionSet {
             images: imagesRead ? imageRows.map(\.reference) : nil,
             hasUnusedImages: imagesRead && listFailure == nil ? !imageCatalog.unused.isEmpty : nil
         ))
+        if listFailure == nil { syncCompose() }
     }
 
     private func seedInitialTabs() {
@@ -2337,6 +2363,13 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
+    /// Containers a command other than `container` (the bundled `arca` for compose stacks) will stop and start.
+    func markArcaIssuedLifecycle(containerIDs: [String]) {
+        guard !containerIDs.isEmpty else { return }
+        alertEngine.markArcaIssuedStops(containerIDs: containerIDs)
+        for id in containerIDs { alertEngine.markArcaIssuedStart(containerID: id) }
+    }
+
     @discardableResult
     func perform(_ title: String, command: Command, subject: String? = nil, cliPreview: String? = nil, showOutput: Bool = false,
                  timeout: TimeInterval = 120, target: SwitchboardResourceID? = nil) -> Job? {
@@ -2932,6 +2965,11 @@ struct SlowRefreshScope: OptionSet {
 
     @discardableResult
     func open(_ urls: [URL]) -> Bool {
+        // A dropped compose file shows as a stack (down until Up).
+        let composeFiles = urls.filter(Self.isComposeFile)
+        composeFiles.forEach { addComposeFile($0.path) }
+        let urls = urls.filter { !Self.isComposeFile($0) }
+        if urls.isEmpty { return !composeFiles.isEmpty }
         let archives = urls.filter { ["tar", "gz", "tgz"].contains($0.pathExtension.lowercased()) }
         let builds = urls.filter { url in
             let name = url.lastPathComponent.lowercased()
@@ -2946,7 +2984,7 @@ struct SlowRefreshScope: OptionSet {
             if !options.dockerfile.isEmpty { command += " -f " + Command.quote(URL(fileURLWithPath: options.dockerfile).lastPathComponent) }
             openBuild(folder: options.context, command: command + " .")
         }
-        return !(archives.isEmpty && builds.isEmpty)
+        return !(archives.isEmpty && builds.isEmpty) || !composeFiles.isEmpty
     }
 
     private func isFolder(_ url: URL) -> Bool {

@@ -1949,6 +1949,181 @@ final class ArcaCoreTests {
                        [["stop", "--time", "3", "b-worker", "b-x"]])
     }
 
+    func testComposeStacksLayoutPlanHealthAndLogs() throws {
+        let shop = """
+        name: shop
+        services:
+          web:
+            image: nginx:1.27
+            ports: ["8080:80"]
+            networks: [front]
+            depends_on: [api]
+          api:
+            image: shop/api:dev
+            networks: [front, back]
+            depends_on:
+              db: {condition: service_healthy}
+              cache: {condition: service_started}
+          worker:
+            image: shop/api:dev
+            networks: [back]
+            depends_on: [api]
+          db:
+            image: postgres:17
+            networks: [back]
+            healthcheck: {test: ["CMD-SHELL", "pg_isready"], interval: 5s, retries: 3}
+          cache:
+            image: redis:7
+            networks: [back]
+        networks:
+          front:
+          back:
+        """
+        let file = "/w/shop/compose.yaml"
+        let project = try ComposeLoader.load(text: shop, file: file, directory: "/w/shop", projectName: nil, environment: [:], dotEnv: nil)
+        func hash(_ service: String) throws -> String {
+            try ComposePlanner.runArguments(try XCTUnwrap(project.service(service)), project: project, envFileText: { _ in nil }).hash
+        }
+        func row(_ service: String, running: Bool, hash: String, networks: [String], project name: String = "shop",
+                 file path: String = "/w/shop/compose.yaml") -> ContainerRow {
+            var details = ContainerDetails()
+            details.labels = [ComposeLabels.project: name, ComposeLabels.service: service, ComposeLabels.configHash: hash,
+                              ComposeLabels.file: path]
+            details.networks = networks.map { ContainerDetails.Network(name: $0) }
+            return ContainerRow(id: "\(name)-\(service)", name: "\(name)-\(service)", image: "", state: running ? "running" : "stopped",
+                                status: "", ports: "", details: details)
+        }
+        let rows = [row("db", running: true, hash: try hash("db"), networks: ["shop_back"]),
+                    row("cache", running: true, hash: try hash("cache"), networks: ["shop_back"]),
+                    row("api", running: true, hash: "old", networks: ["shop_front", "shop_back"]),
+                    row("worker", running: false, hash: try hash("worker"), networks: ["shop_back"]),
+                    row("web", running: true, hash: try hash("web"), networks: ["shop_front"]),
+                    ContainerRow(id: "plain", name: "plain", image: "", state: "running", status: "", ports: "")]
+        let networks = [NetworkRecord(name: "shop_front", subnet: "192.168.70.0/24", labels: [ComposeLabels.project: "shop", ComposeLabels.network: "front"]),
+                        NetworkRecord(name: "shop_back", subnet: "192.168.71.0/24", labels: [ComposeLabels.project: "shop", ComposeLabels.network: "back"]),
+                        NetworkRecord(name: "default", subnet: "192.168.64.0/24", isBuiltin: true)]
+        let blog = try ComposeLoader.load(text: "services:\n  app: {image: ghost:5}\n", file: "/w/blog/compose.yaml", directory: "/w/blog",
+                                          projectName: nil, environment: [:], dotEnv: nil)
+        let files: [String: ComposeFileRead] = [file: .loaded(project), "/w/blog/compose.yaml": .loaded(blog)]
+        let stacks = ComposeStacks.build(containers: rows, networks: networks, files: files,
+                                         remembered: ["/w/blog/compose.yaml", file, "/w/gone.yaml"])
+        XCTAssertEqual(stacks.map(\.name), ["blog", "shop"])
+        XCTAssertTrue(stacks[0].isDown)
+        XCTAssertEqual(stacks[0].services.map(\.name), ["app"])
+        let stack = stacks[1]
+        XCTAssertEqual(stack.file, file)
+        XCTAssertNil(stack.fileProblem)
+        XCTAssertEqual(stack.runningCount, 4)
+        XCTAssertEqual(stack.service("api")?.networks, ["shop_front", "shop_back"])
+        XCTAssertEqual(stack.service("db")?.hasHealthcheck, true)
+        XCTAssertEqual(stack.service(containerID: "shop-web")?.name, "web")
+        XCTAssertEqual(stack.networks.map(\.key), ["front", "back"])
+        XCTAssertEqual(stack.networks.first?.subnet, "192.168.70.0/24")
+        XCTAssertEqual(Array(stack.services.map(\.name).prefix(2)).sorted(), ["cache", "db"])
+        XCTAssertEqual(ComposeStacks.ownedNetworkNames(networks), ["shop_front", "shop_back"])
+
+        // Layout: stages by depends_on depth, a band per network set with api's two networks between front and back.
+        let layout = ComposeStackLayout.compute(stack)
+        XCTAssertEqual(layout.stageTitles, ["1 · start", "2 · after db healthy, cache", "3 · after api"])
+        XCTAssertEqual(layout.bands.map(\.title), ["front", "front + back", "back"])
+        XCTAssertEqual(layout.bands.map(\.detail), ["192.168.70.0/24", "on 2 networks", "192.168.71.0/24"])
+        XCTAssertEqual(layout.bands.map(\.rowCount), [1, 1, 2])
+        XCTAssertEqual(layout.rowCount, 4)
+        XCTAssertEqual(layout.node("web").map { [$0.stage, $0.row] }, [2, 0])
+        XCTAssertEqual(layout.node("api").map { [$0.stage, $0.row] }, [1, 1])
+        XCTAssertEqual(layout.node("worker").map { [$0.stage, $0.row] }, [2, 2])
+        XCTAssertEqual(Set([layout.node("db")!.row, layout.node("cache")!.row]), [2, 3])
+        XCTAssertEqual(layout.edges.count, 4)
+        XCTAssertTrue(layout.edges.contains { $0.from == "db" && $0.to == "api" && $0.condition == .healthy })
+
+        // Up plan per service: api's hash changed, worker is stopped, the rest is kept.
+        let state = ComposeState(containers: rows, networks: networks)
+        let plan = try XCTUnwrap(ComposeStackPlan.compute(stack, state: state, presets: SizePreset.builtIn))
+        XCTAssertNil(plan.problem)
+        XCTAssertEqual(plan.changedServices, ["api"])
+        XCTAssertEqual(plan.items.first { $0.service == "api" }?.reason, "its configuration changed")
+        XCTAssertEqual(plan.items.first { $0.service == "worker" }?.action, .start)
+        XCTAssertEqual(plan.items.filter { $0.action == .keep }.map(\.service).sorted(), ["cache", "db", "web"])
+        XCTAssertEqual(plan.items.map(\.service), stack.services.map(\.name))
+        XCTAssertTrue(plan.resources.isEmpty)
+        XCTAssertFalse(plan.isUpToDate)
+        XCTAssertTrue(plan.notes.isEmpty)
+        // The down stack: everything is created.
+        let fresh = try XCTUnwrap(ComposeStackPlan.compute(stacks[0], state: state, presets: SizePreset.builtIn))
+        XCTAssertEqual(fresh.items.map(\.action), [.create])
+        XCTAssertEqual(fresh.resources, ["network blog_default"])
+        // A planner refusal is the plan's problem.
+        let taken = ComposeState(containers: [ContainerRow(id: "blog-app", name: "blog-app", image: "", state: "running", status: "", ports: "")])
+        XCTAssertNotNil(ComposeStackPlan.compute(stacks[0], state: taken, presets: SizePreset.builtIn)?.problem)
+        // A one-shot dependency that runs again isn't a change.
+        let oneShot = try ComposeLoader.load(text: "services:\n  m: {image: x}\n  a: {image: x, depends_on: {m: {condition: service_completed_successfully}}}\n",
+                                             file: "/p/c.yaml", directory: "/p", projectName: "p", environment: [:], dotEnv: nil)
+        let oneShotRows = try ["m", "a"].map { name -> ContainerRow in
+            let hash = try ComposePlanner.runArguments(try XCTUnwrap(oneShot.service(name)), project: oneShot, detach: name != "m",
+                                                       envFileText: { _ in nil }).hash
+            return row(name, running: name == "a", hash: hash, networks: ["p_default"], project: "p", file: "/p/c.yaml")
+        }
+        let oneShotStack = try XCTUnwrap(ComposeStacks.build(containers: oneShotRows, networks: [], files: ["/p/c.yaml": .loaded(oneShot)],
+                                                             remembered: []).first)
+        let rerun = try XCTUnwrap(ComposeStackPlan.compute(oneShotStack, state: ComposeState(containers: oneShotRows,
+            networks: [NetworkRecord(name: "p_default", labels: [ComposeLabels.project: "p"])]), presets: SizePreset.builtIn))
+        XCTAssertEqual(rerun.items.map { $0.action }, [ComposeStackPlan.Action.rerun, .keep])
+        XCTAssertTrue(rerun.isUpToDate)
+
+        // Without a usable file the stack still shows from its labels and the containers' networks.
+        let broken = ComposeStacks.build(containers: [row("a", running: true, hash: "h", networks: ["x_default"], project: "x", file: "/w/x.yaml")],
+                                         networks: [NetworkRecord(name: "x_default", labels: [ComposeLabels.project: "x", ComposeLabels.network: "default"])],
+                                         files: ["/w/x.yaml": .failed("x.yaml: bad")], remembered: [])
+        XCTAssertEqual(broken.first?.fileProblem, "x.yaml: bad")
+        XCTAssertEqual(broken.first?.services.map(\.name), ["a"])
+        XCTAssertEqual(broken.first?.networks.map(\.key), ["default"])
+        XCTAssertNil(ComposeStackPlan.compute(try XCTUnwrap(broken.first), state: state, presets: SizePreset.builtIn))
+        // A file that now names another project doesn't describe the stack.
+        let renamed = ComposeStacks.build(containers: [row("app", running: true, hash: "h", networks: [], project: "old", file: "/w/blog/compose.yaml")],
+                                          networks: [], files: files, remembered: [])
+        XCTAssertNil(renamed.first { $0.name == "old" }?.project)
+        XCTAssertNotNil(renamed.first { $0.name == "old" }?.fileProblem)
+        // A stack is a Switchboard resource: traced to its services and networks, closed when it's no longer listed.
+        let trace = SwitchboardTrace.compute(origin: .stack("shop"), containers: rows, networks: networks, volumes: [], images: [],
+                                             clusters: [], machines: [], builder: nil, dnsDomains: [], registries: [])
+        XCTAssertEqual(trace.relations[.container("shop-api")], "service api")
+        XCTAssertEqual(trace.relations[.network("shop_back")], "network")
+        XCTAssertNil(trace.relations[.container("plain")])
+        XCTAssertEqual(SwitchboardTrace.compute(origin: .container("shop-db"), containers: rows, networks: networks, volumes: [], images: [],
+                                                clusters: [], machines: [], builder: nil, dnsDomains: [], registries: []).relations[.stack("shop")], "stack shop")
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: .stats, for: .stack("shop")), .overview)
+        XCTAssertEqual(SwitchboardDeckTab.resolve(preferred: .logsExec, for: .stack("shop")), .logsExec)
+        XCTAssertEqual(SwitchboardInventory(stacks: ["shop"]).contains(.stack("blog")), false)
+        XCTAssertNil(SwitchboardInventory().contains(.stack("blog")))
+        XCTAssertEqual(SwitchboardInventory(stacks: ["a"]).merging(SwitchboardInventory(containers: [])).stacks, ["a"])
+        XCTAssertEqual(ComposeRecents.adding("/b", to: ["/a", "/b", "/c"]), ["/b", "/a", "/c"])
+        XCTAssertEqual(ComposeRecents.adding("/n", to: (0..<20).map { "/\($0)" }).count, ComposeRecents.limit)
+
+        // Health from Arca's own probes.
+        XCTAssertEqual(ComposeHealth.next(passed: true, failures: 0, retries: 3, sinceStart: 1, startPeriod: 0, previous: nil), .healthy)
+        XCTAssertEqual(ComposeHealth.next(passed: false, failures: 5, retries: 3, sinceStart: 5, startPeriod: 30, previous: nil), .starting)
+        XCTAssertEqual(ComposeHealth.next(passed: false, failures: 1, retries: 3, sinceStart: 60, startPeriod: 30, previous: .healthy), .healthy)
+        XCTAssertEqual(ComposeHealth.next(passed: false, failures: 3, retries: 3, sinceStart: 60, startPeriod: 30, previous: .healthy), .unhealthy)
+        // Docker's start period: failures before the first pass don't count; after a pass, or once it is over, they do.
+        XCTAssertFalse(ComposeHealth.countsFailure(sinceStart: 5, startPeriod: 30, previous: nil))
+        XCTAssertFalse(ComposeHealth.countsFailure(sinceStart: 5, startPeriod: 30, previous: .starting))
+        XCTAssertTrue(ComposeHealth.countsFailure(sinceStart: 5, startPeriod: 30, previous: .healthy))
+        XCTAssertTrue(ComposeHealth.countsFailure(sinceStart: 31, startPeriod: 30, previous: nil))
+        XCTAssertTrue(ComposeHealth.countsFailure(sinceStart: nil, startPeriod: 30, previous: nil))
+        let check = try XCTUnwrap(project.service("db")?.healthcheck)
+        XCTAssertEqual(ComposeHealth.probeInterval(check), 10)
+
+        // Merged logs: timed lines interleave, untimed lines follow their predecessor.
+        let merged = ComposeStackLogs.merge([
+            (service: "db", text: "2026-12-20T18:04:31.500Z ready\ncontinued\n2026-12-20T18:04:33Z checkpoint"),
+            (service: "api", text: "2026-12-20T18:04:32+00:00 listening\n"),
+            (service: "web", text: "no time here")])
+        XCTAssertEqual(merged.map(\.service), ["db", "db", "api", "db", "web"])
+        XCTAssertEqual(merged.map(\.id), [0, 1, 2, 3, 4])
+        XCTAssertNotNil(ComposeStackLogs.timestamp("2026-12-20 18:04:31 x"))
+        XCTAssertNil(ComposeStackLogs.timestamp("LOG: 2026-12-20"))
+    }
+
     func testComposeCommandLine() throws {
         let defaults = CLIDefaults()
         func route(_ args: [String]) throws -> ArcaCLI.Invocation { try ArcaCLI.route(args, defaults: defaults, environment: [:]) }
@@ -4764,6 +4939,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testComposeFileLoading()
         try suite.testComposePlans()
         try suite.testComposeCommandLine()
+        try suite.testComposeStacksLayoutPlanHealthAndLogs()
         try suite.testStatsQueryUsageAndMemoryAuto()
         suite.testInspectSearchAndJSONPath()
         try suite.testStatsHistoryCoreLogic()
@@ -4785,6 +4961,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testPreparedStatsSeriesFilteringScalesAndEvents()
         suite.testDeckTabsCloseWhenResourcesAreGone()
         try suite.testLegacyHarborMigration()
-        print("PASS: 70 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
+        print("PASS: 71 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
     }
 }
