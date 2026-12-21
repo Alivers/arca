@@ -984,7 +984,46 @@ private struct SnapshotHookModifier: ViewModifier {
         await capture(window: window, width: 1120, height: 700, appearance: .darkAqua, to: dirURL.appendingPathComponent("switchboard-sample-overview-1120x700-dark.png"))
         await capture(window: window, width: 1120, height: 700, appearance: .aqua, to: dirURL.appendingPathComponent("switchboard-sample-overview-1120x700-light.png"))
 
+        // State 11: Confirmation sheets (the sheet window alone), light and dark.
+        let confirmations: [(String, @MainActor () -> Void)] = [
+            ("prune-all", { self.store.confirmPruneAllSafe() }),
+            ("unused-images", { self.store.confirmRemoveUnusedImages() }),
+            ("delete-container", { if let c = self.store.containers.first(where: { $0.name == "postgres" }) { self.store.confirmDelete(c) } }),
+            ("delete-volume", { self.store.confirmDeleteVolume("pgdata") }),
+            ("stop-engine", { self.store.confirmStopEngine() }),
+            ("stack-down", { if let stack = self.store.composeStack("shop") { self.store.confirmStackDown(stack) } })
+        ]
+        for (name, show) in confirmations {
+            for (appearance, suffix) in [(NSAppearance.Name.aqua, "light"), (NSAppearance.Name.darkAqua, "dark")] {
+                show()
+                await captureSheet(of: window, appearance: appearance,
+                                   to: dirURL.appendingPathComponent("switchboard-sample-confirm-\(name)-\(suffix).png"))
+                store.dismissConfirmation()
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+
         NSApp.terminate(nil)
+    }
+
+    /// Captures the sheet attached to `window` (a confirmation), which `capture` would miss: sheets are their own windows.
+    @MainActor
+    private func captureSheet(of window: NSWindow, appearance name: NSAppearance.Name, to url: URL) async {
+        let appearance = NSAppearance(named: name)
+        NSApp.appearance = appearance
+        window.appearance = appearance
+        window.setContentSize(NSSize(width: 1440, height: 900))
+        window.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(for: .milliseconds(900))
+        guard let sheet = window.attachedSheet, let view = sheet.contentView?.superview ?? sheet.contentView else { return }
+        sheet.appearance = appearance
+        view.layoutSubtreeIfNeeded()
+        sheet.displayIfNeeded()
+        try? await Task.sleep(for: .milliseconds(150))
+        if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: rep)
+            if let png = rep.representation(using: .png, properties: [:]) { try? png.write(to: url) }
+        }
     }
 
     @MainActor

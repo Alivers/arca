@@ -231,16 +231,12 @@ struct EngineModalView: View {
                     Spacer()
                     if store.engine.isRunning {
                         Button("Restart engine") {
-                            store.confirm(title: "Restart Apple Container?", message: "All running containers stop, and do not start again on their own.", confirmTitle: "Restart", destructive: true) {
-                                store.restartEngine()
-                            }
+                            store.confirmRestartEngine()
                         }
                         .buttonStyle(SBButtonStyle(tone: .normal))
                         .disabled(busy)
                         Button("Stop engine") {
-                            store.confirm(title: "Stop Apple Container?", message: "All running containers stop with it.", confirmTitle: "Stop engine", destructive: true) {
-                                store.stopEngine()
-                            }
+                            store.confirmStopEngine()
                         }
                         .buttonStyle(SBButtonStyle(tone: .normal))
                         .disabled(busy)
@@ -272,14 +268,7 @@ struct EngineModalView: View {
 
                 if let update = store.availableUpdate {
                     UpdateCard(update: update, busy: busy) {
-                        store.confirm(
-                            title: "Update Apple Container to \(update.version)?",
-                            message: store.engine.isRunning
-                                ? "The engine stops for the update, and every running container with it; it starts again afterwards. Containers do not restart on their own."
-                                : "The engine stays stopped afterwards.",
-                            confirmTitle: "Update",
-                            destructive: true
-                        ) { store.updateEngine(to: update) }
+                        store.confirmUpdateEngine(update)
                     }
                 }
 
@@ -365,9 +354,7 @@ private struct ContainerDNSDefaultsCard: View {
                 Spacer(minLength: 4)
                 if pendingRestart {
                     Button("Restart engine") {
-                        store.confirm(title: "Restart Apple Container?", message: "All running containers stop, and do not start again on their own.", confirmTitle: "Restart", destructive: true) {
-                            store.restartEngine()
-                        }
+                        store.confirmRestartEngine()
                     }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     .disabled(store.isBusy("engine"))
@@ -787,6 +774,13 @@ private struct StatsHistorySection: View {
     @Environment(Store.self) private var store
     @AppStorage(Preference.statsRetention) private var retentionRaw = StatsRetention.sevenDays.rawValue
     @ViewState<StatsStorageSummary> private var storageSummary = StatsStorageSummary()
+
+    /// ` (1.2 MB, 9 containers)`, or nothing when no history is stored.
+    private var savedAmount: String {
+        guard !storageSummary.isEmpty else { return "" }
+        let count = storageSummary.containerCount
+        return " (\(StatsStorageSummary.formatSize(storageSummary.sizeBytes)), \(count) container\(count == 1 ? "" : "s"))"
+    }
     @ViewState<Bool> private var confirmClear = false
     @ViewState<Bool> private var confirmTurnOff = false
     @ViewState<Bool> private var clearing = false
@@ -840,7 +834,7 @@ private struct StatsHistorySection: View {
                 store.setStatsRetention(.off)
             }
         } message: {
-            Text("This stops recording and deletes all stored stats history.")
+            Text("Stops recording and deletes the saved history\(savedAmount).")
         }
         .alert("Clear stats history?", isPresented: $confirmClear) {
             Button("Cancel", role: .cancel) {}
@@ -854,7 +848,7 @@ private struct StatsHistorySection: View {
                 }
             }
         } message: {
-            Text("Deletes all saved CPU, memory, network, and process history for all containers and cluster nodes.")
+            Text("Deletes the saved history of every container and cluster node\(savedAmount).")
         }
     }
 }

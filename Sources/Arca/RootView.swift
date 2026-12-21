@@ -20,9 +20,9 @@ struct RootView: View {
                 SwitchboardSheetContent(route: route)
                     .environment(store)
                     .interactiveDismissDisabled(!route.dismissesOnBackdropTap)
-                    .modifier(ConfirmationAlertModifier(active: true))
+                    .modifier(ConfirmationSheetModifier(active: true))
             }
-            .modifier(ConfirmationAlertModifier(active: store.sheet == nil))
+            .modifier(ConfirmationSheetModifier(active: store.sheet == nil))
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 Task { await store.refresh(includeSlowDue: true) }
             }
@@ -196,43 +196,6 @@ private struct MainWindowReader: NSViewRepresentable {
     }
 }
 
-// MARK: - Native macOS Confirmation Alert
-
-private struct ConfirmationAlertModifier: ViewModifier {
-    @Environment(Store.self) private var store
-    let active: Bool
-
-    func body(content: Content) -> some View {
-        // Only clear the request this alert was shown for, so a follow-up confirmation raised by the
-        // action survives SwiftUI writing `false` back after the button runs.
-        let shownID = store.confirmation?.id
-        let isPresented = Binding<Bool>(
-            get: { active && store.confirmation != nil },
-            set: { presented in
-                if !presented, let shownID, store.confirmation?.id == shownID { store.dismissConfirmation() }
-            }
-        )
-        content.alert(
-            store.confirmation?.title ?? "",
-            isPresented: isPresented,
-            presenting: store.confirmation
-        ) { request in
-            // Destructive confirms make Cancel the default (blue, Return) so the destructive button stays neutral grey,
-            // as the HIG asks; safe confirms keep the confirm button as the default.
-            Button("Cancel", role: .cancel) { store.dismissConfirmation() }
-                .keyboardShortcut(request.destructive ? .defaultAction : nil)
-            // No `.destructive` role: AppKit would draw it in red, and Arca keeps destructive confirms neutral.
-            Button(request.confirmTitle) {
-                let run = request.action
-                store.dismissConfirmation()
-                run()
-            }
-        } message: { request in
-            Text(request.message)
-        }
-    }
-}
-
 private extension SheetRoute {
     var title: String {
         switch self {
@@ -252,15 +215,10 @@ private extension SheetRoute {
     }
     var subtitle: String? {
         switch self {
-        case .run: "container run --detach"
-        case .pull: "container image pull"
+        case .run, .pull, .build, .createNetwork, .createVolume, .createCluster: nil
         case .operation(let req): req.operation.id.isEmpty ? "container <arguments>" : "container " + req.operation.id
-        case .build: "container build"
         case .tag(let image): image.reference
-        case .createNetwork: "container network create"
-        case .createVolume: "container volume create"
         case .commit(let c): c.name
-        case .createCluster: "container cluster create"
         case .catalog: "\(NativeOperation.all.count) verified Apple Container CLI operations"
         case .engine: "Engine, updates, DNS defaults and system commands"
         case .output: nil
