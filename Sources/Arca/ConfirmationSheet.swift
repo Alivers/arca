@@ -129,9 +129,10 @@ struct ConfirmationSheet: View {
 
         Group {
             if rowCount > Self.visibleRows {
-                // Half a row shows past the edge, so the list reads as scrollable.
+                // Half a row shows past the edge, so the list reads as scrollable. `.never`, not `.hidden`:
+                // with a mouse attached macOS keeps a legacy scroller gutter for `.hidden`.
                 ScrollView { list.frame(maxWidth: .infinity, alignment: .leading) }
-                    .scrollIndicators(.hidden)
+                    .scrollIndicators(.never)
                     .scrollEdgeEffectStyle(.soft, for: .bottom)
                     .frame(height: CGFloat(Self.visibleRows) * Self.rowHeight + Self.rowHeight / 2)
             } else {
