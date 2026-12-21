@@ -158,11 +158,18 @@ public struct XPCStatsDeltaTracker: Equatable, Sendable {
     /// Every consumer but `.history` may borrow `.history`'s baseline (`adoptNewer`).
     public static func borrowing(_ consumer: StatsConsumer) -> Bool { consumer != .history }
 
-    /// Takes `baseline` for `id` when there is none yet or it is newer than the one kept, so a delta is taken
-    /// over the shortest known interval.
-    public mutating func adoptNewer(_ baseline: Baseline?, for id: String) {
+    /// A consumer whose own baseline is this old has paused (Live closed or its reads failed): Live reads every
+    /// ~1.5 s while it runs.
+    public static let pausedAfter: TimeInterval = 12
+
+    /// Takes `baseline` for `id` when there is none yet, or when the one kept is from a pause (older than
+    /// `pausedAfter` at `now`) and `baseline` is newer, so the first delta after a pause covers only the time since
+    /// `.history`'s last reading. A consumer that is reading on its own keeps its baseline: taking a newer one mid-stream would leave
+    /// the time between its own last reading and the borrowed one out of every value it reports.
+    public mutating func adoptNewer(_ baseline: Baseline?, for id: String, now: Date) {
         guard let baseline else { return }
-        if let own = baselines[id], own.timestamp >= baseline.timestamp { return }
+        if let own = baselines[id],
+           own.timestamp >= baseline.timestamp || now.timeIntervalSince(own.timestamp) < Self.pausedAfter { return }
         baselines[id] = baseline
     }
 

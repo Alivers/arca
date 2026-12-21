@@ -2247,16 +2247,22 @@ final class ArcaCoreTests {
         XCTAssertNil(averaged[1].cpuUtilization)
         XCTAssertEqual(averaged[2].cpuUtilization, 0.3)
         XCTAssertEqual(window.averaged([cpuRow("a", 0.9)])[0].cpuUtilization, 0.9)
-        // Live's delta tracker takes .history's baseline when it is newer than its own.
+        // Live's delta tracker takes .history's baseline when it has none or its own is from a pause and older;
+        // while it reads on its own it keeps its baseline, so no stretch of time drops out.
         var recordTracker = XPCStatsDeltaTracker()
         let old = XPCStatsDeltaTracker.Baseline(cpuUsageUsec: 1_000, timestamp: now.addingTimeInterval(-100))
         let fresh = XPCStatsDeltaTracker.Baseline(cpuUsageUsec: 50_000, timestamp: now.addingTimeInterval(-5))
-        recordTracker.adoptNewer(old, for: "a")
+        recordTracker.adoptNewer(old, for: "a", now: now)
         XCTAssertEqual(recordTracker.baselines["a"]?.cpuUsageUsec, 1_000)
-        recordTracker.adoptNewer(fresh, for: "a")
+        recordTracker.adoptNewer(fresh, for: "a", now: now)
         XCTAssertEqual(recordTracker.baselines["a"]?.cpuUsageUsec, 50_000)
-        recordTracker.adoptNewer(old, for: "a")
+        recordTracker.adoptNewer(old, for: "a", now: now)
         XCTAssertEqual(recordTracker.baselines["a"]?.cpuUsageUsec, 50_000)
+        let ownRecent = XPCStatsDeltaTracker.Baseline(cpuUsageUsec: 60_000, timestamp: now.addingTimeInterval(-1))
+        let historyNewer = XPCStatsDeltaTracker.Baseline(cpuUsageUsec: 70_000, timestamp: now.addingTimeInterval(-0.4))
+        recordTracker.seedBaseline(for: "b", baseline: ownRecent)
+        recordTracker.adoptNewer(historyNewer, for: "b", now: now)
+        XCTAssertEqual(recordTracker.baselines["b"]?.cpuUsageUsec, 60_000)
         XCTAssertTrue(XPCStatsDeltaTracker.borrowing(.live) && !XPCStatsDeltaTracker.borrowing(.history))
 
         // Raw rows cover the time to the next sample, and averages weigh them by it: twenty 1-second samples of 100 %
