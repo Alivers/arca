@@ -366,13 +366,8 @@ private struct NetworkRailSection: View {
                         .foregroundStyle(Color.sbInk2)
                         .padding(.leading, 22).padding(.vertical, 4)
                 } else {
-                    VStack(spacing: 2) {
-                        ForEach(Array(members.enumerated()), id: \.element.id) { idx, ctr in
-                            if idx > 0 {
-                                Rectangle()
-                                    .fill(Color.sbHairline)
-                                    .frame(height: 1)
-                            }
+                    VStack(spacing: 4) {
+                        ForEach(members, id: \.id) { ctr in
                             let id = SwitchboardResourceID.container(ctr.id)
                             let netAddress = ctr.details?.networks.first { $0.name == network.name }?.address ?? ""
                             let vis = visCtx.rowState(
@@ -606,6 +601,9 @@ private struct ContainerRowCard: View {
     let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
+    /// Set while one of the hover-revealed action buttons has keyboard focus, so tabbing from the row
+    /// onto its actions keeps them on screen instead of removing the button that is taking focus.
+    @FocusState private var actionFocus: Int?
 
     var body: some View {
         let id = SwitchboardResourceID.container(container.id)
@@ -634,7 +632,7 @@ private struct ContainerRowCard: View {
         let mounts = (container.details?.mounts ?? []).filter { $0.kind == "volume" && !$0.source.isEmpty }
         let dnsAlias = netInfo?.aliases.first ?? ""
         let vis = visualState
-        let showSecondary = hovering || rowFocused || vis.isSelected
+        let showSecondary = hovering || rowFocused || actionFocus != nil || vis.isSelected
         let metaItems = buildMetaItems(mounts: mounts, imgShort: imageShortName, matchingImageRef: matchingImageRef, dnsAlias: dnsAlias, containerID: id)
 
         VStack(alignment: .leading, spacing: 4) {
@@ -647,7 +645,7 @@ private struct ContainerRowCard: View {
                         SBStatusGlyph(status: statusKind, size: 8.5)
                         Text(container.name)
                             .font(SBFont.rowName)
-                            .foregroundStyle(Color.sbInk)
+                            .foregroundStyle(vis.highlight.nameInk)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         if !stateOrIP.isEmpty {
@@ -683,19 +681,24 @@ private struct ContainerRowCard: View {
                         if bad {
                             Button("Inspect") { store.focus(id, subTab: .inspect, forceTrace: true) }
                                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                .focused($actionFocus, equals: 1)
                             Button(busy ? "…" : "Start") { store.start(container) }
                                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                .focused($actionFocus, equals: 2)
                                 .accessibilityLabel(busy ? "Working" : "Start \(container.name)")
                                 .disabled(busy)
                         } else {
                             Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
                                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                .focused($actionFocus, equals: 3)
                             if container.running {
                                 Button("Shell") { store.openShell(container) }
                                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                    .focused($actionFocus, equals: 4)
                                 if firstPort != nil {
                                     Button("Stop") { store.stop(container) }
                                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                        .focused($actionFocus, equals: 5)
                                         .disabled(busy)
                                 }
                             }
@@ -705,7 +708,7 @@ private struct ContainerRowCard: View {
                 }
 
                 // Exactly ONE primary action per row by state: Start, Stop, Logs (faulted), or outlined accent port plug.
-                primaryActionButton(bad: bad, busy: busy, firstPort: firstPort, id: id)
+                primaryActionButton(bad: bad, busy: busy, firstPort: firstPort, id: id, resting: !showSecondary && !busy)
             }
             .frame(minHeight: 22)
 
@@ -819,22 +822,31 @@ private struct ContainerRowCard: View {
     }
 
     @ViewBuilder
-    private func primaryActionButton(bad: Bool, busy: Bool, firstPort: PortMapping?, id: SwitchboardResourceID) -> some View {
+    private func primaryActionButton(bad: Bool, busy: Bool, firstPort: PortMapping?, id: SwitchboardResourceID, resting: Bool) -> some View {
+        // At rest a healthy row shows only its blue port plug; grey actions wait for hover, focus, or selection
+        // (the context menu always has them), so the columns read as names and state, not a wall of buttons.
+        // A faulted row keeps its neutral Logs at rest (as on the design canvas): the fault is the one thing
+        // worth acting on right away. A busy row keeps its "…" so a job started from the menu stays visible.
         if bad {
             Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .focused($actionFocus, equals: 6)
         } else if container.running, let port = firstPort, let url = port.url {
             Button(":\(String(port.hostPort)) ↗") { store.openPort(url, for: id) }
                 .buttonStyle(SBButtonStyle(tone: .plug, compact: true))
                 .help("Open \(url.absoluteString)")
+        } else if resting {
+            EmptyView()
         } else if container.running {
             Button(busy ? "…" : "Stop") { store.stop(container) }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .focused($actionFocus, equals: 7)
                 .accessibilityLabel(busy ? "Working" : "Stop \(container.name)")
                 .disabled(busy)
         } else {
             Button(busy ? "…" : "Start") { store.start(container) }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .focused($actionFocus, equals: 8)
                 .accessibilityLabel(busy ? "Working" : "Start \(container.name)")
                 .disabled(busy)
         }
@@ -981,13 +993,8 @@ private struct ClustersSectionList: View {
                     )
 
                     // Nodes as plain rows under a thin 1 pt secondary left rail (matching networks)
-                    VStack(spacing: 2) {
-                        ForEach(Array(cluster.nodes.enumerated()), id: \.element.id) { idx, node in
-                            if idx > 0 {
-                                Rectangle()
-                                    .fill(Color.sbHairline)
-                                    .frame(height: 1)
-                            }
+                    VStack(spacing: 4) {
+                        ForEach(cluster.nodes, id: \.id) { node in
                             let nodeID = SwitchboardResourceID.clusterNode(cluster: cluster.name, node: node.name)
                             let nodeVis = visCtx.rowState(
                                 for: nodeID,
@@ -1031,6 +1038,9 @@ private struct ClusterHeaderRow: View {
     let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
+    /// Set while one of the hover-revealed action buttons has keyboard focus, so tabbing from the row
+    /// onto its actions keeps them on screen instead of removing the button that is taking focus.
+    @FocusState private var actionFocus: Int?
 
     var body: some View {
         let id = SwitchboardResourceID.cluster(cluster.name)
@@ -1048,7 +1058,7 @@ private struct ClusterHeaderRow: View {
                         SBStatusGlyph(status: statusKind, size: 8.5)
                         Text(cluster.name)
                             .font(SBFont.rowName)
-                            .foregroundStyle(Color.sbInk)
+                            .foregroundStyle(vis.highlight.nameInk)
                             .lineLimit(1)
                         if !cluster.kubernetesVersion.isEmpty {
                             Text(cluster.kubernetesVersion)
@@ -1064,19 +1074,21 @@ private struct ClusterHeaderRow: View {
                 .focused($rowFocused)
                 .focusEffectDisabled()
 
-                if hovering || rowFocused || vis.isSelected {
+                if hovering || rowFocused || actionFocus != nil || vis.isSelected {
                     Button("Delete") {
                         store.confirm(title: "Delete cluster \(cluster.name)?", message: "Deletes the cluster and all its node containers.", confirmTitle: "Delete", destructive: true) {
                             store.deleteCluster(cluster.name)
                         }
                     }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .focused($actionFocus, equals: 1)
                     .disabled(busy)
-                }
 
-                Button("Kubeconfig") { store.writeKubeconfig(cluster: cluster.name) }
-                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                    .disabled(busy)
+                    Button("Kubeconfig") { store.writeKubeconfig(cluster: cluster.name) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .focused($actionFocus, equals: 2)
+                        .disabled(busy)
+                }
             }
             .frame(minHeight: 22)
 
@@ -1127,12 +1139,15 @@ private struct ClusterNodeRow: View {
     let visualState: SwitchboardRowVisualState
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
+    /// Set while one of the hover-revealed action buttons has keyboard focus, so tabbing from the row
+    /// onto its actions keeps them on screen instead of removing the button that is taking focus.
+    @FocusState private var actionFocus: Int?
 
     var body: some View {
         let id = SwitchboardResourceID.clusterNode(cluster: clusterName, node: node.name)
         let faulted = !node.running
         let vis = visualState
-        let showSecondary = hovering || rowFocused || vis.isSelected
+        let showSecondary = hovering || rowFocused || actionFocus != nil || vis.isSelected
         let address = node.addresses.first ?? ""
         let numericMeta = [spec, address].filter { !$0.isEmpty }.joined(separator: " · ")
         // Nodes sit under their cluster header, so workers drop the repeated `<cluster>-` prefix (`worker-1`);
@@ -1148,7 +1163,7 @@ private struct ClusterNodeRow: View {
                         SBStatusGlyph(status: statusKind, size: 8.5)
                         Text(shortName)
                             .font(SBFont.rowName)
-                            .foregroundStyle(Color.sbInk)
+                            .foregroundStyle(vis.highlight.nameInk)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .layoutPriority(1)
@@ -1164,9 +1179,14 @@ private struct ClusterNodeRow: View {
                 if showSecondary && node.running {
                     Button("Shell") { store.openNodeShell(node.name) }
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .focused($actionFocus, equals: 1)
                 }
-                Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
-                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                // A stopped node keeps its neutral Logs at rest; a healthy node shows it on hover, focus, or selection.
+                if showSecondary || faulted {
+                    Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .focused($actionFocus, equals: 2)
+                }
             }
             .frame(minHeight: 22)
 
@@ -1225,13 +1245,8 @@ private struct MachinesSectionList: View {
     var body: some View {
         let visCtx = store.visualContext
         let engineRunning = store.engine.isRunning
-        VStack(spacing: 2) {
-            ForEach(Array(machines.enumerated()), id: \.element.id) { idx, vm in
-                if idx > 0 {
-                    Rectangle()
-                        .fill(Color.sbHairline)
-                        .frame(height: 1)
-                }
+        VStack(spacing: 4) {
+            ForEach(machines, id: \.id) { vm in
                 let id = SwitchboardResourceID.machine(vm.name)
                 let vis = visCtx.rowState(for: id, searchableFields: [vm.name, vm.state, vm.ip, "vm", "machine"])
                 let status: SBStatusKind = engineRunning && vm.running ? .ok : .idle
@@ -1254,11 +1269,14 @@ private struct MachineRowCard: View {
     let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
+    /// Set while one of the hover-revealed action buttons has keyboard focus, so tabbing from the row
+    /// onto its actions keeps them on screen instead of removing the button that is taking focus.
+    @FocusState private var actionFocus: Int?
 
     var body: some View {
         let id = SwitchboardResourceID.machine(machine.name)
         let vis = visualState
-        let showSecondary = hovering || rowFocused || vis.isSelected
+        let showSecondary = hovering || rowFocused || actionFocus != nil || vis.isSelected
 
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -1269,7 +1287,7 @@ private struct MachineRowCard: View {
                         SBStatusGlyph(status: statusKind, size: 8.5)
                         Text(machine.name)
                             .font(SBFont.rowName)
-                            .foregroundStyle(Color.sbInk)
+                            .foregroundStyle(vis.highlight.nameInk)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                     }
@@ -1282,19 +1300,25 @@ private struct MachineRowCard: View {
                 if showSecondary {
                     Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .focused($actionFocus, equals: 1)
                     if machine.running {
                         Button("Shell") { store.openMachineInTerminal(machine.name) }
                             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                            .focused($actionFocus, equals: 2)
                     }
                 }
 
-                // Single primary action by state: Stop (when running) or Start (when stopped).
-                Button(busy ? "…" : (machine.running ? "Stop" : "Start")) {
-                    machine.running ? store.stopMachine(machine.name) : store.openMachineInTerminal(machine.name)
+                // Single primary action by state (Stop when running, Start when stopped), shown on hover,
+                // focus, or selection like every other grey row action.
+                if showSecondary || busy {
+                    Button(busy ? "…" : (machine.running ? "Stop" : "Start")) {
+                        machine.running ? store.stopMachine(machine.name) : store.openMachineInTerminal(machine.name)
+                    }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .focused($actionFocus, equals: 3)
+                    .accessibilityLabel(busy ? "Working" : (machine.running ? "Stop \(machine.name)" : "Start \(machine.name)"))
+                    .disabled(busy)
                 }
-                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                .accessibilityLabel(busy ? "Working" : (machine.running ? "Stop \(machine.name)" : "Start \(machine.name)"))
-                .disabled(busy)
             }
             .frame(minHeight: 22)
 
@@ -1558,14 +1582,8 @@ private struct VolumesSectionList: View {
 
     var body: some View {
         let visCtx = store.visualContext
-        VStack(spacing: 3) {
-            ForEach(Array(summaries.enumerated()), id: \.element.volume.id) { idx, summary in
-                let prevMounted = idx > 0 && summaries[idx - 1].isMounted
-                if idx > 0 && prevMounted && summary.isMounted {
-                    Rectangle()
-                        .fill(Color.sbHairline)
-                        .frame(height: 1)
-                }
+        VStack(spacing: 4) {
+            ForEach(summaries, id: \.volume.id) { summary in
                 let vol = summary.volume
                 let id = SwitchboardResourceID.volume(vol.name)
                 let vis = visCtx.rowState(for: id, searchableFields: [vol.name, summary.mountSummary, "vol"])
@@ -1574,7 +1592,6 @@ private struct VolumesSectionList: View {
                     visualState: vis,
                     busy: store.isBusy("volume " + vol.name)
                 )
-                .padding(.top, idx > 0 && prevMounted && !summary.isMounted ? 3 : 0)
             }
         }
     }
@@ -1589,13 +1606,8 @@ private struct ImagesSectionList: View {
     var body: some View {
         let visCtx = store.visualContext
         let expanded = store.unusedImagesExpanded
-        VStack(spacing: 2) {
-            ForEach(Array(catalog.active.enumerated()), id: \.element.id) { idx, entry in
-                if idx > 0 {
-                    Rectangle()
-                        .fill(Color.sbHairline)
-                        .frame(height: 1)
-                }
+        VStack(spacing: 4) {
+            ForEach(catalog.active, id: \.id) { entry in
                 let img = entry.image
                 let id = SwitchboardResourceID.image(img.reference)
                 let displayName = compactImageDisplayName(img)
@@ -1661,28 +1673,38 @@ private struct VolumePillRow: View {
     let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
+    /// Set while one of the hover-revealed action buttons has keyboard focus, so tabbing from the row
+    /// onto its actions keeps them on screen instead of removing the button that is taking focus.
+    @FocusState private var actionFocus: Int?
 
     var body: some View {
         let vol = summary.volume
         let id = SwitchboardResourceID.volume(vol.name)
         let vis = visualState
-        let showSecondary = hovering || rowFocused || vis.isSelected
+        let showSecondary = hovering || rowFocused || actionFocus != nil || vis.isSelected
 
         HStack(spacing: 6) {
             Button {
                 store.focus(id)
             } label: {
                 HStack(spacing: 6) {
-                    SBIcon(kind: .volume, size: 11.5, color: .sbInk2)
+                    SBIcon(kind: .volume, size: 11.5, color: vis.highlight.glyphInk)
                     Text(vol.name)
                         .font(SBFont.rowName)
-                        .foregroundStyle(Color.sbInk)
+                        .foregroundStyle(vis.highlight.nameInk)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if let rel = vis.relation {
                         SBRelationTag(text: rel)
                     }
                     Spacer(minLength: 4)
+                    if !summary.isMounted {
+                        Text("unused")
+                            .font(SBFont.monoSmall)
+                            .foregroundStyle(Color.sbInk3)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
                     Text(vol.usedLabel)
                         .font(SBFont.monoSmall)
                         .foregroundStyle(Color.sbInk2)
@@ -1695,7 +1717,7 @@ private struct VolumePillRow: View {
             .focused($rowFocused)
             .focusEffectDisabled()
 
-            if !summary.isMounted {
+            if !summary.isMounted && (showSecondary || busy) {
                 Button(busy ? "…" : "Delete") {
                     store.confirm(
                         title: "Delete unattached volume \(vol.name)?",
@@ -1707,6 +1729,7 @@ private struct VolumePillRow: View {
                     }
                 }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .focused($actionFocus, equals: 1)
                 .accessibilityLabel(busy ? "Deleting \(vol.name)" : "Delete volume \(vol.name)")
                 .disabled(busy)
             } else if showSecondary, let firstMount = summary.mounts.first {
@@ -1714,6 +1737,7 @@ private struct VolumePillRow: View {
                     store.focus(.container(firstMount.containerID), subTab: .files, forceTrace: true)
                 }
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .focused($actionFocus, equals: 2)
             }
         }
         .frame(minHeight: 24)
@@ -1752,22 +1776,25 @@ private struct ImageCompactCard: View {
     let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
+    /// Set while one of the hover-revealed action buttons has keyboard focus, so tabbing from the row
+    /// onto its actions keeps them on screen instead of removing the button that is taking focus.
+    @FocusState private var actionFocus: Int?
 
     var body: some View {
         let img = entry.image
         let id = SwitchboardResourceID.image(img.reference)
         let vis = visualState
-        let showSecondary = hovering || rowFocused || vis.isSelected
+        let showSecondary = hovering || rowFocused || actionFocus != nil || vis.isSelected
 
         HStack(spacing: 6) {
             Button {
                 store.focus(id)
             } label: {
                 HStack(spacing: 6) {
-                    SBIcon(kind: .image, size: 11.5, color: .sbInk2)
+                    SBIcon(kind: .image, size: 11.5, color: vis.highlight.glyphInk)
                     Text(displayName)
                         .font(SBFont.rowName)
-                        .foregroundStyle(Color.sbInk)
+                        .foregroundStyle(vis.highlight.nameInk)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if let rel = vis.relation {
@@ -1795,6 +1822,7 @@ private struct ImageCompactCard: View {
             if showSecondary && !entry.usedByCluster {
                 Button("Run") { store.openCreate(mode: .run, image: img.reference) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .focused($actionFocus, equals: 1)
             }
         }
         .frame(minHeight: 24)
@@ -1837,6 +1865,9 @@ private struct UnusedImagesGroupRow: View {
     let visualState: SwitchboardRowVisualState
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
+    /// Set while one of the hover-revealed action buttons has keyboard focus, so tabbing from the row
+    /// onto its actions keeps them on screen instead of removing the button that is taking focus.
+    @FocusState private var actionFocus: Int?
 
     var body: some View {
         let vis = visualState
@@ -1853,7 +1884,7 @@ private struct UnusedImagesGroupRow: View {
                         .contentTransition(.symbolEffect(.replace))
                         .foregroundStyle(Color.sbInk2)
                         .frame(width: 10)
-                    SBIcon(kind: .image, size: 11.5, color: .sbInk2)
+                    SBIcon(kind: .image, size: 11.5, color: vis.highlight.glyphInk)
                     Text("+\(unusedCount) unused \(unusedCount == 1 ? "image" : "images")")
                         .font(SBFont.rowName)
                         .foregroundStyle(Color.sbInk)
@@ -1872,9 +1903,12 @@ private struct UnusedImagesGroupRow: View {
             .focused($rowFocused)
             .focusEffectDisabled()
 
-            Button("Prune") { store.confirmPruneUnusedImages() }
-                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                .disabled(pruneDisabled)
+            if hovering || rowFocused || actionFocus != nil || vis.isSelected {
+                Button("Prune") { store.confirmPruneUnusedImages() }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .focused($actionFocus, equals: 1)
+                    .disabled(pruneDisabled)
+            }
         }
         .frame(minHeight: 24)
         .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
@@ -1885,6 +1919,16 @@ private struct UnusedImagesGroupRow: View {
         .opacity(vis.opacity)
         .onHover { hovering = $0 }
         .help(unusedHelp)
+        // Prune is hover-only on the row, so the menu keeps it one right-click (or VO-Shift-M) away.
+        .contextMenu {
+            Button(expanded ? "Hide unused images" : "Show unused images") {
+                store.unusedImagesExpanded.toggle()
+                store.focus(.unusedImages, noTrace: true)
+            }
+            Divider()
+            Button("Prune unused images…") { store.confirmPruneUnusedImages() }
+                .disabled(pruneDisabled)
+        }
     }
 }
 
@@ -1896,11 +1940,14 @@ private struct UnusedImageItemRow: View {
     let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
+    /// Set while one of the hover-revealed action buttons has keyboard focus, so tabbing from the row
+    /// onto its actions keeps them on screen instead of removing the button that is taking focus.
+    @FocusState private var actionFocus: Int?
 
     var body: some View {
         let id = SwitchboardResourceID.image(image.reference)
         let vis = visualState
-        let showSecondary = hovering || rowFocused || vis.isSelected
+        let showSecondary = hovering || rowFocused || actionFocus != nil || vis.isSelected
 
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
@@ -1908,10 +1955,10 @@ private struct UnusedImageItemRow: View {
                     store.focus(id)
                 } label: {
                     HStack(spacing: 6) {
-                        SBIcon(kind: .image, size: 11.5, color: .sbInk2)
+                        SBIcon(kind: .image, size: 11.5, color: vis.highlight.glyphInk)
                         Text(displayName)
                             .font(SBFont.rowName)
-                            .foregroundStyle(Color.sbInk)
+                            .foregroundStyle(vis.highlight.nameInk)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 4)
@@ -1929,6 +1976,7 @@ private struct UnusedImageItemRow: View {
                 if showSecondary {
                     Button("Run") { store.openCreate(mode: .run, image: image.reference) }
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .focused($actionFocus, equals: 1)
                 }
             }
             .frame(minHeight: 22)
