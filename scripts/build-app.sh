@@ -3,6 +3,28 @@ set -euo pipefail
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 build_dir="${ARCA_BUILD_DIR:-$project_dir/.build}"
 configuration="${ARCA_CONFIGURATION:-release}"
+# The version is the VERSION file (semantic: 1.0.0 or 1.0.0-rc.1). CFBundleShortVersionString gets only the
+# numbers, which macOS wants; the full version goes to ArcaVersion, which the About panel, `arca --version` and the
+# update check read. The build number is the commit count, so every later commit has a larger one.
+version="${ARCA_VERSION:-$(tr -d '[:space:]' < "$project_dir/VERSION")}"
+if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "error: version '$version' is not semantic (1.0.0 or 1.0.0-rc.1)" >&2; exit 1
+fi
+short_version="${version%%-*}"
+build_number="${ARCA_BUILD_NUMBER:-$(git -C "$project_dir" rev-list --count HEAD 2>/dev/null || echo 1)}"
+# ARCA_SIGN_IDENTITY ("Developer ID Application: Name (TEAMID)") signs with the hardened runtime and a secure
+# timestamp, as notarization requires, and marks the build as a release (ArcaDistribution), which turns on the
+# in-app update check. Without it the build is ad-hoc signed: a source build that updates with git.
+identity="${ARCA_SIGN_IDENTITY:-}"
+distribution=source
+sign() {
+  if [ -n "$identity" ]; then
+    codesign --force --options runtime --timestamp --sign "$identity" "$@"
+  else
+    codesign --force --sign - "$@"
+  fi
+}
+if [ -n "$identity" ]; then distribution=release; fi
 export CLANG_MODULE_CACHE_PATH="$build_dir/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$build_dir/module-cache"
 for product in Arca arca-cli; do
@@ -16,7 +38,7 @@ cp "$bin_dir/Arca" "$app/Contents/MacOS/Arca"
 # signed before the app. An older build's arca-docker is removed, so its links show as needing a reinstall.
 rm -f "$app/Contents/MacOS/arca-docker"
 cp "$bin_dir/arca-cli" "$app/Contents/MacOS/arca-cli"
-codesign --force --sign - "$app/Contents/MacOS/arca-cli"
+sign --identifier dev.local.arca.cli "$app/Contents/MacOS/arca-cli"
 # The icon is the Icon Composer package Resources/AppIcon.icon (written by scripts/make-icon.py).
 # actool (Xcode) compiles it into Assets.car, which macOS draws with Liquid Glass in every
 # appearance. The committed AppIcon.icns (scripts/make-icon-fallback.sh) is a flat render of the same
@@ -61,8 +83,11 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>dev.local.arca</string>
 <key>CFBundleName</key><string>Arca</string>
 <key>CFBundleDisplayName</key><string>Arca</string>
-<key>CFBundleVersion</key><string>4</string>
-<key>CFBundleShortVersionString</key><string>0.4.0</string>
+<key>CFBundleVersion</key><string>@BUILD@</string>
+<key>CFBundleShortVersionString</key><string>@SHORT@</string>
+<key>ArcaVersion</key><string>@VERSION@</string>
+<key>ArcaDistribution</key><string>@DISTRIBUTION@</string>
+<key>NSHumanReadableCopyright</key><string>Copyright © 2026 Aliver. MIT License.</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSMinimumSystemVersion</key><string>27.0</string>
@@ -70,8 +95,17 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>NSAppleEventsUsageDescription</key><string>Arca opens an interactive container shell in Terminal when you choose Terminal.</string>
 </dict></plist>
 PLIST
+plist="$app/Contents/Info.plist"
+sed -i '' -e "s/@BUILD@/$build_number/" -e "s/@SHORT@/$short_version/" -e "s/@VERSION@/$version/" \
+  -e "s/@DISTRIBUTION@/$distribution/" "$plist"
 if [ -n "$icon_car" ]; then /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$app/Contents/Info.plist"; fi
-codesign --force --sign - "$app"
+# The app sends Apple Events to Terminal (shells, builds that need the user's shell), which the hardened runtime
+# allows only with this entitlement.
+if [ -n "$identity" ]; then
+  sign --entitlements "$project_dir/Resources/Arca.entitlements" "$app"
+else
+  sign "$app"
+fi
 # A rebuilt bundle keeps its folder date, so Finder and the Dock may keep showing a cached old icon.
 touch "$app"
-echo "Built: $app"
+echo "Built: $app ($version, build $build_number, $distribution)"

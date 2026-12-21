@@ -637,7 +637,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             SBFormSection(
                 title: "General",
-                footer: "The menu bar extra shows the engine and running containers while the window is closed. The daily release check queries GitHub; nothing installs until you choose Update."
+                footer: "The menu bar extra shows the engine and running containers while the window is closed. The daily release checks query GitHub; nothing installs until you choose Update, and an Arca update must be signed by the same developer and pass Gatekeeper before it replaces this copy."
             ) {
                 HStack {
                     Text("Appearance").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
@@ -696,6 +696,8 @@ struct SettingsView: View {
                         .labelsHidden().toggleStyle(.switch).controlSize(.small)
                         .onChange(of: checkUpdates) { _, enabled in store.updateCheckChanged(enabled) }
                 }
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+                AppUpdateSettingsRows()
             }
 
             StatsHistorySection()

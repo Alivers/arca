@@ -241,6 +241,12 @@ enum Preference {
     static let collapseClustersAtLaunch = "collapseClustersAtLaunch"
     static let lastUpdateCheck = "lastUpdateCheck"
     static let latestRelease = "latestRelease"
+    /// Arca's own update check (Developer ID builds only), whether it offers release candidates (default: when
+    /// running one), the version "Skip this version" skipped, and the last check.
+    static let appUpdateCheck = "checkForArcaUpdates"
+    static let appUpdatePrereleases = "arcaUpdatesIncludePrereleases"
+    static let appUpdateSkipped = "arcaUpdateSkippedVersion"
+    static let lastAppUpdateCheck = "lastArcaUpdateCheck"
     static let lastVisit = "lastVisitDate"
     static let buildFolder = "buildFolder"
     static let recentBuilds = "recentBuilds"
@@ -393,6 +399,11 @@ struct SlowRefreshScope: OptionSet {
     var unsupportedVersion: String? { installedVersion.flatMap { ReleaseVersion.isSupported($0) ? nil : $0 } }
     var latestRelease: InstallerPackage? = UserDefaults.standard.data(forKey: Preference.latestRelease)
         .flatMap { try? JSONDecoder().decode(InstallerPackage.self, from: $0) }
+    /// A newer Arca release, if the last check of Alivers/arca's releases found one (`AppUpdater.swift`).
+    var appUpdate: AppRelease?
+    var appUpdateChecking = false
+    @ObservationIgnored var appUpdatePrompted: Set<String> = []
+    @ObservationIgnored var lastAppUpdateCheck = UserDefaults.standard.object(forKey: Preference.lastAppUpdateCheck) as? Date ?? .distantPast
 
     // MARK: Jobs, Changes & Notifications
     private(set) var jobs: [Job] = []
@@ -1565,7 +1576,10 @@ struct SlowRefreshScope: OptionSet {
             let forceInitial = !initialRefreshCompleted
             if forceInitial || NSApplication.shared.isActive {
                 await refresh(includeSlowDue: true)
-                if !PerfMode.isEnabled { Task { await checkForUpdate() } }
+                if !PerfMode.isEnabled {
+                    Task { await checkForUpdate() }
+                    Task { await checkForAppUpdate(manual: false) }
+                }
             } else if Preference.enabled(Preference.menuBarExtra), Date().timeIntervalSince(lastBackgroundRead) >= 30 {
                 lastBackgroundRead = Date()
                 await refresh(backgroundOnly: true)

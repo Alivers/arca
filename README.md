@@ -4,7 +4,7 @@ A pure native Swift + SwiftUI manager for Apple Container. No Electron, WebView,
 
 Arca was called Harbor until December 2026. On first launch it takes over Harbor's settings, statistics history (`~/Library/Application Support/Harbor` moves to `Arca`) and Terminal `docker` link; macOS asks once more for notification permission and for permission to control Terminal, because the bundle identifier changed (`dev.local.harbor` → `dev.local.arca`).
 
-This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **Apple Container 1.8.0 or later**. The app calls the official `container` CLI directly and supports exclusively Apple Container's native capabilities.
+This is **1.0.0-rc.1**, the first release candidate for 1.0 (the version lives in `VERSION`). It requires **macOS 27** on Apple silicon and **Apple Container 1.8.0 or later**. The app calls the official `container` CLI directly and supports exclusively Apple Container's native capabilities.
 
 ## Using Arca
 
@@ -32,7 +32,7 @@ This is the **0.4 preview** and requires **macOS 27** on Apple silicon and **App
 - **Images.** Pull, build from a Dockerfile, tag, push, inspect, save to and load from archives, and prune unused images. Active images display container badges while unused images stay grouped until expanded or pruned.
 - **Kubernetes.** Create Cluster supports groups of differently sized workers, the shared local image store (`--shared-image-store`, with its security warning), pod network choice, control-plane resources, and node image. Column 03 reads `cluster list --format json` and `--nodes`, surfacing running, degraded, and stopped clusters alongside each node's state, logs, inspect, stats, and shell.
 - **Container DNS defaults.** The Engine panel (from the engine pill popover or Switchboard menu) edits `[container.dns]` in `~/.config/container/config.toml` (domain, nameservers, search domains, options for `run`, `build`, and `builder start`) and offers to restart the engine to apply changes. It also switches `[build] debug`, which starts every builder with debug endpoints.
-- **Updates.** Arca checks GitHub once a day for a new Apple Container release (turn it off in Settings). When an update is available, the Engine panel offers one-click updating via Homebrew or Apple's signed installer (whichever installed it), stopping and restarting the engine automatically.
+- **Updates.** Arca checks GitHub once a day for a new Apple Container release (turn it off in Settings). When an update is available, the Engine panel offers one-click updating via Homebrew or Apple's signed installer (whichever installed it), stopping and restarting the engine automatically. Arca updates itself too: a signed release checks [its own releases](https://github.com/Alivers/arca/releases) once a day (and from Arca ▸ Check for Updates…), and installs a new version only after its download matches GitHub's checksum, is signed by the same Developer ID and passes Gatekeeper; a copy installed with Homebrew updates with `brew upgrade --cask arca`. Release candidates are offered while you run one (Settings → General). Builds from source update with git.
 - **Drag and drop.** Drop `.tar`/`.tgz` image archives to load them, or a folder or Dockerfile to start a build of it in New → Build.
 - **Menu bar.** Arca's mark sits in the menu bar in the icon's colours (or monochrome, in Settings); its box turns yellow while a resource alert is active and red while a container has an issue, with their number beside it, and Settings can add the CPU and memory of all running containers. Its panel shows the engine, live CPU, memory and network of every running container together against the whole Mac, active alerts, each container with a status light (green running, yellow while its healthcheck is starting, red with the cause), its CPU, memory and port, and Shell, Restart, Stop or Start on hover, plus Arca's disk use. Turn it off in Settings.
 - **Notifications & alerts.** A job that fails or takes more than a few seconds while Arca is in the background posts a notification. Configurable resource alerts (sustained high CPU or memory, restart loops, and unexpected non-zero exits; configured in Settings → **Alerts**) also notify while Arca runs, surface in the menu bar extra and header `N issues` menu, and open the affected container's Stats tab when clicked.
@@ -61,7 +61,7 @@ Every command panel first reads the local `--help` and checks that the help belo
 
 ## Getting started
 
-Open `Arca.app` (macOS 27, Apple silicon). If the CLI is missing or the engine is stopped, the Switchboard shows a guided setup or Start engine banner while keeping the Engine panel available from the engine pill.
+Download `Arca-<version>.dmg` from the [releases](https://github.com/Alivers/arca/releases) and drag Arca to Applications, or build it from source (below). Open `Arca.app` (macOS 27, Apple silicon). If the CLI is missing or the engine is stopped, the Switchboard shows a guided setup or Start engine banner while keeping the Engine panel available from the engine pill.
 
 1. **Install Apple Container.** Arca does not bundle the runtime, but it installs it when you ask:
    - **Install with Homebrew** (offered when Homebrew is present) runs `brew install container` inside Arca, with its output in the activity list. No password is needed.
@@ -112,7 +112,8 @@ docker run --rm -v "$PWD":/src -w /src swift:6.1-noble swift run ArcaChecks
 - `ARCA_BUILD_DIR` sets the build cache directory.
 - `ARCA_CONFIGURATION=debug` produces a debug build; the script defaults to release.
 - `python3 scripts/check-native-catalog.py` checks the command catalog against the local CLI help; `ARCA_CONTAINER` selects the executable. Plugin commands (`build`, `builder`, and `cluster`) are read from the plugin executables next to the CLI, or from `ARCA_PLUGINS`, so the services need not run.
-- The build script produces a locally ad-hoc signed `.app` that is not notarized. Sign it with a developer identity and notarize it before distributing to other Macs.
+- The build script produces a locally ad-hoc signed `.app` that is not notarized (a source build, which doesn't check for Arca updates). `ARCA_SIGN_IDENTITY` signs it with a Developer ID, the hardened runtime and a secure timestamp instead; `scripts/release.sh` does that and also notarizes, staples and packages a release (see `RELEASING.md`).
+- The version comes from `VERSION` (`ARCA_VERSION` overrides it), the build number from the commit count (`ARCA_BUILD_NUMBER`).
 
 ## Design and implementation
 

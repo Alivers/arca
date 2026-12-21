@@ -50,6 +50,11 @@ struct ArcaCommands: Commands {
     }
 
     var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("About Arca") { AppInfo.showAboutPanel() }
+            Button("Check for Updates…") { Task { await store.checkForAppUpdate(manual: true) } }
+                .disabled(store.appUpdateChecking || store.isBusy(Store.appUpdateSubject))
+        }
         CommandGroup(replacing: .appSettings) {
             // Settings is a floating panel inside the main window (`SettingsOverlayLayer`), not a separate window.
             Button("Settings…") { ensureMainWindow(); store.openSettings() }.keyboardShortcut(",")
