@@ -141,6 +141,15 @@ private struct DeckUtilityAndHeightControls: View {
         let createActive = store.isCreateDeckActive
         let unseen = store.unseenChangeCount
 
+        let overview = store.diskOverviewCore
+        let reclaimable = overview.reclaimableBytes
+        let sizeUnknown = overview.containers.reclaimableSizeUnknown
+        let compact = SystemDiskUsage.formatCompact(reclaimable)
+        let diskLabel = reclaimable > 0 ? "Disk · \(compact)\(sizeUnknown ? "+" : "")" : "Disk"
+        let diskSpokenLabel = reclaimable > 0
+            ? "Disk overview, \(sizeUnknown ? "at least " : "")\(DiskOverview.formatBytes(reclaimable)) reclaimable"
+            : "Disk overview"
+
         HStack(alignment: .center, spacing: 4) {
             Button {
                 store.openUtility(.changes)
@@ -159,10 +168,17 @@ private struct DeckUtilityAndHeightControls: View {
             .accessibilityLabel(unseen > 0 ? "Changes, \(unseen) unseen" : "Changes")
             .accessibilityAddTraits(changesActive ? .isSelected : [])
 
-            Button("Disk") {
+            // The toolbar's reclaim capsule moved here: the Disk button carries the reclaimable size.
+            Button {
                 store.openUtility(.disk)
+            } label: {
+                Text(diskLabel)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
             }
             .buttonStyle(SBButtonStyle(tone: diskActive ? .primary : .normal, compact: true))
+            .help("Open disk overview and safe cleanup (container system df)")
+            .accessibilityLabel(diskSpokenLabel)
             .accessibilityAddTraits(diskActive ? .isSelected : [])
 
             Button("New") {

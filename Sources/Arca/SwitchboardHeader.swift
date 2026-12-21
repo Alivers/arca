@@ -9,16 +9,12 @@ struct SwitchboardToolbar: ToolbarContent {
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
-            Text("Arca")
-                .font(SBFont.wordmark)
-                .foregroundStyle(Color.sbInk)
-                .padding(.horizontal, 4)
-                .fixedSize()
+            HeaderWordmark()
         }
         .sharedBackgroundVisibility(.hidden)
 
         ToolbarItem(placement: .navigation) {
-            HostSegmentedBar()
+            HostEnginePill()
         }
 
         ToolbarItem(placement: .navigation) {
@@ -29,27 +25,40 @@ struct SwitchboardToolbar: ToolbarContent {
             HeaderCommandSearchField()
         }
 
+        // The toolbar keeps five things: engine pill, issues, search, "Since" (only when something changed or a
+        // job runs), and New. Disk lives on the Deck's Disk button, appearance in View ▸ Appearance and Settings,
+        // and the legend in Help ▸ Arca Legend (⌘/), so nothing in the toolbar repeats another control.
         ToolbarItem(placement: .primaryAction) {
-            if store.engine.isRunning || !store.runningJobs.isEmpty {
-                HStack(spacing: 5) {
-                    HeaderChangesButton()
-                    if store.engine.isRunning {
-                        Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14)
-                        HeaderDiskButton()
-                    }
-                }
-                .padding(.horizontal, 4)
+            if !store.runningJobs.isEmpty || store.unseenChangeCount > 0 {
+                HeaderChangesButton()
+                    .padding(.horizontal, 4)
             }
-        }
-
-        ToolbarItemGroup(placement: .primaryAction) {
-            AppearanceSegmentedControl(compact: true, inToolbar: true)
-            HeaderLegendButton()
         }
 
         ToolbarItem(placement: .primaryAction) {
             HeaderNewButton()
         }
+    }
+}
+
+// MARK: - Wordmark (anchor of the legend popover)
+
+/// The legend has no toolbar button any more: Help ▸ Arca Legend (⌘/) toggles `store.legendPopoverOpen`,
+/// and the popover hangs from the wordmark so it still opens at the top-left of the window.
+private struct HeaderWordmark: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        @Bindable var bindable = store
+        Text("Arca")
+            .font(SBFont.wordmark)
+            .foregroundStyle(Color.sbInk)
+            .padding(.horizontal, 4)
+            .fixedSize()
+            .popover(isPresented: $bindable.legendPopoverOpen, arrowEdge: .bottom) {
+                LegendPopover()
+                    .environment(store)
+            }
     }
 }
 
@@ -407,93 +416,11 @@ private struct HeaderChangesButton: View {
     }
 }
 
-private struct HeaderDiskButton: View {
-    @Environment(Store.self) private var store
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        let overview = store.diskOverviewCore
-        let reclaimable = overview.reclaimableBytes
-        let sizeUnknown = overview.containers.reclaimableSizeUnknown
-        let activeFrac = overview.activeFraction
-        let reclaimFrac = overview.reclaimableFraction
-        let active = store.isDiskDeckActive
-        let formattedReclaimable = SystemDiskUsage.formatCompact(reclaimable)
-        let labelText: String = {
-            if reclaimable > 0 {
-                return sizeUnknown
-                    ? "\(formattedReclaimable)+ reclaimable"
-                    : "\(formattedReclaimable) reclaimable"
-            }
-            return sizeUnknown ? "Reclaimable" : "Disk clean"
-        }()
-        let spokenLabel: String = {
-            if reclaimable > 0 {
-                return sizeUnknown
-                    ? "Disk overview, at least \(DiskOverview.formatBytes(reclaimable)) reclaimable"
-                    : "Disk overview, \(DiskOverview.formatBytes(reclaimable)) reclaimable"
-            }
-            return sizeUnknown ? "Disk overview, reclaimable items with unknown size" : "Disk overview, disk clean"
-        }()
-        Button {
-            store.openUtility(.disk)
-        } label: {
-            HStack(spacing: 5) {
-                DiskMiniBar(activeFraction: activeFrac, reclaimFraction: reclaimFrac)
-                    .accessibilityHidden(true)
-                Text(labelText)
-                    .font(SBFont.buttonCompact.monospacedDigit())
-                    .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
-                    .contentTransition(.numericText())
-            }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-            .sbFocusRing(isFocused, in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .focused($isFocused)
-        .focusEffectDisabled()
-        .fixedSize()
-        .help("Open disk overview and safe cleanup (container system df)")
-        .accessibilityLabel(spokenLabel)
-        .accessibilityAddTraits(active ? .isSelected : [])
-        .accessibilityIdentifier("header.diskPill")
-    }
-}
-
 /// A click on a transient popover's anchor while it is open first closes the popover (mouse-down outside it) and
 /// then reaches the anchor's button; without this check the button's toggle would open it again at once.
 enum PopoverAnchor {
     static func justClosed(isOpen: Bool, closedAt: Date) -> Bool {
         !isOpen && Date.now.timeIntervalSince(closedAt) < 0.35
-    }
-}
-
-private struct HeaderLegendButton: View {
-    @Environment(Store.self) private var store
-    @ViewState<Date> private var closedAt: Date = .distantPast
-
-    var body: some View {
-        @Bindable var bindable = store
-        Button {
-            guard !PopoverAnchor.justClosed(isOpen: store.legendPopoverOpen, closedAt: closedAt) else { return }
-            store.legendPopoverOpen.toggle()
-        } label: {
-            Image(systemName: "questionmark.circle")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(store.legendPopoverOpen ? Color.sbAccent : Color.sbInk2)
-        }
-        .fixedSize()
-        .popover(isPresented: $bindable.legendPopoverOpen, arrowEdge: .bottom) {
-            LegendPopover()
-                .environment(store)
-        }
-        .onChange(of: store.legendPopoverOpen) { wasOpen, isOpen in
-            if wasOpen && !isOpen { closedAt = .now }
-        }
-        .help("Visual legend and status key")
-        .accessibilityLabel("Visual legend")
-        .accessibilityIdentifier("header.legendButton")
     }
 }
 
@@ -519,129 +446,68 @@ private struct HeaderNewButton: View {
     }
 }
 
-// MARK: - Segmented Host Bar in Toolbar
+// MARK: - Engine Pill in Toolbar
 
-private struct HostSegmentedBar: View {
+/// One toolbar pill for the whole host: the worst of the engine and builder status, the installed Apple
+/// Container version, a blue dot when an update is available, and a chevron. It opens `HostFabricPopover`,
+/// which holds the engine, builder, DNS and registry tiles that used to be separate toolbar segments.
+private struct HostEnginePill: View {
     @Environment(Store.self) private var store
-    @ViewState<Date> private var hostClosedAt: Date = .distantPast
+    @ViewState<Date> private var closedAt: Date = .distantPast
+    @ViewState<Bool> private var hovering = false
+    @FocusState private var isFocused: Bool
+
+    private var worstStatus: SBStatusKind {
+        let kinds = [store.statusKind(for: .engine), store.statusKind(for: .builder)]
+        if kinds.contains(.bad) { return .bad }
+        if kinds.contains(.warn) { return .warn }
+        return kinds.first ?? .none
+    }
 
     var body: some View {
         @Bindable var bindable = store
-        HStack(spacing: 0) {
-            segment(id: .engine, help: "Inspect Apple Container engine") {
-                SBIcon(kind: .engine, size: 12, color: .sbInk2)
-                SBStatusGlyph(status: store.statusKind(for: .engine), size: 8)
-                Text(store.installedVersion ?? (store.engine.isRunning ? "\(ReleaseVersion.minimumSupported)+" : "off"))
+        let open = store.hostPopoverOpen
+        let version = store.installedVersion ?? (store.engine.isRunning ? "\(ReleaseVersion.minimumSupported)+" : "off")
+        let update = store.availableUpdate != nil
+        Button {
+            guard !PopoverAnchor.justClosed(isOpen: store.hostPopoverOpen, closedAt: closedAt) else { return }
+            store.hostPopoverOpen.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                SBStatusGlyph(status: worstStatus, size: 8, decorative: true)
+                Text(version)
                     .font(SBFont.monoSmallMedium)
-                if store.availableUpdate != nil {
+                    .foregroundStyle(open ? Color.sbAccent : Color.sbInk)
+                if update {
                     Circle().fill(Color.sbAccent).frame(width: 5.5, height: 5.5)
-                        .accessibilityLabel("Update available")
+                        .accessibilityHidden(true)
                 }
-            }
-            divider
-            segment(id: .builder, help: "Inspect BuildKit builder") {
-                SBIcon(kind: .builder, size: 11, color: .sbInk2)
-                SBStatusGlyph(status: store.statusKind(for: .builder), size: 7.5)
-                Text("BLD").font(SBFont.buttonCompact)
-            }
-            divider
-            segment(id: .dns, help: "Inspect local container DNS") {
-                SBIcon(kind: .dns, size: 11, color: .sbInk2)
-                Text("DNS").font(SBFont.buttonCompact)
-            }
-            divider
-            segment(id: .registry(store.registries.first?.hostname ?? ""), help: "Inspect registry logins") {
-                SBIcon(kind: .registry, size: 11, color: .sbInk2)
-                Text("REG").font(SBFont.buttonCompact)
-            }
-            divider
-            HostSegmentButton(active: store.hostPopoverOpen, horizontalPadding: 6) {
-                store.commandStartersOpen = false
-                guard !PopoverAnchor.justClosed(isOpen: store.hostPopoverOpen, closedAt: hostClosedAt) else { return }
-                store.hostPopoverOpen.toggle()
-            } label: {
-                Image(systemName: store.hostPopoverOpen ? "chevron.up" : "chevron.down")
+                Image(systemName: open ? "chevron.up" : "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(Color.sbInk2)
                     .contentTransition(.symbolEffect(.replace))
             }
-            .help("Toggle host details (⇧⌘E)")
-            .accessibilityLabel("Toggle host details")
+            .padding(.horizontal, 6)
+            .frame(height: 24)
+            .background(open ? Color.sbAccentSoft : (hovering ? Color.sbHover : Color.clear), in: Capsule())
+            .sbFocusRing(isFocused, in: Capsule())
+            .contentShape(Capsule())
         }
-        .frame(height: 24)
+        .buttonStyle(.plain)
+        .focused($isFocused)
+        .focusEffectDisabled()
+        .onHover { hovering = $0 }
         .fixedSize()
         .popover(isPresented: $bindable.hostPopoverOpen, arrowEdge: .bottom) {
             HostFabricPopover()
                 .environment(store)
         }
         .onChange(of: store.hostPopoverOpen) { wasOpen, isOpen in
-            if wasOpen && !isOpen { hostClosedAt = .now }
+            if wasOpen && !isOpen { closedAt = .now }
         }
-    }
-
-    private var divider: some View {
-        Rectangle().fill(Color.sbHairline).frame(width: 1, height: 14)
-    }
-
-    private func segment<Label: View>(id: SwitchboardResourceID, help: String, @ViewBuilder label: @escaping () -> Label) -> some View {
-        let on = store.highlightedHostTarget == id
-        return HostSegmentButton(active: on) {
-            store.focus(id, forceTrace: true)
-        } label: {
-            HStack(spacing: 4) { label() }
-        }
-        .help(help)
-    }
-}
-
-private struct HostSegmentButton<Label: View>: View {
-    let active: Bool
-    var horizontalPadding: CGFloat = 5.5
-    let action: () -> Void
-    @ViewBuilder var label: () -> Label
-    @ViewState<Bool> private var hovering = false
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        Button(action: action) {
-            label()
-                .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
-                .padding(.horizontal, horizontalPadding)
-                .frame(maxHeight: .infinity)
-                .background(active ? Color.sbAccentSoft : (hovering ? Color.sbHover : Color.clear))
-                .sbFocusRing(isFocused, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .focused($isFocused)
-        .focusEffectDisabled()
-        .onHover { hovering = $0 }
-    }
-}
-
-// MARK: - Mini Disk Usage Bar
-
-private struct DiskMiniBar: View {
-    let activeFraction: Double
-    let reclaimFraction: Double
-    private let width: CGFloat = 24
-
-    var body: some View {
-        let actW = width * max(0, min(1, activeFraction))
-        let recW = width * max(0, min(1 - max(0, activeFraction), reclaimFraction))
-        ZStack(alignment: .leading) {
-            Capsule().fill(Color.sbControlFill)
-            HStack(spacing: 0) {
-                if actW > 0 {
-                    Rectangle().fill(Color.sbInk2).frame(width: actW)
-                }
-                if recW > 0 {
-                    Rectangle().fill(Color.sbAccent).frame(width: recW)
-                }
-                Spacer(minLength: 0)
-            }
-            .clipShape(Capsule())
-        }
-        .frame(width: width, height: 6)
+        .help("This Mac & engine: builder, DNS, registries (⇧⌘E)")
+        .accessibilityLabel("This Mac and engine, Apple Container \(version)\(update ? ", update available" : "")")
+        .accessibilityIdentifier("header.enginePill")
     }
 }
 
