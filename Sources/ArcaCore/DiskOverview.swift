@@ -366,7 +366,8 @@ public struct DiskOverview: Equatable, Sendable {
         machines: [MachineRecord],
         builder: BuilderStatus?,
         bundleSizes: [String: Int64],
-        hostDisk: HostDiskCapacity? = nil
+        hostDisk: HostDiskCapacity? = nil,
+        imagesFreedByCleanup: Int64? = nil
     ) -> DiskOverview {
         let builderID = (builder?.id.isEmpty == false ? builder!.id : "buildkit")
         let clusterNodeNames = Set(clusters.flatMap(\.nodes).map(\.name))
@@ -447,7 +448,10 @@ public struct DiskOverview: Equatable, Sendable {
         var imagesUnlistedNote: String? = nil
         if let df = diskUsage {
             imagesTotal = max(0, df.images.sizeInBytes)
-            imagesReclaimable = min(imagesTotal, max(0, df.images.reclaimable))
+            // `df` counts the images `image list` hides (init image, idle builder image) as reclaimable, but the cleanup
+            // keeps them; the images service's own figure for what the cleanup deletes replaces it when Arca could read it.
+            let dfReclaimable = max(0, df.images.reclaimable)
+            imagesReclaimable = min(imagesTotal, imagesFreedByCleanup.map { min(dfReclaimable, max(0, $0)) } ?? dfReclaimable)
             let hiddenInfraCount = max(0, df.images.total - images.count)
             let unlistedReclaimable = imagesReclaimable > listedUnusedSum + 50_000_000
             let unlistedTotal = imagesTotal > listedImagesSum + 50_000_000

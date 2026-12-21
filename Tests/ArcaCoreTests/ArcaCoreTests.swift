@@ -4249,6 +4249,39 @@ final class ArcaCoreTests {
         // Sorted by size descending.
         XCTAssertEqual(overview.images.items.first?.id, "kindest/node:v1.32.2")
 
+        // The images service's figure for what the cleanup frees replaces df's (which counts the hidden init image),
+        // never above df's.
+        func imagesReclaimable(_ freed: Int64?) -> DiskOverview.CategoryBreakdown {
+            DiskOverview.build(diskUsage: df, containers: containers, volumes: volumes, images: images, clusters: clusters,
+                               machines: machines, builder: builder, bundleSizes: bundleSizes, imagesFreedByCleanup: freed).images
+        }
+        XCTAssertEqual(imagesReclaimable(600_000_000).reclaimableBytes, 600_000_000)
+        XCTAssertEqual(imagesReclaimable(600_000_000).inUseBytes, 2_000_000_000)
+        XCTAssertEqual(imagesReclaimable(5_000_000_000).reclaimableBytes, 900_000_000)
+        XCTAssertEqual(imagesReclaimable(nil).reclaimableBytes, 900_000_000)
+
+        // Kept references for that question: listed images matched to the store by index digest; hidden images stay.
+        let stored = try XPCImageReclaimProtocol.decodeDescriptions(Data(#"""
+        [{"reference": "docker.io/library/postgres:16", "descriptor": {"digest": "sha256:aa", "size": 1}},
+         {"reference": "docker.io/library/golang:1.23", "descriptor": {"digest": "sha256:bb", "size": 1}},
+         {"reference": "docker.io/library/golang:latest", "descriptor": {"digest": "sha256:bb", "size": 1}},
+         {"reference": "docker.io/library/redis:7", "descriptor": {"digest": "sha256:cc", "size": 1}},
+         {"reference": "ghcr.io/apple/containerization/vminit:0.30.0", "descriptor": {"digest": "sha256:dd", "size": 1}}]
+        """#.utf8))
+        XCTAssertEqual(stored.count, 5)
+        let listed = [
+            ImageRow(reference: "postgres:16", repository: "postgres", tag: "16", digest: "sha256:aa", size: ""),
+            ImageRow(reference: "golang:1.23", repository: "golang", tag: "1.23", digest: "sha256:bb", size: ""),
+            ImageRow(reference: "golang:latest", repository: "golang", tag: "latest", digest: "sha256:bb", size: ""),
+            ImageRow(reference: "redis:7", repository: "redis", tag: "7", digest: "sha256:cc", size: "")
+        ]
+        XCTAssertEqual(
+            XPCImageReclaimProtocol.keptReferences(stored: stored, listed: listed, deleted: ["golang:1.23", "redis:7"]),
+            ["docker.io/library/postgres:16", "docker.io/library/golang:1.23", "docker.io/library/golang:latest",
+             "ghcr.io/apple/containerization/vminit:0.30.0"]
+        )
+        XCTAssertThrowsError(try XPCImageReclaimProtocol.decodeDescriptions(Data(#"[{"reference": "x"}]"#.utf8)))
+
         // Volumes use exact per-volume allocated sizes.
         XCTAssertEqual(overview.volumes.totalBytes, 1_840_000_000)
         XCTAssertEqual(overview.volumes.reclaimableBytes, 640_000_000)

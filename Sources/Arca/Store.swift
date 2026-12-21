@@ -357,6 +357,8 @@ struct SlowRefreshScope: OptionSet {
     private(set) var containerResourceDefaults = ContainerResourceDefaults.Values()
     private(set) var systemStatus: SystemStatusInfo?
     private(set) var diskUsage: SystemDiskUsage?
+    /// Bytes "Remove all unused images" frees, from the images service (`XPCImageReclaimReader`); nil uses `system df`'s figure.
+    private(set) var imagesFreedByCleanup: Int64?
     private(set) var bundleSizes: [String: Int64] = [:]
     private(set) var hostDisk: HostDiskCapacity?
     private(set) var liveMetrics: [String: ContainerMetricSample] = [:]
@@ -613,6 +615,7 @@ struct SlowRefreshScope: OptionSet {
         let machines: [MachineRecord]
         let builder: BuilderStatus?
         let bundleSizes: [String: Int64]
+        let imagesFreedByCleanup: Int64?
     }
     private struct EffectiveNetworksKey: Equatable {
         let engineRunning: Bool
@@ -977,7 +980,8 @@ struct SlowRefreshScope: OptionSet {
             clusters: clusters,
             machines: machines,
             builder: builderStatus,
-            bundleSizes: bundleSizes
+            bundleSizes: bundleSizes,
+            imagesFreedByCleanup: imagesFreedByCleanup
         )
         return diskOverviewCoreMemo.get(for: key) {
             DiskOverview.build(
@@ -989,7 +993,8 @@ struct SlowRefreshScope: OptionSet {
                 machines: key.machines,
                 builder: key.builder,
                 bundleSizes: key.bundleSizes,
-                hostDisk: nil
+                hostDisk: nil,
+                imagesFreedByCleanup: key.imagesFreedByCleanup
             )
         }
     }
@@ -1614,6 +1619,7 @@ struct SlowRefreshScope: OptionSet {
             if builderStatus != offline.builderStatus { builderStatus = offline.builderStatus }
             if systemStatus != offline.systemStatus { systemStatus = offline.systemStatus }
             if diskUsage != nil { diskUsage = nil }
+            if imagesFreedByCleanup != nil { imagesFreedByCleanup = nil }
             if !bundleSizes.isEmpty { bundleSizes = [:] }
             if hostDisk != nil { hostDisk = nil }
             if !liveMetrics.isEmpty { liveMetrics = [:] }
@@ -2206,11 +2212,16 @@ struct SlowRefreshScope: OptionSet {
         async let vmOut: String? = readMachines ? (try? Runner.checked(snap.nativeCommand(["machine", "list", "--format", "json"]), timeout: 10)) : nil
         async let nodesOut: String? = readNodes ? (try? Runner.checked(snap.nativeCommand(["cluster", "list", "--nodes"]), timeout: 10)) : nil
 
+        async let freedOut: Int64? = readDF ? readImagesFreedByCleanup() : nil
+
         let (dfJSON, statusJSON, bldResult, regJSON, dnsJSON, propJSON, vmJSON, nodesTable) =
             await (dfOut, statusOut, bldRes, regOut, dnsOut, propOut, vmOut, nodesOut)
+        let freedByCleanup = await freedOut
 
         guard config == snap else { return }
 
+        // Both together, so the Disk figures never show `df`'s image total for a moment before the corrected one.
+        if readDF, dfJSON != nil, imagesFreedByCleanup != freedByCleanup { imagesFreedByCleanup = freedByCleanup }
         if let dfJSON, let parsed = try? SystemDiskUsage.parse(dfJSON), diskUsage != parsed {
             diskUsage = parsed
         }
@@ -2323,6 +2334,18 @@ struct SlowRefreshScope: OptionSet {
         config.container = path; save()
         statsConfigBox.update(config: config)
         fallbackStatsSource?.reset()
+    }
+
+    /// What deleting every unused and untagged image frees, asked of the images service with the images Arca keeps
+    /// (in use, and the ones `image list` hides) as active. Nil when the service can't be read or the image list is unknown.
+    private func readImagesFreedByCleanup() async -> Int64? {
+        #if canImport(XPC)
+        guard imageError == nil else { return nil }
+        let deleted = Set(imageCatalog.unused.map(\.reference))
+        return await XPCImageReclaimReader.reclaimableBytes(listed: images, deleted: deleted)
+        #else
+        return nil
+        #endif
     }
 
     func refreshVersion() async {
