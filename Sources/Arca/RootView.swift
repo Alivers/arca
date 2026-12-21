@@ -126,8 +126,8 @@ private struct SettingsOverlayLayer: View {
                 Color.sbScrim
                     .contentShape(.rect)
                     .onTapGesture { store.closeSettings() }
-                    .accessibilityLabel("Close Settings")
-                    .accessibilityAddTraits(.isButton)
+                    // Esc and the panel's close button cover it; one "Close Settings" for VoiceOver.
+                    .accessibilityHidden(true)
                     .transition(.opacity)
 
                 SettingsPanel()
