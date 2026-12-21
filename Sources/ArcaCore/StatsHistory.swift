@@ -213,6 +213,8 @@ public enum StatsConsumer: String, Hashable, Sendable {
     case live
     /// `arca stats --record`: the containers Arca samples faster than its sampling interval for a while.
     case record
+    /// The menu bar panel's totals, read about every 2 s while it is open.
+    case menuBar
 }
 
 /// One raw container or cluster-node sample captured from `StatsSource`.

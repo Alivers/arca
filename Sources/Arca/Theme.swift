@@ -112,6 +112,13 @@ extension NSColor {
     /// Find highlights in `LogTextView`: every match, and the current one (stronger, same accent hue; ink stays readable).
     static let sbFindMatchNS = sbDynamic(light: 0x0062E6, lightAlpha: 0.16, dark: 0x3B9EFF, darkAlpha: 0.22)
     static let sbFindCurrentNS = sbDynamic(light: 0x0062E6, lightAlpha: 0.38, dark: 0x3B9EFF, darkAlpha: 0.50)
+    /// The colour menu bar mark (`ArcaMark`): the app icon's graphite (white on a dark menu bar) frame and blue box;
+    /// the box turns yellow while a resource alert is active and red while a container has an issue. These resolve
+    /// against the menu bar's own appearance, which follows the wallpaper.
+    static let sbMarkFrameNS = sbDynamic(light: 0x23272F, dark: 0xF4F6FA)
+    static let sbMarkBoxNS = sbDynamic(light: 0x2F7BF5, dark: 0x5A9BFF)
+    static let sbMarkWarnNS = sbDynamic(light: 0xE0A100, dark: 0xFFD23F)
+    static let sbMarkBadNS = sbDynamic(light: 0xD92D45, dark: 0xFF5C6C)
 }
 
 // MARK: - Typography Scale (macOS text styles: 13 pt .body, 12 pt .callout, 11 pt .subheadline; fixed 11.5 / 10.5 pt where
@@ -137,6 +144,8 @@ enum SBFont {
     static let sectionTitle = Font.system(.subheadline, weight: .semibold)
     static let tag = Font.system(size: 10.5, weight: .semibold)
     static let microLabel = Font.system(size: 10, weight: .semibold)
+    /// The menu bar panel's totals (CPU, memory, network).
+    static let metric = Font.system(size: 17, weight: .semibold).monospacedDigit()
     static let chartAxis = Font.system(size: 9.5, weight: .regular, design: .monospaced).monospacedDigit()
 }
 

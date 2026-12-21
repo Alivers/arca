@@ -598,6 +598,8 @@ struct SettingsView: View {
     @Environment(\.openWindow) private var openWindow
     @ViewState<RuntimeConfig?> private var draft: RuntimeConfig?
     @AppStorage(Preference.menuBarExtra) private var showMenuBarExtra = true
+    @AppStorage(Preference.menuBarColourIcon) private var colourMenuBarIcon = true
+    @AppStorage(Preference.menuBarShowsUsage) private var menuBarShowsUsage = false
     @AppStorage(Preference.notifications) private var notify = true
     @AppStorage(Preference.updateCheck) private var checkUpdates = true
     @AppStorage(Preference.collapseClustersAtLaunch) private var collapseClustersAtLaunch = false
@@ -661,6 +663,26 @@ struct SettingsView: View {
                         .labelsHidden().toggleStyle(.switch).controlSize(.small)
                         .onChange(of: showMenuBarExtra) { _, _ in store.updateBackgroundStatsActivity() }
                 }
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+                HStack {
+                    Text("Menu bar icon in colour").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    Spacer()
+                    Toggle("Menu bar icon in colour", isOn: $colourMenuBarIcon)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }
+                .disabled(!showMenuBarExtra)
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Show CPU and memory in the menu bar").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                        Text("Every running container together, updated every 10 seconds while stats history is on")
+                            .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                    }
+                    Spacer()
+                    Toggle("Show CPU and memory in the menu bar", isOn: $menuBarShowsUsage)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }
+                .disabled(!showMenuBarExtra)
                 Rectangle().fill(Color.sbHairline).frame(height: 1)
                 HStack {
                     Text("Notify when a job finishes in the background").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
