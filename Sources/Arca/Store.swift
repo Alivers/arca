@@ -520,6 +520,8 @@ struct SlowRefreshScope: OptionSet {
         if let window = mainWindow {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
+            // Keys must not keep going to a field under the backdrop (the toolbar search, the Deck's Exec line).
+            window.makeFirstResponder(nil)
         }
         hostPopoverOpen = false
         legendPopoverOpen = false
@@ -2149,6 +2151,7 @@ struct SlowRefreshScope: OptionSet {
     private func openContainerStatsFromNotification(containerID: String) {
         sheet = nil
         confirmation = nil
+        settingsOpen = false
         focus(.container(containerID), subTab: .stats, forceTrace: true)
         onOpenMainWindow?()
         if let window = mainWindow {

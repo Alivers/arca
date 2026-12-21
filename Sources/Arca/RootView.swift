@@ -183,8 +183,12 @@ private struct SettingsPanel: View {
         .overlay { shape.stroke(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1) }
         .shadow(color: Color.sbShadow, radius: 28, y: 14)
         .containerShape(.rect(cornerRadius: 14))
-        .onAppear { toolbarWatcher.start(window: store.mainWindow) { store.closeSettings() } }
-        .onDisappear { toolbarWatcher.stop() }
+        .onAppear { toolbarWatcher.start(window: { [weak store] in store?.mainWindow }) { store.closeSettings() } }
+        .onDisappear {
+            toolbarWatcher.stop()
+            // Also reached when the main window closes with Settings up; don't reopen it with the next window.
+            store.closeSettings()
+        }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityIdentifier("settings.panel")
@@ -196,12 +200,13 @@ private struct SettingsPanel: View {
 /// through to what was clicked.
 @MainActor private final class SettingsToolbarClickWatcher {
     private var monitor: Any?
-    private weak var window: NSWindow?
+    private var window: (@MainActor () -> NSWindow?)?
     private var onClick: (@MainActor () -> Void)?
 
-    func start(window: NSWindow?, onClick: @escaping @MainActor () -> Void) {
+    /// `window` is read at each click rather than once: when Settings opens together with a new main window (from the
+    /// menu bar with the window closed), the store learns the window only after the panel has appeared.
+    func start(window: @escaping @MainActor () -> NSWindow?, onClick: @escaping @MainActor () -> Void) {
         stop()
-        guard let window else { return }
         self.window = window
         self.onClick = onClick
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
@@ -217,11 +222,12 @@ private struct SettingsPanel: View {
     func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        window = nil
         onClick = nil
     }
 
     private func handleMouseDown(at point: NSPoint, windowNumber: Int) {
-        guard let window, window.windowNumber == windowNumber else { return }
+        guard let window = window?(), window.windowNumber == windowNumber else { return }
         guard point.y > window.contentLayoutRect.maxY else { return }
         onClick?()
     }

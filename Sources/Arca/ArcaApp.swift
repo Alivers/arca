@@ -42,8 +42,11 @@ struct ArcaCommands: Commands {
     @AppStorage(Preference.appearance) private var appearanceRaw = AppAppearance.system.rawValue
     let store: Store
 
+    /// Opens the main window for a command that continues there, closing Settings so the result isn't hidden under
+    /// its backdrop (⌘K's list, the Deck, a sheet). Settings… reopens it right after.
     private func ensureMainWindow() {
         openWindow(id: "main")
+        store.closeSettings()
     }
 
     var body: some Commands {

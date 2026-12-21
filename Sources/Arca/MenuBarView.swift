@@ -220,8 +220,10 @@ private struct MenuBarRule: View {
     }
 }
 
-/// Opens the main window in front, for actions that continue there.
+/// Opens the main window in front, for actions that continue there (closing Settings, so what they open isn't hidden
+/// under its backdrop; the gear reopens it right after).
 @MainActor private func showMainWindow(_ store: Store) {
+    store.closeSettings()
     store.onOpenMainWindow?()
     NSApplication.shared.activate()
 }
