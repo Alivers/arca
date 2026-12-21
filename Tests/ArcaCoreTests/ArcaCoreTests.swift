@@ -2253,6 +2253,21 @@ final class ArcaCoreTests {
         let due = StatsRecordings.due(["a": 1, "b": 5, "c": 2], lastSampled: ["a": now.addingTimeInterval(-0.95), "b": now.addingTimeInterval(-2)],
                                       now: now)
         XCTAssertEqual(due, ["a", "c"])
+        // The 10 s loop leaves a recorded container to the recording only while that has read it in the last 10 s.
+        XCTAssertEqual(StatsRecordings.leftToRecording(["a": 1, "b": 5, "c": 2],
+                                                       lastSampled: ["a": now.addingTimeInterval(-1), "b": now.addingTimeInterval(-30), "x": now],
+                                                       now: now), ["a"])
+        // A recording's (or Live's) delta tracker takes .history's baseline when it is newer than its own.
+        var recordTracker = XPCStatsDeltaTracker()
+        let old = XPCStatsDeltaTracker.Baseline(cpuUsageUsec: 1_000, timestamp: now.addingTimeInterval(-100))
+        let fresh = XPCStatsDeltaTracker.Baseline(cpuUsageUsec: 50_000, timestamp: now.addingTimeInterval(-5))
+        recordTracker.adoptNewer(old, for: "a")
+        XCTAssertEqual(recordTracker.baselines["a"]?.cpuUsageUsec, 1_000)
+        recordTracker.adoptNewer(fresh, for: "a")
+        XCTAssertEqual(recordTracker.baselines["a"]?.cpuUsageUsec, 50_000)
+        recordTracker.adoptNewer(old, for: "a")
+        XCTAssertEqual(recordTracker.baselines["a"]?.cpuUsageUsec, 50_000)
+        XCTAssertTrue(XPCStatsDeltaTracker.borrowing(.record) && XPCStatsDeltaTracker.borrowing(.live) && !XPCStatsDeltaTracker.borrowing(.history))
 
         // Raw rows cover the time to the next sample, and averages weigh them by it: twenty 1-second samples of 100 %
         // and two 10-second ones of 0 % average 50 %, not 91 %.

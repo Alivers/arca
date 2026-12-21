@@ -155,6 +155,17 @@ public struct XPCStatsDeltaTracker: Equatable, Sendable {
         baselines[id] = baseline
     }
 
+    /// Every consumer but `.history` may borrow `.history`'s baseline (`adoptNewer`).
+    public static func borrowing(_ consumer: StatsConsumer) -> Bool { consumer != .history }
+
+    /// Takes `baseline` for `id` when there is none yet or it is newer than the one kept, so a delta is taken
+    /// over the shortest known interval.
+    public mutating func adoptNewer(_ baseline: Baseline?, for id: String) {
+        guard let baseline else { return }
+        if let own = baselines[id], own.timestamp >= baseline.timestamp { return }
+        baselines[id] = baseline
+    }
+
     /// Removes stale baselines for stopped or deleted containers.
     public mutating func prune(olderThan cutoff: Date) {
         baselines = baselines.filter { $0.value.timestamp >= cutoff }

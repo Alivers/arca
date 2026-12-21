@@ -97,6 +97,13 @@ public enum StatsRecordings {
         }
     }
 
+    /// The containers the 10 s loop leaves to the recording loop: recorded ones that loop sampled in the last 10 s.
+    /// A recorded container whose fast reads fail (or haven't started yet) stays in the 10 s samples, so the history
+    /// has no gap while a recording can't read.
+    public static func leftToRecording(_ intervals: [String: Int], lastSampled: [String: Date], now: Date) -> Set<String> {
+        Set(intervals.keys.filter { id in lastSampled[id].map { now.timeIntervalSince($0) <= 10 } ?? false })
+    }
+
     /// `--record` and `--for` for the containers named.
     public static func requests(_ containerIDs: [String], interval: Int, duration: TimeInterval?, now: Date) -> [StatsRecording] {
         let until = now.addingTimeInterval(duration ?? defaultDuration)

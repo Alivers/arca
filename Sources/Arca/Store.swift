@@ -1926,9 +1926,11 @@ struct SlowRefreshScope: OptionSet {
 
         if statsRetention.isEnabled, let statsDatabase {
             // A reply without memory (e.g. a container mid-shutdown) is left out so charts show a gap, not a dip to 0.
-            // Containers `arca stats --record` samples more often are stored by `statsRecordLoop` instead.
-            let recorded = StatsRecordings.intervals(statsRecordings, now: timestamp)
-            let samples = rows.filter { $0.memoryUsageBytes != nil && recorded[$0.id] == nil }.map { StatsSample(from: $0, at: timestamp) }
+            // Containers `arca stats --record` samples more often are stored by `statsRecordLoop` instead, as long as
+            // it has read them lately; when its reads fail these samples keep the history going.
+            let recorded = StatsRecordings.leftToRecording(StatsRecordings.intervals(statsRecordings, now: timestamp),
+                                                           lastSampled: recordLastSampled, now: timestamp)
+            let samples = rows.filter { $0.memoryUsageBytes != nil && !recorded.contains($0.id) }.map { StatsSample(from: $0, at: timestamp) }
             if !samples.isEmpty {
                 // Creation dates tell a container apart from an earlier one that had the same name (`arca stats --run`).
                 let sampled = Set(samples.map(\.containerID))

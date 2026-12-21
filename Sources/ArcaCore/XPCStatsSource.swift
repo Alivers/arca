@@ -274,13 +274,10 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
 
     private func applyDeltaLocked(_ raw: ContainerStats, consumer: StatsConsumer, at now: Date) -> ContainerStats {
         var tracker = deltaTrackers[consumer] ?? XPCStatsDeltaTracker()
-        // When Live starts for a container that `.history` already sampled, borrow a read-only baseline copy
-        // so Live's first tick gets an immediate CPU reading without disturbing `.history`'s 10 s baseline.
-        if consumer != .history,
-           tracker.baselines[raw.id] == nil,
-           let historyBaseline = deltaTrackers[.history]?.baselines[raw.id] {
-            tracker.seedBaseline(for: raw.id, baseline: historyBaseline)
-        }
+        // Live and recordings borrow a read-only copy of `.history`'s baseline when it is newer than their own, so
+        // their first tick (or the first one of a later recording) is the CPU since a reading at most 10 s old, not
+        // since their own last reading minutes ago; `.history`'s 10 s baseline is untouched.
+        tracker.adoptNewer(XPCStatsDeltaTracker.borrowing(consumer) ? deltaTrackers[.history]?.baselines[raw.id] : nil, for: raw.id)
         let updated = tracker.apply(to: raw, at: now)
         deltaTrackers[consumer] = tracker
         return updated

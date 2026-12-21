@@ -352,7 +352,9 @@ public struct StatsOptions: Equatable, Sendable {
                arca stats CONTAINER… --record 1s [--for 6h]
                                                          have Arca sample these every second (1s to 9s) into its
                                                          history for a while (default 1h, at most 24h); Arca must be
-                                                         running. --record off [CONTAINER…] ends it early
+                                                         running. A recording outlives an Arca restart: Arca
+                                                         picks it up again at launch until it ends.
+                                                         --record off [CONTAINER…] ends it early
 
         History options:
           --since WHEN       start: 90m, 24h, 7d, 2026-12-20, 2026-12-20T10:00 (default 1h)
