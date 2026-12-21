@@ -377,7 +377,7 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
     }
 }
 
-// MARK: - Trailing Toolbar Actions (Changes, Disk, Legend, + New)
+// MARK: - Trailing Toolbar Actions (Since/Changes, + New)
 
 private struct HeaderChangesButton: View {
     @Environment(Store.self) private var store
@@ -464,12 +464,31 @@ private struct HostEnginePill: View {
         return kinds.first ?? .none
     }
 
+    /// The status dot is decorative, so VoiceOver hears the engine and builder states in the label instead.
+    private static func spoken(_ kind: SBStatusKind) -> String? {
+        switch kind {
+        case .ok: "running"
+        case .idle: "stopped"
+        case .bad: "fault"
+        case .warn: "degraded"
+        case .none: nil
+        }
+    }
+
     var body: some View {
         @Bindable var bindable = store
         let open = store.hostPopoverOpen
         let version = store.installedVersion ?? (store.engine.isRunning ? "\(ReleaseVersion.minimumSupported)+" : "off")
         let update = store.availableUpdate != nil
+        let spokenParts: [String?] = [
+            "This Mac and engine, Apple Container \(version)",
+            Self.spoken(store.statusKind(for: .engine)).map { "engine \($0)" },
+            Self.spoken(store.statusKind(for: .builder)).map { "builder \($0)" },
+            update ? "update available" : nil,
+        ]
         Button {
+            // As the old host bar's chevron did: never leave the ⌘K starters list open under the popover.
+            store.commandStartersOpen = false
             guard !PopoverAnchor.justClosed(isOpen: store.hostPopoverOpen, closedAt: closedAt) else { return }
             store.hostPopoverOpen.toggle()
         } label: {
@@ -506,7 +525,7 @@ private struct HostEnginePill: View {
             if wasOpen && !isOpen { closedAt = .now }
         }
         .help("This Mac & engine: builder, DNS, registries (⇧⌘E)")
-        .accessibilityLabel("This Mac and engine, Apple Container \(version)\(update ? ", update available" : "")")
+        .accessibilityLabel(spokenParts.compactMap { $0 }.joined(separator: ", "))
         .accessibilityIdentifier("header.enginePill")
     }
 }
@@ -1292,7 +1311,7 @@ enum CommandDropdownSearch {
     }
 }
 
-// MARK: - Appearance Segmented Control (Header & Settings)
+// MARK: - Appearance Segmented Control (Settings)
 
 struct AppearanceSegmentedControl: View {
     var compact: Bool = false
