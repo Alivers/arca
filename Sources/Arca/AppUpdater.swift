@@ -46,8 +46,9 @@ enum AppSignature {
         guard SecStaticCodeCreateWithPath(app as CFURL, [], &staticCode) == errSecSuccess, let staticCode else {
             throw ArcaError.message("The downloaded Arca has no readable code signature. Nothing was replaced.")
         }
-        // A Developer ID Application certificate (its marker extension) of this team, for this bundle identifier.
-        let text = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"\(team)\""
+        // Apple's Developer ID requirement: issued by the Developer ID CA (intermediate marker), a Developer ID
+        // Application leaf (its marker extension) of this team, for this bundle identifier.
+        let text = "anchor apple generic and identifier \"\(identifier)\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"\(team)\""
         var requirement: SecRequirement?
         guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else {
             throw ArcaError.message("Could not build the signature requirement for team \(team). Nothing was replaced.")
@@ -224,16 +225,23 @@ extension Store {
         defer { try? fm.removeItem(at: work) }
         let archive = work.appendingPathComponent(AppRelease.archiveName(release.version))
         try fm.moveItem(at: download, to: archive)
-        if let expected = release.archiveSHA256 {
-            let actual = try AppSignature.sha256(of: archive)
-            guard actual == expected else {
-                throw ArcaError.message("The download's SHA-256 (\(actual)) is not the one GitHub lists (\(expected)). Nothing was replaced.")
-            }
-            job.note("SHA-256 matches the release.")
+        // GitHub records a digest for every asset it stores, so a release without one is not installed.
+        guard let expected = release.archiveSHA256 else {
+            throw ArcaError.message("GitHub lists no SHA-256 for \(AppRelease.archiveName(release.version)), so the download can't be checked. Nothing was replaced; download it from the release page instead.")
         }
+        let actual = try AppSignature.sha256(of: archive)
+        guard actual == expected else {
+            throw ArcaError.message("The download's SHA-256 (\(actual)) is not the one GitHub lists (\(expected)). Nothing was replaced.")
+        }
+        job.note("SHA-256 matches the release.")
         let unpacked = work.appendingPathComponent("unpacked")
         try await stream(Command("/usr/bin/ditto", ["-x", "-k", archive.path, unpacked.path]), into: job, timeout: 300)
         let newApp = unpacked.appendingPathComponent("Arca.app")
+        // A real folder, not a link to some other copy elsewhere on disk.
+        let kind = try? newApp.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+        guard kind?.isSymbolicLink == false, kind?.isDirectory == true else {
+            throw ArcaError.message("The download has no Arca.app folder. Nothing was replaced.")
+        }
         let info = NSDictionary(contentsOf: newApp.appendingPathComponent("Contents/Info.plist"))
         guard info?["CFBundleIdentifier"] as? String == AppInfo.bundleIdentifier,
               (info?[AppUpdateRoute.versionKey] as? String).flatMap(AppVersion.init) == AppVersion(release.version) else {

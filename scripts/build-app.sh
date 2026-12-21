@@ -24,7 +24,9 @@ sign() {
     codesign --force --sign - "$@"
   fi
 }
-if [ -n "$identity" ]; then distribution=release; fi
+# Only a Developer ID build is a release: the in-app updater checks downloads against the running app's
+# Developer ID team, so any other identity (Apple Development, for testing the hardened runtime) stays a source build.
+case "$identity" in "Developer ID Application:"*) distribution=release ;; esac
 export CLANG_MODULE_CACHE_PATH="$build_dir/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$build_dir/module-cache"
 for product in Arca arca-cli; do
