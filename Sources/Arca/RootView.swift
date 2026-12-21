@@ -185,7 +185,7 @@ private struct SettingsPanel: View {
         .overlay { shape.stroke(contrast == .increased ? Color.sbWire : Color.sbBorder, lineWidth: 1) }
         .shadow(color: Color.sbShadow, radius: 28, y: 14)
         .containerShape(.rect(cornerRadius: 14))
-        .onAppear { toolbarWatcher.start(window: { [weak store] in store?.mainWindow }) { [weak store] in store?.closeSettings() } }
+        .onAppear { [weak store] in toolbarWatcher.start(window: { store?.mainWindow }) { store?.closeSettings() } }
         .onDisappear {
             toolbarWatcher.stop()
             // Also reached when the main window closes with Settings up; don't reopen it with the next window.

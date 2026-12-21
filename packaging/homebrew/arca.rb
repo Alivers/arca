@@ -9,9 +9,9 @@ cask "arca" do
   desc "Native manager for Apple Container"
   homepage "https://github.com/Alivers/arca"
 
+  # No formula dependency: Apple Container may come from Apple's installer instead, and Arca installs it on first run.
   depends_on arch: :arm64
-  depends_on macos: ">= :golden_gate"
-  depends_on formula: "container"
+  depends_on macos: :golden_gate
 
   app "Arca.app"
 

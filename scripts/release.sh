@@ -20,6 +20,9 @@ out="$project_dir/dist/$version"
 app="$project_dir/Arca.app"
 
 case "$identity" in "Developer ID Application:"*) ;; *) echo "error: $identity is not a Developer ID Application identity" >&2; exit 1 ;; esac
+if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+  echo "error: shallow clone; the build number is the commit count, so build a release from a full clone" >&2; exit 1
+fi
 if [ -z "${ARCA_ALLOW_DIRTY:-}" ] && [ -n "$(git status --porcelain)" ]; then
   echo "error: the work tree has changes; a release is built from a commit (ARCA_ALLOW_DIRTY=1 to override)" >&2; exit 1
 fi
