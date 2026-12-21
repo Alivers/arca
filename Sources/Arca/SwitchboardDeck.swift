@@ -504,9 +504,11 @@ private struct ResourceDeckContent: View {
                 .disabled(store.imageCatalog.unused.isEmpty || pruneBusy || !store.engine.isRunning)
             case .volume(let name):
                 let busy = store.isBusy("volume " + name)
+                let mounted = store.volumeSummaries.first { $0.volume.name == name }?.isMounted == true
                 Button("Delete volume") { store.confirmDeleteVolume(name) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
-                    .disabled(busy)
+                    .disabled(busy || mounted)
+                    .help(mounted ? "Mounted volumes can't be deleted" : "")
             case .engine:
                 Button("Engine & DNS") { store.present(.engine) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))

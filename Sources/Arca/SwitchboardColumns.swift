@@ -1738,7 +1738,7 @@ private struct VolumePillRow: View {
             Divider()
             Button("Delete volume…", role: .destructive) {
                 store.confirmDeleteVolume(vol.name)
-            }.disabled(busy)
+            }.disabled(busy || summary.isMounted)
         }
     }
 }

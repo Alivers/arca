@@ -145,10 +145,11 @@ extension Store {
         let commands = ov.unusedImageCommands()
         guard !commands.isEmpty else { showToast("No unused images"); return }
         let items = ov.images.reclaimableItems
-        let freed = ov.images.reclaimableBytes
+        // The listed sizes, not `df`'s image reclaimable: 1.8.0 counts the hidden init image there, which this keeps.
+        let freed = items.reduce(Int64(0)) { $0 + max(0, $1.bytes ?? 0) }
         confirm(
             title: items.isEmpty ? "Remove orphaned image layers?" : "Remove \(Self.plural(items.count, "unused image"))?",
-            message: freed > 0 ? "Frees up to \(DiskOverview.formatBytes(freed)). Images in use stay." : "Images in use stay.",
+            message: freed > 0 ? "Frees about \(DiskOverview.formatBytes(freed)). Images in use stay." : "Images in use stay.",
             items: items.isEmpty
                 ? [.image("Orphaned layers")]
                 : items.map { .image($0.name, $0.bytes.map(DiskOverview.formatBytes) ?? ($0.state == .dangling ? "untagged" : nil)) },
@@ -171,7 +172,10 @@ extension Store {
         let freedWith = ov.volumesFreedByDeletingStoppedContainers.map { ConfirmItem.volume($0.name, size($0)) }
             + ov.imagesFreedByDeletingStoppedContainers.map { ConfirmItem.image($0.name, size($0)) }
         let atLeast = !freedWith.isEmpty || ov.containers.reclaimableSizeUnknown
-        let frees = ov.reclaimableBytes > 0 ? "\(atLeast ? "Frees at least" : "Frees up to") \(DiskOverview.formatBytes(ov.reclaimableBytes)). " : ""
+        // Listed image sizes rather than `df`'s image reclaimable, which includes the hidden init image this keeps.
+        let listedImages = ov.images.reclaimableItems.reduce(Int64(0)) { $0 + max(0, $1.bytes ?? 0) }
+        let total = (ov.containers.reclaimableSizeUnknown ? 0 : ov.containers.reclaimableBytes) + ov.volumes.reclaimableBytes + listedImages
+        let frees = total > 0 ? "\(atLeast ? "Frees at least" : "Frees about") \(DiskOverview.formatBytes(total)). " : ""
         confirm(
             title: "Remove all unused data?",
             message: frees + "Anything in use and the build cache stay.",

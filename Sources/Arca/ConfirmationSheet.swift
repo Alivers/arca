@@ -129,7 +129,9 @@ struct ConfirmationSheet: View {
 
         Group {
             if rowCount > Self.visibleRows {
-                ScrollView { list }
+                // Half a row shows past the edge, so the list reads as scrollable.
+                ScrollView { list.frame(maxWidth: .infinity, alignment: .leading) }
+                    .scrollEdgeEffectStyle(.soft, for: .bottom)
                     .frame(height: CGFloat(Self.visibleRows) * Self.rowHeight + Self.rowHeight / 2)
             } else {
                 list
@@ -180,17 +182,27 @@ struct ConfirmationSheet: View {
 
     // MARK: Command
 
+    /// One line per command with a hanging indent past the `$`, so a wrapped argument list never reads as a new command.
     private var commandLines: some View {
-        let text = request.commands.map { "$ " + $0 }.joined(separator: "\n")
-        return Text(text)
-            .font(SBFont.monoSmall)
-            .foregroundStyle(Color.sbInk2)
-            .lineLimit(4)
-            .truncationMode(.middle)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .help(text)
-            .accessibilityLabel("Command: " + request.commands.joined(separator: ", then "))
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(request.commands.enumerated()), id: \.offset) { _, command in
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("$").accessibilityHidden(true)
+                    Text(command)
+                        .lineLimit(3)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(command)
+                }
+            }
+        }
+        .font(SBFont.monoSmall)
+        .foregroundStyle(Color.sbInk2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Command: " + request.commands.joined(separator: ", then "))
     }
 
     // MARK: Buttons
