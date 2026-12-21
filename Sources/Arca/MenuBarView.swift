@@ -636,7 +636,6 @@ private struct MenuBarDiskLine: View {
 
 private struct MenuBarFooter: View {
     @Environment(Store.self) private var store
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         HStack(spacing: 6) {
@@ -649,7 +648,7 @@ private struct MenuBarFooter: View {
             Spacer(minLength: 6)
             Button("Open Arca") { showMainWindow(store) }
                 .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
-            Button { NSApplication.shared.activate(); openSettings() } label: { Image(systemName: "gearshape") }
+            Button { showMainWindow(store); store.openSettings() } label: { Image(systemName: "gearshape") }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                 .help("Settings")
                 .accessibilityLabel("Settings")

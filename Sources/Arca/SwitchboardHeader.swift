@@ -738,7 +738,6 @@ private struct HostEnginePill: View {
 
 struct HostFabricPopover: View {
     @Environment(Store.self) private var store
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         let engineBusy = store.isBusy("engine")
@@ -916,7 +915,7 @@ struct HostFabricPopover: View {
                 Spacer()
                 Button("Settings") {
                     store.hostPopoverOpen = false
-                    openSettings()
+                    store.openSettings()
                 }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
             }

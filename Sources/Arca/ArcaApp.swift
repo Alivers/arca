@@ -28,13 +28,6 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         .defaultSize(width: 1440, height: 900)
         .commands { ArcaCommands(store: store) }
 
-        Settings {
-            SettingsView()
-                .environment(store)
-                .frame(width: 640)
-                .tint(.sbAccent)
-        }
-
         MenuBarExtra(isInserted: $showMenuBarExtra) {
             MenuBarPanel().environment(store).tint(.sbAccent)
         } label: {
@@ -54,6 +47,10 @@ struct ArcaCommands: Commands {
     }
 
     var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            // Settings is a floating panel inside the main window (`SettingsOverlayLayer`), not a separate window.
+            Button("Settings…") { ensureMainWindow(); store.openSettings() }.keyboardShortcut(",")
+        }
         CommandGroup(replacing: .newItem) {
             Button("New container or image") { ensureMainWindow(); store.openCreate(mode: .run) }.keyboardShortcut("n")
             Button("Run container (advanced)…") { ensureMainWindow(); store.present(.run(RunOptions())) }.keyboardShortcut("n", modifiers: [.command, .shift])
