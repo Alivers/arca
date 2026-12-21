@@ -36,11 +36,12 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         MenuBarExtra(isInserted: $showMenuBarExtra) {
             MenuBarContent().environment(store)
         } label: {
+            // The app icon's mark as a template image; active alerts add their count beside it.
             if store.activeAlerts.isEmpty {
-                Label("Arca", systemImage: "shippingbox.fill")
+                Label { Text("Arca") } icon: { Image(nsImage: ArcaMark.menuBarImage) }
             } else {
                 HStack(spacing: 3) {
-                    Image(systemName: "shippingbox.circle.fill")
+                    Image(nsImage: ArcaMark.menuBarImage)
                     Text("\(store.activeAlerts.count)")
                 }
                 .accessibilityLabel("Arca, \(store.activeAlerts.count) active alerts")
