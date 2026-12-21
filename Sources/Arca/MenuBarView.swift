@@ -308,8 +308,9 @@ private struct MenuBarTotals: View {
         HStack(alignment: .top, spacing: 14) {
             tile(
                 title: "CPU",
-                value: totals.cpuPercent.map { StatsHistory.formatCPU($0 / cores) } ?? "—",
-                detail: totals.cpuPercent.map { String(format: "%.1f of %d cores", $0 / 100, Int(cores)) } ?? "of \(Int(cores)) cores",
+                // Cores, like the rows' percentages (100% is one core) add up to, with the share of the Mac below.
+                value: totals.cpuPercent.map { String(format: "%.1f cores", $0 / 100) } ?? "—",
+                detail: totals.cpuPercent.map { "\(StatsHistory.formatCPU($0 / cores)) of \(Int(cores)) cores" } ?? "of \(Int(cores)) cores",
                 fraction: totals.cpuPercent.map { $0 / (cores * 100) }
             )
             tile(
@@ -468,23 +469,22 @@ private struct MenuBarContainerRow: View {
             }
             .help(container.name)
             Spacer(minLength: 6)
+            // The numbers stay while the pointer is on the row; the actions take the port plug's place.
+            if container.running, let stats {
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(stats.cpuPercent.map(StatsHistory.formatCPU) ?? "—")
+                    Text(StatsHistory.formatBytesCompact(Double(stats.memoryUsageBytes ?? 0)))
+                }
+                .font(SBFont.monoSmall)
+                .foregroundStyle(Color.sbInk2)
+                .help(usageHelp(stats))
+            }
             if hovering || busy {
                 actions(busy: busy)
-            } else {
-                if container.running, let stats {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(stats.cpuPercent.map(StatsHistory.formatCPU) ?? "—")
-                        Text(StatsHistory.formatBytesCompact(Double(stats.memoryUsageBytes ?? 0)))
-                    }
-                    .font(SBFont.monoSmall)
-                    .foregroundStyle(Color.sbInk2)
-                    .help(usageHelp(stats))
-                }
-                if container.running, let port = container.portMappings.first(where: { $0.url != nil }), let url = port.url {
-                    Button(":\(String(port.hostPort)) ↗") { NSWorkspace.shared.open(url) }
-                        .buttonStyle(SBButtonStyle(tone: .plug, compact: true))
-                        .help("Open \(url.absoluteString)")
-                }
+            } else if container.running, let port = container.portMappings.first(where: { $0.url != nil }), let url = port.url {
+                Button(":\(String(port.hostPort)) ↗") { NSWorkspace.shared.open(url) }
+                    .buttonStyle(SBButtonStyle(tone: .plug, compact: true))
+                    .help("Open \(url.absoluteString)")
             }
         }
         .contextMenu { menu }
