@@ -660,7 +660,7 @@ public enum SwitchboardResourceID: Hashable, Sendable, Identifiable {
         }
     }
 
-    /// True for host-level resources shown in the toolbar's segmented Host bar.
+    /// True for host-level resources shown as tiles in the toolbar engine pill's host popover.
     public var isHostResource: Bool {
         switch self {
         case .engine, .builder, .dns, .registry: true

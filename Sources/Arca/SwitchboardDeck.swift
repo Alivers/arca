@@ -159,11 +159,7 @@ private struct DeckUtilityAndHeightControls: View {
             .accessibilityLabel(unseen > 0 ? "Changes, \(unseen) unseen" : "Changes")
             .accessibilityAddTraits(changesActive ? .isSelected : [])
 
-            Button("Disk") {
-                store.openUtility(.disk)
-            }
-            .buttonStyle(SBButtonStyle(tone: diskActive ? .primary : .normal, compact: true))
-            .accessibilityAddTraits(diskActive ? .isSelected : [])
+            DeckDiskButton(active: diskActive)
 
             Button("New") {
                 store.openUtility(.create)
@@ -182,6 +178,39 @@ private struct DeckUtilityAndHeightControls: View {
             }
         }
         .fixedSize()
+    }
+}
+
+/// The toolbar's reclaim capsule moved here: the Disk button carries the reclaimable size. It is its own view so
+/// `diskOverviewCore` (keyed on the container, volume and image lists) re-evaluates only this button on each list
+/// refresh, not the Changes/New buttons or the `Min`/`Std`/`Tall` control beside it.
+private struct DeckDiskButton: View {
+    @Environment(Store.self) private var store
+    let active: Bool
+
+    var body: some View {
+        let overview = store.diskOverviewCore
+        let reclaimable = overview.reclaimableBytes
+        let sizeUnknown = overview.containers.reclaimableSizeUnknown
+        let label = reclaimable > 0 ? "Disk · \(SystemDiskUsage.formatCompact(reclaimable))\(sizeUnknown ? "+" : "")" : "Disk"
+        let spokenLabel: String = {
+            if reclaimable > 0 {
+                return "Disk overview, \(sizeUnknown ? "at least " : "")\(DiskOverview.formatBytes(reclaimable)) reclaimable"
+            }
+            return sizeUnknown ? "Disk overview, reclaimable items with unknown size" : "Disk overview"
+        }()
+        Button {
+            store.openUtility(.disk)
+        } label: {
+            Text(label)
+                .monospacedDigit()
+                .contentTransition(.numericText())
+        }
+        .buttonStyle(SBButtonStyle(tone: active ? .primary : .normal, compact: true))
+        .help("Open disk overview and safe cleanup (container system df)")
+        .accessibilityLabel(spokenLabel)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("deck.diskButton")
     }
 }
 
