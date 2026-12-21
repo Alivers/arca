@@ -1052,8 +1052,10 @@ private struct TerminalLinkRow: View {
             return "\(installed) points at an Arca.app that moved, is gone, or is older. Reinstall links it to this one."
         }
         if let installed {
+            let others = link.others
+            let otherNote = others.isEmpty ? "" : " Another \(link.name) is at \(others.joined(separator: ", ")); Terminal runs whichever comes first on PATH (which -a \(link.name) shows the order)."
             return "Installed at \(installed)" + (link.needsPathNote(for: installed)
-                ? ". Add \((installed as NSString).deletingLastPathComponent) to PATH, before any other \(link.name)." : ".")
+                ? ". Add \((installed as NSString).deletingLastPathComponent) to PATH, before any other \(link.name)." : ".") + otherNote
         }
         if !TerminalLink.helperExists { return "Not part of this Arca build." }
         guard let target = link.target else { return "Not installed: another \(link.name) already sits in every folder Arca would use." }

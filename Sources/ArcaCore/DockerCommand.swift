@@ -32,6 +32,9 @@ public enum DockerCommand {
         case images(DockerImages)
         /// `docker port CONTAINER [PRIVATE_PORT[/PROTO]]`.
         case port(container: String, privatePort: String?)
+        /// One `container` command that deletes at once, asked first as docker asks (`image prune`, `network prune`
+        /// without `-f`). Without a terminal it is refused.
+        case confirm(question: String, command: [String])
         /// `docker inspect NAME…` without `--type`: container inspect when every name is a container, else image inspect.
         case inspect([String])
         /// Print this text (help of a command Arca answers itself).
@@ -65,7 +68,8 @@ public enum DockerCommand {
              "builder" where rest.first == "build":
             return try build(arguments, folder: folder, environment: environment)
         case "buildx" where rest.first == "prune", "builder" where rest.first == "prune":
-            return arca(["prune", "--build-cache"] + (try pruneFlags(Array(rest.dropFirst()), command: "\(first) prune").arguments))
+            return arca(["prune", "--build-cache"] + (try pruneFlags(Array(rest.dropFirst()), command: "\(first) prune").arguments),
+                        ["Apple Container keeps its build cache inside the builder, so this deletes the whole builder (the next build starts a new one with an empty cache)."])
         case "push": return arca(try push(rest))
         case "tag": return arca(try tag(rest))
         // `docker container …` and `docker image …` are the same commands under a management name.
@@ -148,7 +152,9 @@ public enum DockerCommand {
             switch rest.first {
             case "df": return arca(["system", "df"] + rest.dropFirst().filter { $0 != "-v" && $0 != "--verbose" })
             case "prune":
-                let (flags, notes) = try pruneFlags(Array(rest.dropFirst()), command: "system prune", allowAll: true, allowVolumes: true)
+                let (flags, _) = try pruneFlags(Array(rest.dropFirst()), command: "system prune", allowAll: true, allowVolumes: true)
+                var notes = ["Unused networks aren't part of this; docker network prune removes them."]
+                if !flags.contains("--all") { notes.append("The build cache isn't either (Apple Container keeps it in the builder); docker system prune -a includes it.") }
                 return arca(["prune"] + flags, notes)
             case "info": return arca(["system", "status"])
             case "events": throw unsupported("events")
@@ -667,8 +673,10 @@ public enum DockerCommand {
             }
             return .arca(["network", "inspect"] + args, notes: [])
         case "prune":
-            if args.contains(where: { $0.hasPrefix("--filter") }) { throw ArcaError.message("docker network prune filters aren't available here.") }
-            return .arca(["network", "prune"], notes: [])
+            let (flags, _) = try pruneFlags(Array(args), command: "network prune")
+            if flags.contains("--older-than") { throw ArcaError.message("docker network prune filters aren't available here.") }
+            if flags.contains("-f") { return .arca(["network", "prune"], notes: []) }
+            return .confirm(question: "WARNING! This will remove all custom networks not used by at least one container.", command: ["network", "prune"])
         case "connect", "disconnect":
             throw ArcaError.message("docker network \(sub) isn't available: Apple Container sets a container's networks when it is created, so create it again with --network.")
         default: throw ArcaError.message("docker network \(sub) isn't available here; create, ls, rm, inspect and prune are.")
@@ -723,7 +731,10 @@ public enum DockerCommand {
     static func imagePrune(_ arguments: [String]) throws -> Route {
         let (flags, _) = try pruneFlags(arguments, command: "image prune", allowAll: true)
         if flags.contains("--older-than") { throw ArcaError.message("docker image prune filters aren't available here.") }
-        guard flags.contains("--all") else { return .arca(["image", "prune"], notes: []) }
+        guard flags.contains("--all") else {
+            if flags.contains("-f") { return .arca(["image", "prune"], notes: []) }
+            return .confirm(question: "WARNING! This will remove all dangling images.", command: ["image", "prune"])
+        }
         return .arca(["prune", "--images"] + flags.filter { $0 != "--all" }, notes: [])
     }
 
@@ -762,6 +773,14 @@ public enum DockerCommand {
     public static func installedLink(name: String = "docker", home: String, candidates: [String] = ["/opt/homebrew/bin", "/usr/local/bin"],
                                      linkTarget: (String) -> String?) -> String? {
         (candidates + [home + "/.local/bin"]).map { $0 + "/" + name }.first { isOurs(linkTarget($0)) }
+    }
+
+    /// Other `name` commands in the folders a Terminal link goes to, or in the system's own: whichever comes first
+    /// on the user's PATH runs, so Settings names them beside Arca's link (Arca reads no shell's PATH).
+    public static func otherCommands(name: String = "docker", home: String,
+                                     candidates: [String] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"],
+                                     linkTarget: (String) -> String?, exists: (String) -> Bool) -> [String] {
+        (candidates + [home + "/.local/bin"]).map { $0 + "/" + name }.filter { exists($0) && !isOurs(linkTarget($0)) }
     }
 
     /// A link to this command, or to an older build's helper.

@@ -1476,7 +1476,20 @@ final class ArcaCoreTests {
         XCTAssertEqual(try arca(["system", "prune", "-af", "--volumes"]), ["prune", "--all", "-f", "--volumes"])
         XCTAssertEqual(try arca(["system", "prune", "--filter", "until=24h"]), ["prune", "--older-than", "24h"])
         XCTAssertThrowsError(try route(["system", "prune", "--filter", "label=x"]))
-        XCTAssertEqual(try arca(["image", "prune"]), ["image", "prune"])
+        // Prunes that delete at once ask first, as docker does, unless -f.
+        XCTAssertEqual(try route(["image", "prune"]), .confirm(question: "WARNING! This will remove all dangling images.", command: ["image", "prune"]))
+        XCTAssertEqual(try arca(["image", "prune", "-f"]), ["image", "prune"])
+        guard case .confirm(_, ["network", "prune"]) = try route(["network", "prune"]) else { return XCTFail("network prune asks") }
+        XCTAssertEqual(try arca(["network", "prune", "--force"]), ["network", "prune"])
+        XCTAssertEqual(try notes(["builder", "prune"]).count, 1)
+        XCTAssertEqual(try notes(["system", "prune"]).count, 2)
+        XCTAssertEqual(try notes(["system", "prune", "-a"]).count, 1)
+        // Settings names other dockers beside Arca's link; the link itself and an older helper don't count.
+        let beside = ["/usr/local/bin/docker": "/Applications/OrbStack.app/Contents/MacOS/xbin/docker",
+                      "/opt/homebrew/bin/docker": "/Applications/Arca.app/Contents/MacOS/arca-cli",
+                      "/Users/me/.local/bin/docker": "/Applications/Harbor.app/Contents/MacOS/harbor-docker"]
+        XCTAssertEqual(DockerCommand.otherCommands(home: "/Users/me", linkTarget: { beside[$0] }, exists: { beside[$0] != nil || $0 == "/usr/bin/docker" }),
+                       ["/usr/local/bin/docker", "/usr/bin/docker"])
         XCTAssertEqual(try arca(["image", "prune", "-a", "-f"]), ["prune", "--images", "-f"])
         XCTAssertEqual(try arca(["container", "prune", "-f"]), ["prune", "--containers", "-f"])
         XCTAssertEqual(try arca(["volume", "prune", "-f"]), ["prune", "--volumes", "-f"])

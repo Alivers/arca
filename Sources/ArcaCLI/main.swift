@@ -133,12 +133,26 @@ func docker(_ arguments: [String], dryRun: Bool = false, quiet: Bool = false) as
     case .steps(let commands):
         if dryRun { printOnly(commands) }
         signal(SIGINT) { _ in }
-        for command in commands {
+        for (index, command) in commands.enumerated() {
             if !quiet { show(command) }
             let status = run(container, ["container"] + command)
-            if status != 0 { exit(status) }
+            if status != 0 {
+                // `restart`: a container run with --rm is deleted by its stop, so it can't start again.
+                if command.first == "start", index > 0, commands[index - 1].first == "stop", let name = command.last {
+                    say("\(name) couldn't start again; a container run with --rm is deleted when it stops.")
+                }
+                exit(status)
+            }
         }
         exit(0)
+    case .confirm(let question, let command):
+        if dryRun { printOnly([command]) }
+        guard isatty(STDIN_FILENO) == 1 else { fail("not a terminal, so nothing was deleted; pass -f to prune without asking.") }
+        FileHandle.standardOutput.write(Data((question + "\nAre you sure you want to continue? [y/N] ").utf8))
+        let answer = readLine()?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+        guard answer == "y" || answer == "yes" else { exit(0) }
+        if !quiet { show(command) }
+        exec(container, ["container"] + command)
     case .ps(let ps):
         if !quiet { ps.notes.forEach(say) }
         printListing(ps.render(await readContainers()))
