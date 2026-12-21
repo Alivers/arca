@@ -24,8 +24,11 @@ public enum DockerCommand {
         /// Arguments for the `arca` command (which hands what it doesn't change to `container`), and what the
         /// translation left out or changed, for stderr.
         case arca([String], notes: [String])
-        /// `container` commands run one after another, stopping at the first failure (`restart`, `start A B`).
+        /// `container` commands run one after another, stopping at the first failure (`start A B`).
         case steps([[String]])
+        /// `docker restart`: stop then start, one container at a time. Containers run with `--rm` are refused before
+        /// anything happens, because their stop deletes them (`restartRefusal`).
+        case restart(stop: [String], names: [String])
         /// `docker ps`, from `container list --all --format json`.
         case ps(DockerPS)
         /// `docker images`, from `container image list --format json`.
@@ -120,7 +123,7 @@ public enum DockerCommand {
         case "restart":
             let (flags, names) = try stop(rest, verb: "restart")
             guard !names.isEmpty else { throw ArcaError.message("Usage: docker restart [-t SECONDS] [-s SIGNAL] CONTAINER…") }
-            return .steps(names.flatMap { [["stop"] + flags + [$0], ["start", $0]] })
+            return .restart(stop: flags, names: names)
         case "logs": return arca(["logs"] + (try logs(rest)))
         case "exec": return arca(["exec"] + (try exec(rest)))
         case "inspect": return try inspect(rest, type: nil)
@@ -538,6 +541,31 @@ public enum DockerCommand {
         case "image", "volume", "network": return .arca([type!, "inspect"] + names, notes: [])
         default: throw ArcaError.message("docker inspect --type takes container, image, volume or network here.")
         }
+    }
+
+    /// The `stop`/`start` pairs of `docker restart`.
+    public static func restartCommands(stop flags: [String], names: [String]) -> [[String]] {
+        names.flatMap { [["stop"] + flags + [$0], ["start", $0]] }
+    }
+
+    /// Where 1.8.0 keeps a container's create options (`autoRemove` is `--rm`); `container list` doesn't show them.
+    public static func createOptionsPath(appRoot: String, id: String) -> String {
+        (appRoot as NSString).appendingPathComponent("containers/\(id)/options.json")
+    }
+
+    /// Whether a container's `options.json` says it was run with `--rm`. Unreadable options count as no.
+    public static func autoRemoves(optionsJSON data: Data?) -> Bool {
+        guard let data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return (object["autoRemove"] as? Bool) ?? false
+    }
+
+    /// Why `docker restart` won't touch these containers: Apple Container has no restart, and stopping a container
+    /// run with `--rm` deletes it, where docker keeps it across a restart.
+    public static func restartRefusal(autoRemoving names: [String]) -> String? {
+        guard !names.isEmpty else { return nil }
+        let list = names.joined(separator: ", ")
+        return "nothing was restarted: \(list) \(names.count == 1 ? "was" : "were") run with --rm, and Apple Container deletes such a container "
+            + "when it stops, so it couldn't start again. Run it again without --rm to be able to restart it."
     }
 
     /// For `docker inspect` without `--type`: container inspect when every name is a container, image inspect when

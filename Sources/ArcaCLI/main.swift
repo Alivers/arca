@@ -104,6 +104,17 @@ func printListing(_ text: String) {
     FileHandle.standardOutput.write(Data((text + "\n").utf8))
 }
 
+/// Runs `container` commands in order in this terminal's process group, stopping at the first failure.
+func runSteps(_ commands: [[String]], quiet: Bool) -> Never {
+    signal(SIGINT) { _ in }
+    for command in commands {
+        if !quiet { show(command) }
+        let status = run(container, ["container"] + command)
+        if status != 0 { exit(status) }
+    }
+    exit(0)
+}
+
 /// Arca's `docker`: answers what it does itself (build, ps, images, port, inspect, several starts) and exits, or
 /// returns the `arca` arguments the docker command stands for, and whether they differ from what was typed.
 /// `dryRun` and `quiet` are `arca -n`/`-q` before `arca docker …`: what this runs itself is only printed, or not
@@ -132,19 +143,19 @@ func docker(_ arguments: [String], dryRun: Bool = false, quiet: Bool = false) as
         return (args, args != arguments)
     case .steps(let commands):
         if dryRun { printOnly(commands) }
-        signal(SIGINT) { _ in }
-        for (index, command) in commands.enumerated() {
-            if !quiet { show(command) }
-            let status = run(container, ["container"] + command)
-            if status != 0 {
-                // `restart`: a container run with --rm is deleted by its stop, so it can't start again.
-                if command.first == "start", index > 0, commands[index - 1].first == "stop", let name = command.last {
-                    say("\(name) couldn't start again; a container run with --rm is deleted when it stops.")
-                }
-                exit(status)
+        runSteps(commands, quiet: quiet)
+    case .restart(let flags, let names):
+        let commands = DockerCommand.restartCommands(stop: flags, names: names)
+        if dryRun { printOnly(commands) }
+        // Read each container's create options first: stopping one run with --rm would delete it.
+        let status = try? await Runner.checked(RuntimeConfig(container: container).nativeCommand(["system", "status", "--format", "json"]), timeout: 20)
+        if let appRoot = status.flatMap({ try? SystemStatusInfo.parse($0) })?.appRoot, !appRoot.isEmpty {
+            let removing = names.filter {
+                DockerCommand.autoRemoves(optionsJSON: FileManager.default.contents(atPath: DockerCommand.createOptionsPath(appRoot: appRoot, id: $0)))
             }
+            if let refusal = DockerCommand.restartRefusal(autoRemoving: removing) { fail(refusal) }
         }
-        exit(0)
+        runSteps(commands, quiet: quiet)
     case .confirm(let question, let command):
         if dryRun { printOnly([command]) }
         guard isatty(STDIN_FILENO) == 1 else { fail("not a terminal, so nothing was deleted; pass -f to prune without asking.") }

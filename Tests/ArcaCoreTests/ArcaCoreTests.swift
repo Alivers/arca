@@ -1451,9 +1451,18 @@ final class ArcaCoreTests {
         XCTAssertEqual(try arca(["stop", "--time", "3", "a", "b"]), ["stop", "-t", "3", "a", "b"])
         // docker waits 10 seconds before killing, container stop only 5.
         XCTAssertEqual(try arca(["stop", "a"]), ["stop", "-t", "10", "a"])
-        XCTAssertEqual(try route(["restart", "a"]), .steps([["stop", "-t", "10", "a"], ["start", "a"]]))
-        XCTAssertEqual(try route(["restart", "-t", "2", "a", "b"]),
-                       .steps([["stop", "-t", "2", "a"], ["start", "a"], ["stop", "-t", "2", "b"], ["start", "b"]]))
+        XCTAssertEqual(try route(["restart", "a"]), .restart(stop: ["-t", "10"], names: ["a"]))
+        XCTAssertEqual(try route(["restart", "-t", "2", "a", "b"]), .restart(stop: ["-t", "2"], names: ["a", "b"]))
+        XCTAssertEqual(DockerCommand.restartCommands(stop: ["-t", "2"], names: ["a", "b"]),
+                       [["stop", "-t", "2", "a"], ["start", "a"], ["stop", "-t", "2", "b"], ["start", "b"]])
+        // A container run with --rm (options.json in its bundle) is deleted by its stop, so restart refuses it up front.
+        XCTAssertEqual(DockerCommand.createOptionsPath(appRoot: "/Users/me/Library/Application Support/com.apple.container", id: "web"),
+                       "/Users/me/Library/Application Support/com.apple.container/containers/web/options.json")
+        XCTAssertTrue(DockerCommand.autoRemoves(optionsJSON: Data(#"{"autoRemove":true}"#.utf8)))
+        XCTAssertFalse(DockerCommand.autoRemoves(optionsJSON: Data(#"{"autoRemove":false,"rootFsOverride":null}"#.utf8)))
+        XCTAssertFalse(DockerCommand.autoRemoves(optionsJSON: nil))
+        XCTAssertNil(DockerCommand.restartRefusal(autoRemoving: []))
+        XCTAssertTrue(DockerCommand.restartRefusal(autoRemoving: ["web"])?.contains("web was run with --rm") == true)
         XCTAssertEqual(try route(["start", "a", "b"]), .steps([["start", "a"], ["start", "b"]]))
         XCTAssertEqual(try arca(["start", "-ai", "a"]), ["start", "-a", "-i", "a"])
         XCTAssertThrowsError(try route(["start", "-a", "a", "b"]))
