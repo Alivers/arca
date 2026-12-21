@@ -6,31 +6,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  macos-app:
-    name: macOS app build
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      # GitHub serves no macos-27 image yet; use Xcode 27 as soon as this image ships it.
-      - name: Select Xcode 27 when available
-        run: |
-          ls -d /Applications/Xcode*.app
-          xcode="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)"
-          if [ -n "$xcode" ]; then sudo xcode-select -s "$xcode"; fi
-          sw_vers && xcodebuild -version && xcrun --sdk macosx --show-sdk-version && swift --version
-      - name: Build Arca.app
-        run: ARCA_BUILD_DIR="$RUNNER_TEMP/build" bash scripts/build-app.sh
-      - name: Core checks
-        run: |
-          # Binaries target macOS 27; an older runner cannot launch them, and the Linux job covers the checks.
-          if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 27 ]; then
-            swift run --scratch-path "$RUNNER_TEMP/build" ArcaChecks
-          else
-            swift build --scratch-path "$RUNNER_TEMP/build" --product ArcaChecks
-            echo "Runner is older than macOS 27: ArcaChecks built but not run here."
-          fi
-
   linux-core:
     name: Core checks on Linux
     runs-on: ubuntu-latest

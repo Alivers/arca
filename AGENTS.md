@@ -20,7 +20,7 @@ This holds even when the request is written in another language: translate, don'
 
 The app is macOS only (SwiftUI, AppKit, `codesign`). The minimum is macOS 27 (`Package.swift`, and `LSMinimumSystemVersion` in `scripts/build-app.sh`), so building needs the macOS 27 SDK: Xcode 27 or its Command Line Tools. `ArcaCore` and `ArcaChecks` also build and run on Linux, so core changes can be verified without a Mac; keep `ArcaCore` free of SwiftUI/AppKit.
 
-CI (`.github/workflows/ci.yml`) builds `Arca.app` on a macOS runner and runs `ArcaChecks` on Linux (and on macOS once the runner is on 27). Without a Mac, CI is the only way to compile the SwiftUI target, so push and read its result before calling UI work done.
+CI (`.github/workflows/ci.yml`) only runs `ArcaChecks` on Linux; there is no macOS job, so it never compiles the SwiftUI target. Build `Arca.app` on a Mac with macOS 27 (`scripts/build-app.sh`) and run it before calling UI work done.
 
 ```sh
 bash scripts/build-app.sh                 # release build → ./Arca.app (ad-hoc signed, not notarized)
