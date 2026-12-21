@@ -20,21 +20,34 @@ public struct HostDiskCapacity: Equatable, Sendable {
     public var usedBytes: Int64 { max(0, totalBytes - availableBytes) }
 }
 
-/// Off-main filesystem scan of `<appRoot>/containers/*` bundle sizes and host volume capacity.
+/// Off-main filesystem scan of `<appRoot>/containers/*` bundle sizes, Linux machine disks
+/// (`DiskStorageScanner.machinesPath`) and host volume capacity.
 public struct DiskStorageSnapshot: Equatable, Sendable {
     public var bundleSizes: [String: Int64]
+    /// Allocated bytes of each Linux machine's own folder (`<appRoot>/plugin-state/machine-apiserver/machines/<name>`:
+    /// its `rootfs.ext4` disk, config and logs), by machine name. A running machine also has a container bundle
+    /// `<name>-<6 hex>` in `bundleSizes`.
+    public var machineSizes: [String: Int64]
     public var hostDisk: HostDiskCapacity?
 
-    public init(bundleSizes: [String: Int64] = [:], hostDisk: HostDiskCapacity? = nil) {
+    public init(bundleSizes: [String: Int64] = [:], machineSizes: [String: Int64] = [:], hostDisk: HostDiskCapacity? = nil) {
         self.bundleSizes = bundleSizes
+        self.machineSizes = machineSizes
         self.hostDisk = hostDisk
     }
 }
 
-/// Walks `<appRoot>/containers/*` off the main thread to read real allocated bundle sizes and host disk capacity.
+/// Walks `<appRoot>/containers/*` and the machine service's `machines/*` off the main thread to read real allocated
+/// sizes and host disk capacity.
 public enum DiskStorageScanner {
-    /// Reads allocated sizes of every bundle directory under `<appRoot>/containers` and the free/total
-    /// capacity of the volume holding `appRoot`. Safe to call from a detached utility task.
+    /// Where Apple Container 1.8.0 keeps Linux machines, relative to the app root: the machine API server is a plugin and
+    /// its `MachinesService` roots at `PluginStateRoot(plugin: "machine-apiserver")`, i.e. `<appRoot>/plugin-state/
+    /// machine-apiserver`, with one folder per machine under `machines/`.
+    public static let machinesPath = "plugin-state/machine-apiserver/machines"
+
+    /// Reads allocated sizes of every bundle directory under `<appRoot>/containers` and every machine folder under
+    /// `<appRoot>/plugin-state/machine-apiserver/machines`, and the free/total capacity of the volume holding `appRoot`.
+    /// Safe to call from a detached utility task.
     public static func scan(appRoot: String) -> DiskStorageSnapshot {
         let trimmed = appRoot.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return DiskStorageSnapshot() }
@@ -43,7 +56,8 @@ public enum DiskStorageScanner {
         let host = hostDiskCapacity(for: rootURL)
         let containersURL = rootURL.appendingPathComponent("containers", isDirectory: true)
         let sizes = scanBundleDirectory(containersURL)
-        return DiskStorageSnapshot(bundleSizes: sizes, hostDisk: host)
+        let machines = scanBundleDirectory(rootURL.appendingPathComponent(machinesPath, isDirectory: true))
+        return DiskStorageSnapshot(bundleSizes: sizes, machineSizes: machines, hostDisk: host)
     }
 
     /// Scans immediate subdirectories of `containersURL` and maps each bundle directory name to its
@@ -366,6 +380,7 @@ public struct DiskOverview: Equatable, Sendable {
         machines: [MachineRecord],
         builder: BuilderStatus?,
         bundleSizes: [String: Int64],
+        machineSizes: [String: Int64] = [:],
         hostDisk: HostDiskCapacity? = nil,
         imagesFreedByCleanup: Int64? = nil
     ) -> DiskOverview {
@@ -639,14 +654,27 @@ public struct DiskOverview: Equatable, Sendable {
                 ))
             }
         }
-        for machine in machines {
-            guard consumedBundleIDs.insert(machine.name).inserted else { continue }
-            let label = "Linux machine · \(machine.state.lowercased())"
+        // A Linux machine is its folder under `<appRoot>/plugin-state/machine-apiserver/machines/<name>` (the `rootfs.ext4`
+        // disk) plus, while it runs, the container bundle `<name>-<6 hex>` the machine service boots it in. Folders of
+        // machines the list doesn't name (it failed, or the machine service isn't up) still count.
+        var machineStates: [String: String] = [:]
+        for machine in machines { machineStates[machine.name] = machineStates[machine.name] ?? machine.state.lowercased() }
+        for name in machineSizes.keys where machineStates[name] == nil { machineStates[name] = "" }
+        for name in machineStates.keys.sorted() {
+            guard consumedBundleIDs.insert(name).inserted else { continue }
+            var parts: [Int64] = []
+            if let folder = machineSizes[name] { parts.append(folder) }
+            if let bytes = bundleSizes[name] { parts.append(bytes) }
+            for bundleID in bundleSizes.keys where machineName(ofBundle: bundleID) == name {
+                guard consumedBundleIDs.insert(bundleID).inserted, let bytes = bundleSizes[bundleID] else { continue }
+                parts.append(bytes)
+            }
+            let state = machineStates[name] ?? ""
             protectedItems.append(Item(
-                id: machine.name,
-                name: machine.name,
-                bytes: bundleSizes[machine.name],
-                state: .protected(label)
+                id: name,
+                name: name,
+                bytes: parts.isEmpty ? nil : parts.reduce(0) { $0 + max(0, $1) },
+                state: .protected(state.isEmpty ? "Linux machine" : "Linux machine · \(state)")
             ))
         }
         for (bundleID, bytes) in bundleSizes where !consumedBundleIDs.contains(bundleID) {
@@ -679,6 +707,15 @@ public struct DiskOverview: Equatable, Sendable {
             imagesFreedByDeletingStoppedContainers: imagesFreedByStopped,
             imagesUnlistedNote: imagesUnlistedNote
         )
+    }
+
+    /// The machine a container bundle belongs to: the machine service names a running machine's container
+    /// `<name>-<6 lowercase hex>` (`MachineConfiguration.containerUUIDLength` in 1.8.0). Nil for any other bundle.
+    public static func machineName(ofBundle bundleID: String) -> String? {
+        guard let dash = bundleID.lastIndex(of: "-") else { return nil }
+        let name = bundleID[..<dash], suffix = bundleID[bundleID.index(after: dash)...]
+        guard !name.isEmpty, suffix.count == 6, suffix.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { return nil }
+        return String(name)
     }
 
     // MARK: - Selection & Exact Argv Builders (No Shell Evaluation)

@@ -384,10 +384,13 @@ public struct ComposeStackPlan: Equatable, Sendable {
     }
 
     /// The plan for `stack`'s file against the engine state, or why there is none.
-    public static func compute(_ stack: ComposeStack, state: ComposeState, presets: [SizePreset]) -> ComposeStackPlan? {
+    /// `envFileText` gives the contents of the services' env files (part of the config hash); the app passes the
+    /// texts it read with the compose file, so an edited env file changes the plan.
+    public static func compute(_ stack: ComposeStack, state: ComposeState, presets: [SizePreset],
+                               envFileText: (String) -> String? = ComposePlanner.readText) -> ComposeStackPlan? {
         guard let project = stack.project else { return nil }
         do {
-            let plan = try ComposePlanner.up(project, state: state, presets: presets)
+            let plan = try ComposePlanner.up(project, state: state, presets: presets, envFileText: envFileText)
             return summarize(plan, services: stack.services.map(\.name))
         } catch {
             return .failed(error.localizedDescription)

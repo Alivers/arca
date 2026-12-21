@@ -275,6 +275,8 @@ enum AppMigration {
         let copied = LegacyMigration.migrateDefaults()
         if !copied.isEmpty { logger.notice("Copied \(copied.count) Harbor settings") }
         TerminalLink.docker.relinkLegacy()
+        // Agent and taken-over markers lost their UI long ago; agents are recognised by their labels only.
+        for key in ["markedAgentIDs", "takenOverIDs", "takeoverSnapshots"] { UserDefaults.standard.removeObject(forKey: key) }
     }
 
     private static func moveStatsFolder() {

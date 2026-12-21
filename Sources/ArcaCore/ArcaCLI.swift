@@ -725,7 +725,7 @@ public struct PruneInventory: Sendable {
         let scan = (status?.appRoot).map { $0.isEmpty ? DiskStorageSnapshot() : DiskStorageScanner.scan(appRoot: $0) } ?? DiskStorageSnapshot()
         let overview = DiskOverview.build(diskUsage: df, containers: containers, volumes: volumes, images: images,
                                           clusters: clusters, machines: machines, builder: builder,
-                                          bundleSizes: scan.bundleSizes, hostDisk: nil)
+                                          bundleSizes: scan.bundleSizes, machineSizes: scan.machineSizes, hostDisk: nil)
         return PruneInventory(overview: overview, containers: containers, volumes: volumes, clusters: clusterList)
     }
 
