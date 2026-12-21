@@ -2156,9 +2156,7 @@ struct SlowRefreshScope: OptionSet {
     /// stopped engine, window open or not. The 10 s loop leaves those containers' samples to it.
     private func statsRecordLoop() async {
         defer { statsRecordTask = nil }
-        let clock = ContinuousClock()
         while !Task.isCancelled {
-            let tick = clock.now
             let now = Date()
             if statsRecordings.contains(where: { $0.until <= now }) {
                 // Drop ended recordings here and in the defaults (re-read first: arca may have changed them).
@@ -2193,8 +2191,13 @@ struct SlowRefreshScope: OptionSet {
                     }
                 }
             }
+            // Wake just after a whole second. The database keeps one raw sample per container per second (timestamps
+            // rounded), so 1 s ticks whose stamps sat near a half second would now and then round onto the same second
+            // and replace each other, leaving a 2 s gap; aligned ticks round the same way every time.
             let step = Double(intervals.values.min() ?? StatsRecordings.intervals.lowerBound)
-            try? await Task.sleep(until: max(tick + .seconds(step), clock.now + .milliseconds(200)), clock: clock)
+            let target = (now.timeIntervalSince1970 + step).rounded(.down) + 0.02
+            let pause = max(0.2, target - Date().timeIntervalSince1970)
+            try? await Task.sleep(for: .seconds(pause))
         }
     }
 

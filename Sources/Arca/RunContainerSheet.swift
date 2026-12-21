@@ -199,10 +199,14 @@ struct MemorySuggestionButton: View {
     @Binding var memory: String
     /// Icon only (the Deck's narrow field), else `Use 768m`.
     let compact: Bool
-    @ViewState<MemoryAdvice.Resolution?> private var advice: MemoryAdvice.Resolution? = nil
+    /// The last lookup and the name it was for: while a new name's lookup is pending, the old answer isn't offered.
+    @ViewState<SuggestionLookup?> private var lookup: SuggestionLookup? = nil
+
+    private struct SuggestionLookup { var name: String; var advice: MemoryAdvice.Resolution? }
 
     var body: some View {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let advice = lookup?.name == trimmed ? lookup?.advice : nil
         let applied = advice.map { $0.memory.caseInsensitiveCompare(memory.trimmingCharacters(in: .whitespaces)) == .orderedSame } ?? false
         let help = advice.map { $0.formNote(name: trimmed) }
             ?? (trimmed.isEmpty ? "Name the container to get a memory suggestion from how much earlier containers with that name used."
@@ -228,7 +232,7 @@ struct MemorySuggestionButton: View {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
             let found = await store.memorySuggestion(name: trimmed)
-            if !Task.isCancelled { advice = found }
+            if !Task.isCancelled { lookup = SuggestionLookup(name: trimmed, advice: found) }
         }
     }
 }
