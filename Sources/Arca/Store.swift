@@ -2205,9 +2205,11 @@ struct SlowRefreshScope: OptionSet {
                 let due = StatsRecordings.due(intervals.filter { running.contains($0.key) }, lastSampled: recordLastSampled, now: now)
                 let snapshot = config
                 if !due.isEmpty, let rows = try? await statsSource.readStats(ids: due, consumer: .record), config == snapshot {
-                    for id in due { recordLastSampled[id] = now }
                     let stamp = Date()
                     let samples = rows.filter { $0.memoryUsageBytes != nil && intervals[$0.id] != nil }.map { StatsSample(from: $0, at: stamp) }
+                    // Only containers that got a sample count as sampled: a read returns the rows it could get, so one
+                    // that timed out or had no memory figure is tried again next tick and stays in the 10 s samples.
+                    for sample in samples { recordLastSampled[sample.containerID] = now }
                     var runs: [String: Date] = [:]
                     for row in containers where due.contains(row.id) {
                         if let created = row.details?.created { runs[row.id] = created }
