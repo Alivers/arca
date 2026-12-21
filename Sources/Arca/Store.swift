@@ -52,14 +52,51 @@ enum SheetRoute: Identifiable {
     }
 }
 
-/// Unified in-window confirmation prompt rendered over the Switchboard window.
+/// Unified in-window confirmation shown as a sheet over the Switchboard window (`ConfirmationSheet`):
+/// a short title, the affected items one per line, one short consequence line, and the exact command in small type.
 struct ConfirmationRequest: Identifiable {
     let id = UUID()
     let title: String
+    /// One short line under the list: what happens or what it frees. Empty for none.
     let message: String
+    let groups: [ConfirmGroup]
+    /// Exact command lines, shown last in small monospaced type.
+    let commands: [String]
     let confirmTitle: String
     let destructive: Bool
     let action: @MainActor () -> Void
+}
+
+/// A titled run of affected items in a confirmation (the title is left out when the dialog has one group).
+struct ConfirmGroup: Identifiable {
+    let id = UUID()
+    var title: String? = nil
+    var items: [ConfirmItem]
+
+    init(_ title: String? = nil, _ items: [ConfirmItem]) {
+        self.title = title
+        self.items = items
+    }
+}
+
+/// One affected item: its name, an optional right-aligned detail (size, state), and a kind symbol.
+struct ConfirmItem: Identifiable {
+    let id = UUID()
+    let name: String
+    var detail: String? = nil
+    var symbol: String = "circle"
+    var monospaced: Bool = false
+
+    static func container(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "shippingbox") }
+    static func image(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "square.stack.3d.up") }
+    static func volume(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "externaldrive") }
+    static func network(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "network") }
+    static func cluster(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "hexagon") }
+    static func machine(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "desktopcomputer") }
+    static func builder(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "hammer") }
+    static func engine(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "cpu") }
+    static func registry(_ name: String, _ detail: String? = nil) -> ConfirmItem { .init(name: name, detail: detail, symbol: "key") }
+    static func command(_ line: String) -> ConfirmItem { .init(name: line, symbol: "terminal", monospaced: true) }
 }
 
 /// Filter segments for Column 01 (Networks & Containers).
@@ -1099,15 +1136,6 @@ struct SlowRefreshScope: OptionSet {
         case .unusedImages: return "+\(imageCatalog.unused.count) unused images"
         case .stack(let name): return name
         }
-    }
-
-    func confirmPruneUnusedImages() {
-        confirm(
-            title: "Prune all unused images?",
-            message: "Deletes every image not referenced by a container (container image prune --all). Active images stay protected. This also removes Apple Container's hidden init image (and the builder image if no builder exists); they are downloaded again the next time a container or build starts.",
-            confirmTitle: "Prune images",
-            destructive: true
-        ) { self.pruneImages(all: true) }
     }
 
     func statusKind(for target: SwitchboardResourceID) -> SBStatusKind {
@@ -2516,12 +2544,15 @@ struct SlowRefreshScope: OptionSet {
         sheet = nil
     }
 
-    func confirm(title: String, message: String, confirmTitle: String, destructive: Bool = true, action: @escaping @MainActor () -> Void) {
+    func confirm(title: String, message: String = "", items: [ConfirmItem] = [], groups: [ConfirmGroup] = [],
+                 commands: [String] = [], confirmTitle: String, destructive: Bool = true, action: @escaping @MainActor () -> Void) {
         hostPopoverOpen = false
         legendPopoverOpen = false
         commandStartersOpen = false
         commandSelectedIndex = nil
-        confirmation = ConfirmationRequest(title: title, message: message, confirmTitle: confirmTitle, destructive: destructive, action: action)
+        let allGroups = (items.isEmpty ? [] : [ConfirmGroup(nil, items)]) + groups.filter { !$0.items.isEmpty }
+        confirmation = ConfirmationRequest(title: title, message: message, groups: allGroups, commands: commands,
+                                           confirmTitle: confirmTitle, destructive: destructive, action: action)
     }
 
     func dismissConfirmation() {
@@ -2558,11 +2589,17 @@ struct SlowRefreshScope: OptionSet {
     }
     /// Restarts the builder with debug endpoints on or off, after a confirmation that says what changes.
     func setBuilderDebug(_ on: Bool) {
-        let message = on
-            ? BuilderDebugDefault.warning + " Builds from Arca keep debug on until you turn it off here."
-            : "The builder is recreated without debug endpoints, which stops any build in progress."
-        confirm(title: on ? "Start the builder with debug?" : "Turn off builder debug?", message: message,
-                confirmTitle: on ? "Start with debug" : "Restart without debug", destructive: on) { [self] in
+        let running = builderStatus?.running == true
+        confirm(
+            title: on ? "Start the builder with debug?" : "Turn off builder debug?",
+            message: on
+                ? "pprof (port 10000) and BuildKit debug (port 10001) are open without authentication. Arca builds keep debug on until you turn it off."
+                : "Stops any build in progress.",
+            items: [.builder("buildkit", on ? "ports 10000, 10001" : (running ? "running" : nil))],
+            commands: [Self.cli(["builder", "start"] + (on ? ["--debug"] : []))],
+            confirmTitle: on ? "Start with debug" : "Restart without debug",
+            destructive: on
+        ) { [self] in
             startBuilder(debug: on)
         }
     }
@@ -2738,8 +2775,9 @@ struct SlowRefreshScope: OptionSet {
             if !failed.isEmpty { throw ArcaError.message("Unchanged: \(DiskOverview.formatItemList(failed)).") }
         }
     }
-    func pruneImages(all: Bool) {
-        perform(all ? "Prune unused images" : "Prune dangling images", command: config.nativeCommand(["image", "prune"] + (all ? ["--all"] : [])), subject: "prune-images", timeout: 600)
+    /// `image prune`: untagged images and orphaned layers only.
+    func pruneDanglingImages() {
+        perform("Remove untagged images", command: config.nativeCommand(["image", "prune"]), subject: "prune-images", timeout: 600)
     }
 
     func createNetwork(_ options: NetworkOptions) throws {
@@ -2786,17 +2824,6 @@ struct SlowRefreshScope: OptionSet {
 
     func logoutRegistry(_ hostname: String) {
         perform("Log out of \(hostname)", command: config.nativeCommand(["registry", "logout", hostname]), subject: "registry " + hostname)
-    }
-
-    func confirmLogoutRegistry(_ hostname: String) {
-        confirm(
-            title: "Log out of \(hostname)?",
-            message: "Removes saved credentials from macOS Keychain.\n\nExact command:\ncontainer registry logout \(Command.quote(hostname))",
-            confirmTitle: "Log out",
-            destructive: true
-        ) {
-            self.logoutRegistry(hostname)
-        }
     }
 
     /// Runs the exact commands the confirmation showed (`DiskOverview.safePruneCommands()` at confirm time),
@@ -2893,9 +2920,7 @@ struct SlowRefreshScope: OptionSet {
         case .startEngine:
             startEngine()
         case .stopEngine:
-            confirm(title: "Stop Apple Container?", message: "All running containers stop with it.", confirmTitle: "Stop engine", destructive: true) {
-                self.stopEngine()
-            }
+            confirmStopEngine()
         case .openDisk:
             deckMode = .disk
             if deckHeight == .min { deckHeight = .std }
@@ -2923,8 +2948,9 @@ struct SlowRefreshScope: OptionSet {
             }
             if parsed.requiresConfirmation {
                 confirm(
-                    title: "Run destructive command?",
-                    message: "Exact command:\n\(preview)",
+                    title: "Run this command?",
+                    message: parsed.runsInTerminal ? "It opens in Terminal." : "It stops or deletes what it names.",
+                    items: [.command(preview)],
                     confirmTitle: parsed.runsInTerminal ? "Open in Terminal" : "Run",
                     destructive: true,
                     action: runNow

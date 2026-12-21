@@ -280,12 +280,17 @@ extension Store {
     }
 
     func confirmStackDown(_ stack: ComposeStack) {
-        let count = stack.containers.count
+        let made = stack.networks.filter { !$0.external }
+        let file = stack.file.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "its compose file"
         confirm(
             title: "Take \(stack.name) down?",
-            message: "Stops and deletes its \(count) container\(count == 1 ? "" : "s") and the networks arca up made (arca down). Volumes stay. Up starts it again from \(stack.file.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "its compose file").",
-            confirmTitle: "Down",
-            destructive: true
+            message: "Volumes stay. Up starts it again from \(file).",
+            groups: [
+                ConfirmGroup("Containers deleted", stack.containers.map { .container($0.name, $0.running ? "running" : $0.state) }),
+                ConfirmGroup("Networks deleted", made.map { .network($0.name, $0.subnet.isEmpty ? nil : $0.subnet) })
+            ],
+            commands: ["arca " + (["down"] + fileArguments(stack) + ["-p", stack.name]).map(Command.quote).joined(separator: " ")],
+            confirmTitle: "Down"
         ) { [self] in
             runStack("Down \(stack.name)", stack, ["down"] + fileArguments(stack) + ["-p", stack.name], timeout: 600)
         }

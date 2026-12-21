@@ -4297,8 +4297,9 @@ final class ArcaCoreTests {
         )
         XCTAssertEqual(overview.selectedBytes(in: .containers, selectedIDs: ["web", "job-seed"]), 50_000_000)
         XCTAssertEqual(overview.wholeCategoryArguments(for: .containers), ["delete", "job-old", "job-seed"])
-        XCTAssertEqual(overview.wholeCategoryArguments(for: .images, includeAllImages: false), ["image", "prune"])
-        XCTAssertEqual(overview.wholeCategoryArguments(for: .images, includeAllImages: true), ["image", "prune", "--all"])
+        XCTAssertEqual(overview.wholeCategoryArguments(for: .images), ["image", "prune"])
+        // "Remove all unused" deletes the listed unused tags, then prunes; never `image prune --all` (deletes vminit).
+        XCTAssertEqual(overview.unusedImageCommands(), [["image", "delete", "golang:1.23"], ["image", "prune"]])
         XCTAssertEqual(overview.wholeCategoryArguments(for: .volumes), ["volume", "prune"])
         XCTAssertEqual(overview.wholeCategoryArguments(for: .buildCache), ["builder", "delete", "--force"])
 
@@ -4457,16 +4458,8 @@ final class ArcaCoreTests {
         let totalOccupied = compactWidths.reduce(0, +) + 6.0
         XCTAssertTrue(abs(totalOccupied - 120.0) < 0.01)
 
-        // 5. Confirmation message formatting & item truncation.
+        // 5. Item list truncation.
         XCTAssertEqual(DiskOverview.formatItemList(["a", "b", "c", "d", "e", "f"], limit: 4), "a, b, c, d, and 2 more")
-        let msg = DiskOverview.confirmationMessage(
-            lead: "Delete 2 containers?",
-            itemNames: ["job-old", "job-seed"],
-            freedBytes: 200_000_000,
-            commands: [["delete", "job-old", "job-seed"]]
-        )
-        XCTAssertTrue(msg.contains("job-old, job-seed"))
-        XCTAssertTrue(msg.contains("container delete job-old job-seed"))
 
         // 6. ⌘K `disk` / `disk usage` / `system df` open Disk mode; `container disk` stays raw CLI.
         let ctx = SwitchboardCommandParser.Context()

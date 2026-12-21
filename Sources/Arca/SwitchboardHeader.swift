@@ -809,12 +809,7 @@ struct HostFabricPopover: View {
                 if store.engine.isRunning {
                     Button("Restart") {
                         store.hostPopoverOpen = false
-                        store.confirm(
-                            title: "Restart Apple Container?",
-                            message: "All running containers stop and do not start again on their own.",
-                            confirmTitle: "Restart",
-                            destructive: true
-                        ) { store.restartEngine() }
+                        store.confirmRestartEngine()
                     }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     .disabled(engineBusy)

@@ -21,7 +21,13 @@ struct DiskDeckContent: View {
                 overview: ov,
                 compact: compact,
                 hoveredSegment: $hoveredSegment,
-                onPruneAllSafe: { confirmPruneAllSafe(ov) }
+                onPruneAllSafe: {
+                    store.confirmPruneAllSafe {
+                        selectedImages.removeAll()
+                        selectedVolumes.removeAll()
+                        selectedContainers.removeAll()
+                    }
+                }
             )
 
             if !compact {
@@ -43,8 +49,8 @@ struct DiskDeckContent: View {
                             engineRunning: store.engine.isRunning,
                             emptyMessage: "No local images",
                             onDeleteSelected: { confirmDeleteSelected(.images, ids: selectedImages, overview: ov) },
-                            onPrimaryCategoryAction: { confirmPruneImages(all: false, overview: ov) },
-                            onSecondaryCategoryAction: { confirmPruneImages(all: true, overview: ov) }
+                            onPrimaryCategoryAction: { confirmPruneDangling(overview: ov) },
+                            onSecondaryCategoryAction: { store.confirmRemoveUnusedImages { selectedImages.removeAll() } }
                         )
                         .frame(width: imgW)
 
@@ -113,47 +119,19 @@ struct DiskDeckContent: View {
         .accessibilityIdentifier("switchboard.diskOverview")
     }
 
-    // MARK: - Neutral Confirmations (Cancel Default)
+    // MARK: - Confirmations (items first, one short line, then the command)
 
-    private func confirmPruneAllSafe(_ ov: DiskOverview) {
-        let commands = ov.safePruneCommands()
-        guard !commands.isEmpty else { return }
-        let items = ov.containers.selectableItems.map(\.name)
-            + ov.volumes.selectableItems.map(\.name)
-            + ov.images.reclaimableItems.map(\.name)
-        let newlyUnreferenced = ov.volumesFreedByDeletingStoppedContainers.map(\.name)
-            + ov.imagesFreedByDeletingStoppedContainers.map(\.name)
-        let hasExtraUnestimated = !newlyUnreferenced.isEmpty || ov.containers.reclaimableSizeUnknown
-        var notes: [String] = []
-        if !newlyUnreferenced.isEmpty {
-            notes.append("Deleting the stopped containers makes those volumes or images unused, so they are removed in the same pass.")
-        }
-        if ov.containers.reclaimableSizeUnknown {
-            notes.append("Some stopped container bundle sizes are unavailable, so actual freed space may be higher.")
-        }
-        notes.append("Active containers, mounted volumes, in-use images, the BuildKit build cache, the init and builder images, Linux machines, and Kubernetes cluster nodes stay untouched.")
-        let msg = DiskOverview.confirmationMessage(
-            lead: "Removes stopped user containers, unattached volumes, and unused images.",
-            itemNames: items,
-            freedBytes: ov.reclaimableBytes > 0 ? ov.reclaimableBytes : nil,
-            freedPrefix: hasExtraUnestimated ? "Frees at least" : "Frees up to",
-            additionalRemovedLabel: newlyUnreferenced.isEmpty ? nil : "Also becomes unused and will be removed",
-            additionalRemovedNames: newlyUnreferenced,
-            note: notes.joined(separator: " "),
-            commands: commands
-        )
-        store.confirm(
-            title: "Prune all safe unused data?",
-            message: msg,
-            confirmTitle: "Prune all safe",
-            destructive: true
-        ) {
-            selectedImages.removeAll()
-            selectedVolumes.removeAll()
-            selectedContainers.removeAll()
-            store.pruneAllSafe(commands: commands)
-        }
+    private static func size(_ item: DiskOverview.Item) -> String? {
+        if let bytes = item.bytes { return DiskOverview.formatBytes(bytes) }
+        return item.state == .dangling ? "untagged" : nil
     }
+
+    private static func frees(_ bytes: Int64?, atLeast: Bool = false) -> String {
+        guard let bytes, bytes > 0 else { return "" }
+        return "\(atLeast ? "Frees at least" : "Frees up to") \(DiskOverview.formatBytes(bytes))."
+    }
+
+    private static func plural(_ count: Int, _ noun: String) -> String { "\(count) \(noun)\(count == 1 ? "" : "s")" }
 
     private func confirmSlimImages() {
         let plan = store.imageSlimPlan(readSnapshots: true)
@@ -164,30 +142,18 @@ struct DiskDeckContent: View {
             store.showToast("Can't slim: \(problem)")
             return
         }
-        var notes = ["Tags stay and nothing is downloaded again; each image's digest changes because its index then lists one platform."]
-        if !plan.danglingAlsoPruned.isEmpty {
-            notes.append("container image prune also deletes \(plan.danglingAlsoPruned.count) untagged image\(plan.danglingAlsoPruned.count == 1 ? "" : "s").")
-        }
-        if let unlisted = plan.unlistedNote {
-            notes.append("\(unlisted) If any of them is untagged, container image prune deletes it too.")
-        }
-        if !plan.skipped.isEmpty {
-            notes.append("Skipped: " + plan.skipped.map { "\($0.reference) (\($0.reason))" }.joined(separator: "; ") + ".")
-        }
-        notes.append("Needs about \(DiskOverview.formatBytes(plan.peakExtraBytes)) free while it runs.")
-        let msg = DiskOverview.confirmationMessage(
-            lead: "Keeps only \(plan.platform) in \(plan.entries.count) image\(plan.entries.count == 1 ? "" : "s").",
-            itemNames: plan.entries.map { "\($0.name) (−\(DiskOverview.formatBytes($0.droppedBytes)))" },
-            freedBytes: plan.totalBytes,
-            freedPrefix: "Frees about",
-            note: notes.joined(separator: " "),
-            commands: commands
-        )
+        var message = "Keeps only \(plan.platform). Tags stay; digests change. Needs \(DiskOverview.formatBytes(plan.peakExtraBytes)) free while it runs."
+        if let unlisted = plan.unlistedNote { message += " " + unlisted }
         store.confirm(
-            title: "Remove other platforms from \(plan.entries.count == 1 ? plan.entries[0].name : "\(plan.entries.count) images")?",
-            message: msg,
-            confirmTitle: "Slim",
-            destructive: true
+            title: "Remove other platforms from \(Self.plural(plan.entries.count, "image"))?",
+            message: message,
+            groups: [
+                ConfirmGroup("Slimmed", plan.entries.map { .image($0.name, "−" + DiskOverview.formatBytes($0.droppedBytes)) }),
+                ConfirmGroup("Untagged images deleted too", plan.danglingAlsoPruned.map { .image($0) }),
+                ConfirmGroup("Left as is", plan.skipped.map { .image($0.reference, $0.reason) })
+            ],
+            commands: commands.map(DiskOverview.formatCommand),
+            confirmTitle: "Slim"
         ) {
             store.slimImages(plan, commands: commands, folder: folder)
         }
@@ -197,27 +163,25 @@ struct DiskDeckContent: View {
         let picked = ov.selectedItems(in: kind, selectedIDs: ids)
         guard !picked.isEmpty, let args = ov.selectedDeleteArguments(in: kind, selectedIDs: ids) else { return }
         let bytes = ov.selectedBytes(in: kind, selectedIDs: ids)
-        let noun: String = switch kind {
-        case .images: picked.count == 1 ? "image" : "images"
-        case .volumes: picked.count == 1 ? "volume" : "volumes"
-        case .containers: picked.count == 1 ? "stopped container" : "stopped containers"
-        default: "items"
+        let items: [ConfirmItem]
+        let noun: String
+        var note = Self.frees(bytes)
+        switch kind {
+        case .images:
+            noun = "image"; items = picked.map { .image($0.name, Self.size($0)) }
+            if !note.isEmpty { note = "Frees up to \(DiskOverview.formatBytes(bytes ?? 0)), less where images share layers." }
+        case .volumes:
+            noun = "volume"; items = picked.map { .volume($0.name, Self.size($0)) }
+            note = ("Their data is deleted. " + note).trimmingCharacters(in: .whitespaces)
+        default:
+            noun = "stopped container"; items = picked.map { .container($0.name, Self.size($0)) }
         }
-        let note: String? = kind == .images
-            ? "Images share layers, so actual freed space may be less than the sum of individual image sizes."
-            : nil
-        let msg = DiskOverview.confirmationMessage(
-            lead: "Deletes \(picked.count) selected \(noun).",
-            itemNames: picked.map(\.name),
-            freedBytes: bytes,
-            note: note,
-            commands: [args]
-        )
         store.confirm(
-            title: "Delete \(picked.count) selected \(noun)?",
-            message: msg,
-            confirmTitle: "Delete selected",
-            destructive: true
+            title: "Delete \(Self.plural(picked.count, noun))?",
+            message: note,
+            items: items,
+            commands: [DiskOverview.formatCommand(args)],
+            confirmTitle: "Delete"
         ) {
             let cliIDs = picked.map(\.id)
             switch kind {
@@ -236,59 +200,31 @@ struct DiskDeckContent: View {
         }
     }
 
-    private func confirmPruneImages(all: Bool, overview ov: DiskOverview) {
-        let args = ov.wholeCategoryArguments(for: .images, includeAllImages: all) ?? (all ? ["image", "prune", "--all"] : ["image", "prune"])
-        let items = all ? ov.images.reclaimableItems : ov.images.danglingItems
-        let freed: Int64? = all
-            ? (ov.images.reclaimableBytes > 0 ? ov.images.reclaimableBytes : nil)
-            : {
-                let sum = items.reduce(Int64(0)) { $0 + max(0, $1.bytes ?? 0) }
-                return sum > 0 ? sum : nil
-            }()
-        let lead = all
-            ? "Removes every image not referenced by a container, builder, or cluster node, along with orphaned layers."
-            : "Removes untagged dangling images and orphaned content layers."
-        let note: String
-        if !all && items.isEmpty && ov.images.reclaimableBytes > 0 {
-            note = "No untagged images are listed; orphaned content layers and unpacked snapshots may still be reclaimed. Images in use stay protected."
-        } else if all {
-            note = "Images in use by containers, the builder, or cluster nodes stay protected. This also removes Apple Container's hidden init image (and the builder image if no builder exists); they are downloaded again the next time a container or build starts."
-        } else {
-            note = "Images in use by containers, the builder, or cluster nodes stay protected."
-        }
-        let msg = DiskOverview.confirmationMessage(
-            lead: lead,
-            itemNames: items.map(\.name),
-            freedBytes: freed,
-            note: note,
-            commands: [args]
-        )
+    /// `image prune`: untagged images and orphaned layers.
+    private func confirmPruneDangling(overview ov: DiskOverview) {
+        let items = ov.images.danglingItems
+        let listed = items.reduce(Int64(0)) { $0 + max(0, $1.bytes ?? 0) }
         store.confirm(
-            title: all ? "Remove all unused images?" : "Remove dangling images and orphaned layers?",
-            message: msg,
-            confirmTitle: all ? "Remove all unused" : "Remove dangling",
-            destructive: true
+            title: items.isEmpty ? "Remove orphaned image layers?" : "Remove \(Self.plural(items.count, "untagged image")) and orphaned layers?",
+            message: [Self.frees(listed > 0 ? listed : nil), "Tagged images stay."].filter { !$0.isEmpty }.joined(separator: " "),
+            items: items.isEmpty ? [.image("Orphaned layers")] : items.map { .image($0.name, Self.size($0)) },
+            commands: [DiskOverview.formatCommand(["image", "prune"])],
+            confirmTitle: "Remove"
         ) {
             selectedImages.removeAll()
-            store.pruneImages(all: all)
+            store.pruneDanglingImages()
         }
     }
 
     private func confirmPruneVolumes(overview ov: DiskOverview) {
         let args = ov.wholeCategoryArguments(for: .volumes) ?? ["volume", "prune"]
         let items = ov.volumes.selectableItems
-        let msg = DiskOverview.confirmationMessage(
-            lead: "Removes all unattached local volumes.",
-            itemNames: items.map(\.name),
-            freedBytes: ov.volumes.reclaimableBytes > 0 ? ov.volumes.reclaimableBytes : nil,
-            note: "Mounted volumes stay protected.",
-            commands: [args]
-        )
         store.confirm(
-            title: "Prune unattached volumes?",
-            message: msg,
-            confirmTitle: "Prune volumes",
-            destructive: true
+            title: "Delete \(Self.plural(items.count, "unattached volume"))?",
+            message: ("Their data is deleted. " + Self.frees(ov.volumes.reclaimableBytes)).trimmingCharacters(in: .whitespaces),
+            items: items.map { .volume($0.name, Self.size($0)) },
+            commands: [DiskOverview.formatCommand(args)],
+            confirmTitle: "Delete"
         ) {
             selectedVolumes.removeAll()
             store.pruneVolumes()
@@ -298,24 +234,12 @@ struct DiskDeckContent: View {
     private func confirmDeleteStoppedContainers(overview ov: DiskOverview) {
         guard let args = ov.wholeCategoryArguments(for: .containers) else { return }
         let items = ov.containers.selectableItems
-        let knownFreed: Int64? = ov.containers.reclaimableSizeUnknown
-            ? nil
-            : (ov.containers.reclaimableBytes > 0 ? ov.containers.reclaimableBytes : nil)
-        let sizeNote = ov.containers.reclaimableSizeUnknown
-            ? "Per-container sizes are unavailable, so exact freed space is unknown. "
-            : ""
-        let msg = DiskOverview.confirmationMessage(
-            lead: "Deletes \(items.count) stopped user container\(items.count == 1 ? "" : "s") by ID.",
-            itemNames: items.map(\.name),
-            freedBytes: knownFreed,
-            note: sizeNote + "Running containers, faulted containers, the BuildKit builder, Linux machines, and cluster nodes are not touched.",
-            commands: [args]
-        )
         store.confirm(
-            title: "Delete stopped containers?",
-            message: msg,
-            confirmTitle: "Delete stopped",
-            destructive: true
+            title: "Delete \(Self.plural(items.count, "stopped container"))?",
+            message: ov.containers.reclaimableSizeUnknown ? "Freed space is unknown." : Self.frees(ov.containers.reclaimableBytes),
+            items: items.map { .container($0.name, Self.size($0)) },
+            commands: [DiskOverview.formatCommand(args)],
+            confirmTitle: "Delete"
         ) {
             selectedContainers.removeAll()
             store.deleteContainers(ids: items.map(\.id))
@@ -324,19 +248,12 @@ struct DiskDeckContent: View {
 
     private func confirmClearBuildCache(overview ov: DiskOverview) {
         guard let args = ov.wholeCategoryArguments(for: .buildCache) else { return }
-        let bytes = ov.buildCache.totalBytes > 0 ? ov.buildCache.totalBytes : nil
-        let msg = DiskOverview.confirmationMessage(
-            lead: "Deletes the BuildKit builder container and its layer cache.",
-            itemNames: ov.buildCache.items.map(\.id),
-            freedBytes: bytes,
-            note: "A fresh builder starts automatically on your next image build.",
-            commands: [args]
-        )
         store.confirm(
-            title: "Delete BuildKit builder and build cache?",
-            message: msg,
-            confirmTitle: "Delete builder",
-            destructive: true
+            title: "Delete the builder and its cache?",
+            message: "A new builder starts with your next build.",
+            items: ov.buildCache.items.map { .builder($0.name, Self.size($0)) },
+            commands: [DiskOverview.formatCommand(args)],
+            confirmTitle: "Delete"
         ) {
             store.deleteBuilder(force: true)
         }
@@ -446,7 +363,8 @@ private struct DiskSummaryHeader: View {
                 }
                 .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
                 .disabled(!overview.canPruneAllSafe || pruneAllBusy || !store.engine.isRunning)
-                .help("Removes stopped user containers, unattached volumes, and unused images. Never deletes the BuildKit builder.")
+                .help((["Stopped containers, unattached volumes and unused images; the build cache stays"]
+                       + overview.safePruneCommands().map { "$ " + DiskOverview.formatCommand($0) }).joined(separator: "\n"))
             }
 
             if !compact {
@@ -824,19 +742,10 @@ private struct DiskCategoryColumn: View {
         return VStack(alignment: .leading, spacing: 4) {
             switch category.kind {
             case .images:
-                if !picked.isEmpty, let selectedCmd {
+                if !picked.isEmpty {
                     HStack(spacing: 5) {
-                        Button("Delete \(picked.count) selected\(selectedSizeSuffix)", action: onDeleteSelected)
-                            .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
-                            .disabled(busy || !engineRunning)
-                            .fixedSize()
-
-                        commandStrip(selectedCmd)
-
-                        Button("Clear") { selectedIDs.removeAll() }
-                            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
-                            .fixedSize()
-                            .accessibilityLabel("Clear selected images")
+                        selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected images", command: selectedCmd)
+                        Spacer(minLength: 0)
                     }
                 }
 
@@ -844,53 +753,44 @@ private struct DiskCategoryColumn: View {
                 let canAllUnused = category.hasReclaimable
                 HStack(spacing: 5) {
                     ViewThatFits(in: .horizontal) {
-                        Button("Remove dangling + orphaned layers", action: onPrimaryCategoryAction)
+                        Button("Remove untagged + orphaned layers", action: onPrimaryCategoryAction)
                             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                             .fixedSize()
-                        Button("Dangling + orphans", action: onPrimaryCategoryAction)
+                        Button("Untagged + orphans", action: onPrimaryCategoryAction)
                             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                             .fixedSize()
                     }
                     .disabled(!canDangling || busy || !engineRunning)
-                    .help("Remove dangling images and orphaned layers (container image prune)")
-                    .accessibilityLabel("Remove dangling images and orphaned layers")
-                    .accessibilityHint("Runs container image prune")
+                    .help("Untagged images and orphaned layers\n$ container image prune")
+                    .accessibilityLabel("Remove untagged images and orphaned layers")
 
-                    commandStrip("container image prune")
-                }
+                    Spacer(minLength: 4)
 
-                if let onSecondaryCategoryAction {
-                    HStack(spacing: 5) {
+                    if let onSecondaryCategoryAction {
                         Button("Remove all unused", action: onSecondaryCategoryAction)
                             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                             .disabled(!canAllUnused || busy || !engineRunning)
                             .fixedSize()
-                            .help("Remove every image not referenced by a container (container image prune --all)")
+                            .help("Every image no container uses\n" + overview.unusedImageCommands().map { "$ " + DiskOverview.formatCommand($0) }.joined(separator: "\n"))
                             .accessibilityLabel("Remove all unused images")
-                            .accessibilityHint("Runs container image prune --all")
-
-                        commandStrip("container image prune --all")
                     }
                 }
 
             case .volumes:
-                let cmd = selectedCmd ?? "container volume prune"
-                commandStrip(cmd)
-
                 if !picked.isEmpty {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 5) {
-                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected volumes")
+                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected volumes", command: selectedCmd)
                             Spacer(minLength: 4)
                             pruneVolumesButton(title: "Prune unattached")
                         }
                         HStack(spacing: 5) {
-                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected volumes")
+                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected volumes", command: selectedCmd)
                             Spacer(minLength: 4)
                             pruneVolumesButton(title: "Prune all")
                         }
                         HStack(spacing: 5) {
-                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected volumes")
+                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected volumes", command: selectedCmd)
                             Spacer(minLength: 0)
                         }
                     }
@@ -903,23 +803,21 @@ private struct DiskCategoryColumn: View {
 
             case .containers:
                 let args = overview.wholeCategoryArguments(for: .containers)
-                let cmd = selectedCmd ?? args.map(DiskOverview.formatCommand) ?? "container delete <stopped>"
-                commandStrip(cmd)
 
                 if !picked.isEmpty {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 5) {
-                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected containers")
+                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected containers", command: selectedCmd)
                             Spacer(minLength: 4)
                             deleteStoppedButton(title: "Delete stopped", enabled: args != nil)
                         }
                         HStack(spacing: 5) {
-                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected containers")
+                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected containers", command: selectedCmd)
                             Spacer(minLength: 4)
                             deleteStoppedButton(title: "All stopped", enabled: args != nil)
                         }
                         HStack(spacing: 5) {
-                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected containers")
+                            selectedActionsRow(count: picked.count, sizeSuffix: selectedSizeSuffix, clearLabel: "Clear selected containers", command: selectedCmd)
                             Spacer(minLength: 0)
                         }
                     }
@@ -942,11 +840,12 @@ private struct DiskCategoryColumn: View {
     }
 
     @ViewBuilder
-    private func selectedActionsRow(count: Int, sizeSuffix: String, clearLabel: String) -> some View {
+    private func selectedActionsRow(count: Int, sizeSuffix: String, clearLabel: String, command: String?) -> some View {
         Button("Delete \(count) selected\(sizeSuffix)", action: onDeleteSelected)
             .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
             .disabled(busy || !engineRunning)
             .fixedSize()
+            .help(command.map { "$ " + $0 } ?? "")
 
         Button("Clear") { selectedIDs.removeAll() }
             .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
@@ -959,9 +858,8 @@ private struct DiskCategoryColumn: View {
             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
             .disabled(!category.hasReclaimable || busy || !engineRunning)
             .fixedSize()
-            .help("Remove all unattached volumes (container volume prune)")
+            .help("Deletes every unattached volume\n$ container volume prune")
             .accessibilityLabel("Prune all unattached volumes")
-            .accessibilityHint("Runs container volume prune")
     }
 
     private func deleteStoppedButton(title: String, enabled: Bool) -> some View {
@@ -969,22 +867,9 @@ private struct DiskCategoryColumn: View {
             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
             .disabled(!enabled || busy || !engineRunning)
             .fixedSize()
-            .help("Deletes stopped user containers by ID without touching the BuildKit builder")
+            .help("Deletes every stopped container; the builder stays\n" + (overview.wholeCategoryArguments(for: .containers).map { "$ " + DiskOverview.formatCommand($0) } ?? ""))
             .accessibilityLabel("Delete all stopped user containers")
             .accessibilityHint("Deletes stopped user containers by ID without removing the BuildKit builder")
-    }
-
-    private func commandStrip(_ command: String) -> some View {
-        Text("$ " + command)
-            .font(SBFont.monoSmall)
-            .foregroundStyle(Color.sbInk2)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .padding(.horizontal, 6)
-            .frame(height: 22)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .help("$ " + command)
     }
 
     private func toggle(_ id: String) {
@@ -1070,26 +955,14 @@ private struct DiskBuildCacheColumn: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("$ container builder delete --force")
-                    .font(SBFont.monoSmall)
-                    .foregroundStyle(Color.sbInk2)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.horizontal, 6)
-                    .frame(height: 22)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .help("$ container builder delete --force")
-
                 HStack {
                     Spacer(minLength: 0)
                     Button("Delete builder", action: onClearCache)
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                         .disabled(item == nil || busy || !engineRunning)
                         .fixedSize()
-                        .help("Delete the BuildKit builder and its layer cache (container builder delete --force)")
+                        .help("Deletes the BuildKit builder and its layer cache\n$ container builder delete --force")
                         .accessibilityLabel("Delete BuildKit builder and build cache")
-                        .accessibilityHint("Runs container builder delete --force")
                 }
             }
             .padding(.horizontal, 8)
