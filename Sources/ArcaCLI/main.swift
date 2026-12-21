@@ -585,6 +585,89 @@ func watchStats(_ options: StatsOptions) async -> Never {
     exit(0)
 }
 
+/// `--record 1s --for 6h` / `--record off`: changes the recordings in Arca's preferences, tells the app, and waits for
+/// its answer. Without one (Arca isn't running) the change is taken back, so nothing starts later by surprise.
+func recordStats(_ options: StatsOptions) async -> Never {
+    #if os(macOS)
+    guard let defaults = CLIDefaults.store() else { fail("could not open Arca's preferences (\(CLIDefaults.suiteName)).") }
+    let domain = CLIDefaults.suiteName as CFString
+    func read() -> [StatsRecording] {
+        CFPreferencesAppSynchronize(domain)
+        return StatsRecordings.decode(defaults.string(forKey: StatsRecordings.key))
+    }
+    func store(_ recordings: [StatsRecording]) {
+        defaults.set(StatsRecordings.encode(recordings), forKey: StatsRecordings.key)
+        CFPreferencesAppSynchronize(domain)
+    }
+    let now = Date()
+    let before = read()
+    let ids = options.containers
+    // Settings → Stats history → Sample every: a recording only makes sense below it.
+    let every = StatsHistory.configuredInterval(defaults.object(forKey: StatsHistory.sampleIntervalKey))
+    if let interval = options.record, interval >= every {
+        if every == 1 {
+            say("Arca already samples every container every second (Settings → Stats history → Sample every), so there is nothing to record. "
+                + "arca stats \(ids.joined(separator: " ")) --since 10m --format csv reads the samples.")
+            exit(0)
+        }
+        fail("Arca already samples every \(every)s (Settings → Stats history → Sample every); --record takes 1s to \(every - 1)s.")
+    }
+    let requested = options.record.map { StatsRecordings.requests(ids, interval: $0, duration: options.watchFor, now: now) } ?? []
+    if options.recordOff {
+        let ending = StatsRecordings.active(before, now: now).filter { ids.isEmpty || ids.contains($0.containerID) }
+        if ending.isEmpty {
+            say(ids.isEmpty ? "nothing is being recorded." : "\(ids.joined(separator: ", ")) \(ids.count == 1 ? "isn't" : "aren't") being recorded.")
+            exit(0)
+        }
+        store(StatsRecordings.removing(ids, from: before, now: now))
+    } else {
+        store(StatsRecordings.adding(requested, to: before, now: now))
+    }
+    func notify(_ token: String) {
+        DistributedNotificationCenter.default().postNotificationName(Notification.Name(StatsRecordings.notification), object: token,
+                                                                     userInfo: nil, deliverImmediately: true)
+    }
+    let token = UUID().uuidString
+    notify(token)
+    var ack: StatsRecordingAck?
+    let deadline = Date().addingTimeInterval(3)
+    while Date() < deadline {
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        CFPreferencesAppSynchronize(domain)
+        if let answer = StatsRecordings.decodeAck(defaults.string(forKey: StatsRecordings.ackKey)), answer.token == token {
+            ack = answer
+            break
+        }
+    }
+    if options.recordOff {
+        let names = ids.isEmpty ? "every recording" : ids.joined(separator: ", ")
+        say(ack == nil ? "ended \(names) (Arca isn't running, so nothing was recording)." : "ended \(names); Arca samples every \(every)s again.")
+        exit(0)
+    }
+    guard let ack, ack.problem == nil else {
+        // Take the request back, keeping whatever else changed meanwhile.
+        store(StatsRecordings.removing(ids, from: read(), now: Date()))
+        if ack != nil { notify("") }   // no answer wanted
+        if let problem = ack?.problem { fail("nothing is recorded: \(problem)") }
+        fail("Arca isn't running, so nothing would record (the app samples, not this command). Open Arca and run this again, "
+             + "or read the engine in the foreground: arca stats \(ids.joined(separator: " ")) --watch --interval \(options.record ?? 1)s --format csv.")
+    }
+    let running = await runningContainers()
+    for recording in requested {
+        let until = localTime(recording.until)
+        if let running, !running.contains(recording.containerID) {
+            say("\(recording.containerID) isn't running; Arca samples it every \(recording.interval)s once it is, until \(until).")
+        } else {
+            say("recording \(recording.containerID) every \(recording.interval)s until \(until).")
+        }
+    }
+    say("arca stats \(ids.joined(separator: " ")) --since 10m --format csv reads the samples; --record off ends it early.")
+    exit(0)
+    #else
+    fail("--record asks the Arca app to sample, and Arca runs on macOS only.")
+    #endif
+}
+
 func usage(_ options: UsageOptions) async -> Never {
     #if canImport(SQLite3)
     let reader = openHistory()
@@ -636,6 +719,7 @@ case .prune(let options):
 case .imageSlim(let options):
     await imageSlim(options)
 case .stats(let options):
+    if options.isRecordRequest { await recordStats(options) }
     if options.watch { await watchStats(options) }
     await statsHistory(options)
 case .usage(let options):

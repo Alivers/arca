@@ -2169,7 +2169,7 @@ final class ArcaCoreTests {
                        [["stop", "--time", "3", "b-worker", "b-x"]])
     }
 
-    func testComposeImageChangesUnsetVariablesStatsTicksAndWeights() throws {
+    func testComposeImageChangesUnsetVariablesStatsRecordingTicksAndWeights() throws {
         // Unset variables read as empty strings and are named once, with where they are used; defaults and $$ aren't.
         let text = """
             services:
@@ -2223,11 +2223,46 @@ final class ArcaCoreTests {
         // An image `image list` doesn't show (or a container without a recorded digest) changes nothing.
         XCTAssertTrue(try ComposePlanner.up(project, state: ComposeState(containers: same.containers, networks: [network]), options: pulled).steps.isEmpty)
 
-        // `--record` is gone: Arca samples every second anyway.
-        XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1s"]))
+        // `arca stats --record`.
+        let record = try StatsOptions.parse(["web", "db", "--record", "1s", "--for", "6h"])
+        XCTAssertEqual(record.record, 1); XCTAssertEqual(record.watchFor, 21_600); XCTAssertEqual(record.containers, ["web", "db"])
         XCTAssertTrue(StatsOptions.wantsHistory(["web", "--record=2s"]))
+        XCTAssertTrue(try StatsOptions.parse(["--record", "off"]).recordOff)
+        XCTAssertEqual(try StatsOptions.parse(["web", "--record=5s"]).record, 5)
+        XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "10s"]))
+        XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1.5s"]))
+        XCTAssertThrowsError(try StatsOptions.parse(["--record", "1s"]))
+        XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1s", "--for", "2d"]))
+        XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1s", "--since", "1h"]))
         XCTAssertThrowsError(try StatsOptions.parse(["web", "--for", "1h"]))
+        XCTAssertThrowsError(try StatsOptions.parse(["--record", "off", "--for", "1h"]))
         let now = Date(timeIntervalSince1970: 1_766_300_000)
+        let first = StatsRecordings.requests(["web"], interval: 1, duration: nil, now: now)
+        XCTAssertEqual(first, [StatsRecording(containerID: "web", interval: 1, until: now.addingTimeInterval(3600))])
+        let ended = StatsRecording(containerID: "old", interval: 2, until: now.addingTimeInterval(-1))
+        var list = StatsRecordings.adding(first, to: [ended], now: now)
+        XCTAssertEqual(list.map(\.containerID), ["web"])
+        list = StatsRecordings.adding(StatsRecordings.requests(["db", "web"], interval: 5, duration: 60, now: now), to: list, now: now)
+        XCTAssertEqual(StatsRecordings.intervals(list, now: now), ["db": 5, "web": 5])
+        XCTAssertEqual(StatsRecordings.decode(StatsRecordings.encode(list)), list)
+        XCTAssertEqual(StatsRecordings.decode("not json"), [])
+        XCTAssertEqual(StatsRecordings.removing(["db"], from: list, now: now).map(\.containerID), ["web"])
+        XCTAssertEqual(StatsRecordings.removing([], from: list, now: now), [])
+        XCTAssertTrue(StatsRecordings.active(list, now: now.addingTimeInterval(61)).isEmpty)
+        let ack = StatsRecordingAck(token: "t", problem: nil, recordings: list)
+        XCTAssertEqual(StatsRecordings.decodeAck(StatsRecordings.encodeAck(ack)), ack)
+        let due = StatsRecordings.due(["a": 1, "b": 5, "c": 2], lastSampled: ["a": now.addingTimeInterval(-0.95), "b": now.addingTimeInterval(-2)],
+                                      now: now)
+        XCTAssertEqual(due, ["a", "c"])
+        // The main loop leaves a recorded container to the recording only while that has read it within the main interval.
+        XCTAssertEqual(StatsRecordings.leftToRecording(["a": 1, "b": 5, "c": 2],
+                                                       lastSampled: ["a": now.addingTimeInterval(-1), "b": now.addingTimeInterval(-30), "x": now],
+                                                       now: now), ["a"])
+        XCTAssertEqual(StatsRecordings.leftToRecording(["a": 1, "b": 5], lastSampled: ["a": now.addingTimeInterval(-3), "b": now.addingTimeInterval(-1)],
+                                                       now: now, every: 2), ["b"])
+        // Recordings at or above the interval set in Arca do nothing (Settings may have changed since).
+        XCTAssertEqual(StatsRecordings.intervals(list, now: now, below: 5), [:])
+        XCTAssertEqual(StatsRecordings.intervals(list, now: now, below: 6), ["db": 5, "web": 5])
         // 1 s ticks start just past whole seconds (one raw row per second); the 10 s work runs every tenth tick.
         XCTAssertTrue(abs(StatsHistory.nextTick(after: Date(timeIntervalSince1970: 100.73), interval: 1).timeIntervalSince1970 - 101.02) < 1e-6)
         XCTAssertTrue(abs(StatsHistory.nextTick(after: Date(timeIntervalSince1970: 100.01), interval: 10).timeIntervalSince1970 - 110.02) < 1e-6)
@@ -2255,8 +2290,8 @@ final class ArcaCoreTests {
         XCTAssertNil(averaged[1].cpuUtilization)
         XCTAssertEqual(averaged[2].cpuUtilization, 0.3)
         XCTAssertEqual(window.averaged([cpuRow("a", 0.9)])[0].cpuUtilization, 0.9)
-        // Live's delta tracker takes .history's baseline when it has none or its own is from a pause and older;
-        // while it reads on its own it keeps its baseline, so no stretch of time drops out.
+        // A recording's (or Live's) delta tracker takes .history's baseline when it has none or its own is from a
+        // pause and older; while it reads on its own it keeps its baseline, so no stretch of time drops out.
         var recordTracker = XPCStatsDeltaTracker()
         let old = XPCStatsDeltaTracker.Baseline(cpuUsageUsec: 1_000, timestamp: now.addingTimeInterval(-100))
         let fresh = XPCStatsDeltaTracker.Baseline(cpuUsageUsec: 50_000, timestamp: now.addingTimeInterval(-5))
@@ -2271,7 +2306,7 @@ final class ArcaCoreTests {
         recordTracker.seedBaseline(for: "b", baseline: ownRecent)
         recordTracker.adoptNewer(historyNewer, for: "b", now: now)
         XCTAssertEqual(recordTracker.baselines["b"]?.cpuUsageUsec, 60_000)
-        XCTAssertTrue(XPCStatsDeltaTracker.borrowing(.live) && !XPCStatsDeltaTracker.borrowing(.history))
+        XCTAssertTrue(XPCStatsDeltaTracker.borrowing(.record) && XPCStatsDeltaTracker.borrowing(.live) && !XPCStatsDeltaTracker.borrowing(.history))
 
         // Raw rows cover the time to the next sample, and averages weigh them by it: twenty 1-second samples of 100 %
         // and two 10-second ones of 0 % average 50 %, not 91 %.
@@ -2938,6 +2973,28 @@ final class ArcaCoreTests {
         XCTAssertEqual(StatsRetention.oneDay.days, 1)
         XCTAssertEqual(StatsRetention.sevenDays.days, 7)
         XCTAssertEqual(StatsRetention.thirtyDays.days, 30)
+        // Any number of days, stored as `<days>d`; the old picker values read the same.
+        XCTAssertEqual(StatsRetention(rawValue: "7d"), .sevenDays)
+        XCTAssertEqual(StatsRetention(rawValue: "off"), .off)
+        XCTAssertEqual(StatsRetention(rawValue: "45d")?.days, 45)
+        XCTAssertEqual(StatsRetention(days: 45).rawValue, "45d")
+        XCTAssertEqual(StatsRetention(days: 45).label, "45 days")
+        XCTAssertEqual(StatsRetention.oneDay.label, "1 day")
+        XCTAssertNil(StatsRetention(rawValue: "0d"))
+        XCTAssertNil(StatsRetention(rawValue: "400d"))
+        XCTAssertNil(StatsRetention(rawValue: "7"))
+        XCTAssertEqual(StatsRetention(days: 1_000).days, 365)
+        XCTAssertFalse(StatsRetention(days: -3).isEnabled)
+        XCTAssertEqual(now.timeIntervalSince(StatsRetention(days: 45).rollupCutoff(now: now)), 45 * 86_400)
+        // Sampling interval from Settings: 1 to 10 whole seconds, used only while something is stored.
+        XCTAssertEqual(StatsHistory.configuredInterval(nil), 1)
+        XCTAssertEqual(StatsHistory.configuredInterval(5), 5)
+        XCTAssertEqual(StatsHistory.configuredInterval("3"), 3)
+        XCTAssertEqual(StatsHistory.configuredInterval(0), 1)
+        XCTAssertEqual(StatsHistory.configuredInterval(60), 10)
+        XCTAssertEqual(StatsHistory.sampleInterval(usingCLI: false, retention: .sevenDays, sampling: true, configured: 5), 5)
+        XCTAssertEqual(StatsHistory.sampleInterval(usingCLI: true, retention: .sevenDays, sampling: true, configured: 5), 10)
+        XCTAssertEqual(StatsHistory.sampleInterval(usingCLI: false, retention: .off, sampling: true, configured: 2), 10)
         XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rawCutoff(now: now)), 86_400)
         XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rollupCutoff(now: now)), 7 * 86_400)
         XCTAssertEqual(StatsRetention.pruneIntervalSeconds, 3_600)
@@ -5375,7 +5432,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testImageSlimPlan()
         try suite.testComposeFileLoading()
         try suite.testComposePlans()
-        try suite.testComposeImageChangesUnsetVariablesStatsTicksAndWeights()
+        try suite.testComposeImageChangesUnsetVariablesStatsRecordingTicksAndWeights()
         try suite.testComposeCommandLine()
         try suite.testComposeStacksLayoutPlanHealthAndLogs()
         try suite.testStatsQueryUsageAndMemoryAuto()
@@ -5399,6 +5456,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testPreparedStatsSeriesFilteringScalesAndEvents()
         suite.testDeckTabsCloseWhenResourcesAreGone()
         try suite.testLegacyHarborMigration()
-        print("PASS: 73 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, docker command translations (run, rm, logs, restart, inspect, prunes, volumes, networks, login, refusals) and docker ps / images / port listings and --format templates, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, 1 s stats ticks and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (1 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 1 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
+        print("PASS: 73 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, docker command translations (run, rm, logs, restart, inspect, prunes, volumes, networks, login, refusals) and docker ps / images / port listings and --format templates, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, arca stats --record, stats ticks and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (1 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 1 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
     }
 }

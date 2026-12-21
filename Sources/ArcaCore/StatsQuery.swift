@@ -19,7 +19,7 @@ public enum StatsTier: Int, Comparable, Sendable, CaseIterable {
 
     public var label: String {
         switch self {
-        case .raw: "1-second samples"
+        case .raw: "raw samples"
         case .minute: "1-minute averages"
         case .fiveMinute: "5-minute averages"
         }
@@ -231,8 +231,15 @@ public struct StatsOptions: Equatable, Sendable {
     /// Read the engine directly every `interval` instead of the history.
     public var watch = false
     public var interval: TimeInterval = 2
-    /// Stop watching after this long.
+    /// Stop watching (or recording) after this long.
     public var watchFor: TimeInterval?
+    /// `--record 1s`: ask Arca to sample these containers every this many seconds into its history (faster than
+    /// Settings → Stats history → Sample every).
+    public var record: Int?
+    /// `--record off`: end recordings (of the containers named, or all).
+    public var recordOff = false
+
+    public var isRecordRequest: Bool { record != nil || recordOff }
 
     public init() {}
 
@@ -304,11 +311,28 @@ public struct StatsOptions: Equatable, Sendable {
                 guard options.interval >= 1 else { throw ArcaError.message("--interval is at least 1s.") }
             case "--for": options.watchFor = try duration(flag, try value(flag, inline))
             case "--record":
-                throw ArcaError.message("--record is gone: Arca samples every running container each second and keeps those samples for 24 hours.")
+                let text = try value(flag, inline).lowercased()
+                if text == "off" || text == "stop" { options.recordOff = true; break }
+                let seconds = try duration(flag, text)
+                guard seconds.rounded() == seconds, StatsRecordings.intervals.contains(Int(seconds)) else {
+                    throw ArcaError.message("--record takes 1s to 9s (and less than Arca's sampling interval), or off.")
+                }
+                options.record = Int(seconds)
             case "--no-stream": break
             default: throw ArcaError.message("arca stats doesn't know \(token). See arca stats --help.")
             }
             i += 1
+        }
+        if options.isRecordRequest {
+            let others = arguments.contains { ["--since", "--until", "--every", "--summary", "--fields", "--run", "--peak", "--watch",
+                                                "--interval", "--format"].contains(RunFlags.split($0).0) }
+            if others { throw ArcaError.message("--record only takes container names and --for.") }
+            if options.recordOff, options.watchFor != nil { throw ArcaError.message("--record off takes no --for.") }
+            if options.record != nil, options.containers.isEmpty { throw ArcaError.message("--record needs one or more container names.") }
+            if let length = options.watchFor, length > StatsRecordings.maxDuration {
+                throw ArcaError.message("--for is at most 24h with --record: Arca keeps raw samples for 24 hours.")
+            }
+            return options
         }
         if options.watch {
             if options.since != nil || options.until != nil || options.every != nil || options.summary {
@@ -316,7 +340,7 @@ public struct StatsOptions: Equatable, Sendable {
             }
             if options.containers.isEmpty { throw ArcaError.message("--watch needs one or more container names.") }
         } else if options.watchFor != nil || arguments.contains(where: { RunFlags.split($0).0 == "--interval" }) {
-            throw ArcaError.message("--interval and --for go with --watch.")
+            throw ArcaError.message("--interval goes with --watch, --for with --watch or --record.")
         }
         return options
     }
@@ -328,6 +352,14 @@ public struct StatsOptions: Equatable, Sendable {
                arca stats [CONTAINER…] [history options]  read Arca's stats history
                arca stats CONTAINER… --watch [--interval 1s] [--for 10m]
                                                          read the engine every interval, in the history formats
+               arca stats CONTAINER… --record 1s [--for 6h]
+                                                         have Arca sample these more often than its sampling
+                                                         interval (Settings → Stats history → Sample every; 1s to
+                                                         9s, below that interval) into its history for a while
+                                                         (default 1h, at most 24h); Arca must be running. A
+                                                         recording outlives an Arca restart: Arca picks it up
+                                                         again at launch until it ends.
+                                                         --record off [CONTAINER…] ends it early
 
         History options:
           --since WHEN       start: 90m, 24h, 7d, 2026-12-20, 2026-12-20T10:00 (default 1h)
@@ -343,8 +375,9 @@ public struct StatsOptions: Equatable, Sendable {
 
         With no CONTAINER: a cpu and mem summary of every container with history in the window (csv and json
         list the rows).
-        Arca samples every running container each second and keeps those samples for 24 hours, then 1-minute and
-        5-minute averages for the retention set in Settings (7 days by default). History is only recorded while Arca
+        Arca samples every running container each second (Settings → Stats history → Sample every, 1 to 10 seconds)
+        and keeps those samples for 24 hours, then 1-minute and 5-minute averages until they are deleted (after 7
+        days by default; Settings → Stats history → Delete after). History is only recorded while Arca
         is running, including from the menu bar.
         """
 }
@@ -401,7 +434,7 @@ public struct UsageOptions: Equatable, Sendable {
         (peak × 1.25, rounded up to 256 MiB, at least 512 MiB) and what that would free. A container's memory is
         fixed when it is created and Linux doesn't hand used memory back to macOS, so a new limit means creating
         the container again (arca run --memory SIZE, or --memory auto to use this suggestion).
-        Peaks come from 1-second samples; --peak also reads the exact peak each running container's kernel keeps.
+        Peaks come from the raw samples (one a second by default); --peak also reads the exact peak each running container's kernel keeps.
         The memory figures include the page cache, which grows until it fills the limit, so a peak at 90 % of the
         limit or more keeps the limit (shown as near limit) instead of growing it; with --peak, the suggestion is
         based on the memory each running container uses without cache.
@@ -994,7 +1027,7 @@ public enum UsageReport {
             out += "\n  arca run --memory \(MemoryAdvice.flag(example.suggestedBytes)) --name \(example.containerID) …   (or --memory auto)"
         }
         if lines.contains(where: { !$0.peakIsExact }) {
-            out += "\nPeaks come from 1-second samples and can miss shorter bursts; --peak reads the exact peak of running containers."
+            out += "\nPeaks come from the raw samples (one a second by default) and can miss shorter bursts; --peak reads the exact peak of running containers."
         }
         out += "\nPEAK and P95 include the page cache, which grows to fill the limit; a peak near the limit keeps the limit."
         if showWorkingSet {

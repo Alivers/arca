@@ -158,8 +158,8 @@ public struct XPCStatsDeltaTracker: Equatable, Sendable {
     /// Every consumer but `.history` may borrow `.history`'s baseline (`adoptNewer`).
     public static func borrowing(_ consumer: StatsConsumer) -> Bool { consumer != .history }
 
-    /// A consumer whose own baseline is this old has paused (Live closed or its reads failed): Live reads every
-    /// ~1.5 s while it runs.
+    /// A consumer whose own baseline is this old has paused (Live closed, a recording ended or its reads failed):
+    /// Live reads every ~1.5 s and recordings at most every 9 s while they run.
     public static let pausedAfter: TimeInterval = 12
 
     /// Takes `baseline` for `id` when there is none yet, or when the one kept is from a pause (older than
