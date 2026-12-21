@@ -589,15 +589,15 @@ final class ArcaCoreTests {
         let sandbox = ContainerRow(id: "sandbox-eval-04", name: "sandbox-eval-04", image: "python:3.13-slim", state: "running", status: "2 CPU",
                                    ports: "8080 -> 8000", portMappings: [PortMapping(hostPort: 8080, containerPort: 8000)], details: sbDetails)
 
-        let graph = TopologyGraph.build(containers: [pg, sandbox],
-                                        takenOverIDs: ["sandbox-eval-04"], snapshots: ["sandbox-eval-04": "local/sb:snap1"])
-        // Single-container agent context JSON export includes deterministic schema, actor, lease, snapshot, logs tail, and shared neighbors.
+        let graph = TopologyGraph.build(containers: [pg, sandbox])
+        // Single-container agent context JSON export includes deterministic schema, actor, lease, logs tail, and shared neighbors.
         let json = graph.agentContextJSON(for: "sandbox-eval-04", recentLogs: "line1\nline2")
         XCTAssertTrue(json.contains("\"schema\" : \"arca.context.v1\""))
         XCTAssertTrue(json.contains("\"actor\" : \"agent\""))
-        XCTAssertTrue(json.contains("\"takenOver\" : true"))
+        XCTAssertTrue(json.contains("\"agent\" : \"claude-code\""))
+        XCTAssertTrue(json.contains("\"session\" : \"#42\""))
+        XCTAssertFalse(json.contains("takenOver"))
         XCTAssertTrue(json.contains("\"postgres-17\""))
-        XCTAssertTrue(json.contains("local/sb:snap1"))
         XCTAssertTrue(json.contains("\"line2\""))
 
         // Full-graph export (nil containerID) includes containers, resources, and all four edge kinds.
@@ -608,18 +608,17 @@ final class ArcaCoreTests {
         XCTAssertTrue(allJSON.contains("\"kind\" : \"volumeRW\""))
         XCTAssertTrue(allJSON.contains("\"kind\" : \"mountRO\""))
 
-        // Plain containers whose names happen to contain "agent" stay human unless labeled or marked.
+        // Plain containers whose names happen to contain "agent" stay human unless labeled.
         let plainAgentNamed = ContainerRow(id: "grafana-agent", name: "grafana-agent", image: "grafana/agent:latest",
                                            state: "running", status: "1 CPU", ports: "", portMappings: [], details: ContainerDetails())
         XCTAssertTrue(TopologyGraph.build(containers: [plainAgentNamed]).agentContextJSON(for: "grafana-agent").contains("\"actor\" : \"human\""))
-        XCTAssertTrue(TopologyGraph.build(containers: [plainAgentNamed], markedAgentIDs: ["grafana-agent"]).agentContextJSON(for: "grafana-agent").contains("\"actor\" : \"agent\""))
 
         // Lease detection by label: a positive `arca.ttl` alone marks an agent; zero, negative or malformed TTLs
-        // don't; `arca.actor=human` wins over agent labels unless the user marked the container.
-        func actor(_ labels: [String: String], marked: Set<String> = []) -> String? {
+        // don't; `arca.actor=human` wins over agent labels.
+        func actor(_ labels: [String: String]) -> String? {
             var details = ContainerDetails(); details.labels = labels
             let row = ContainerRow(id: "x", name: "x", image: "alpine", state: "running", status: "", ports: "", details: details)
-            let json = TopologyGraph.build(containers: [row], markedAgentIDs: marked).agentContextJSON(for: "x")
+            let json = TopologyGraph.build(containers: [row]).agentContextJSON(for: "x")
             let root = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
             return (root?["container"] as? [String: Any])?["actor"] as? String
         }
@@ -628,7 +627,6 @@ final class ArcaCoreTests {
         XCTAssertEqual(actor(["arca.agent": "codex"]), "agent")
         XCTAssertEqual(actor(["arca.actor": " Agent "]), "agent")
         XCTAssertEqual(actor(["arca.actor": "human", "arca.agent": "codex", "arca.ttl": "15m"]), "human")
-        XCTAssertEqual(actor(["arca.actor": "human"], marked: ["x"]), "agent")
 
         // Default bridge network attachments do not pollute sharedNeighbors.
         var defaultA = ContainerDetails(); defaultA.networks = [ContainerDetails.Network(name: "default", address: "192.168.64.2")]
@@ -780,6 +778,19 @@ final class ArcaCoreTests {
         XCTAssertEqual(faults[0].primaryAction, .focusLogs(.container("c4")))
         XCTAssertEqual(faults[0].secondaryLabel, "Inspect")
         XCTAssertEqual(faults[0].secondaryAction, .focusInspect(.container("c4")))
+
+        // A failing compose healthcheck is an issue only while the container runs.
+        XCTAssertEqual(SwitchboardFault.containerIssueText(state: "running", running: true, unhealthy: true), "unhealthy")
+        XCTAssertNil(SwitchboardFault.containerIssueText(state: "stopped", running: false, unhealthy: true))
+        XCTAssertNil(SwitchboardFault.containerIssueText(state: "running", running: true, unhealthy: false))
+        XCTAssertEqual(SwitchboardFault.containerIssueText(state: "unknown", running: false, unhealthy: true), "state unknown")
+        let withHealth = SwitchboardFault.detect(
+            engineRunning: true, engineInstalled: true, engineStopReason: nil, unsupportedVersion: nil,
+            containers: rows, clusters: [], containerError: nil, imageError: nil, unhealthyContainerIDs: ["c1", "c2"]
+        )
+        XCTAssertEqual(withHealth.map(\.name), ["c1", "c4"])
+        XCTAssertEqual(withHealth[0].reason, "unhealthy")
+        XCTAssertEqual(withHealth[0].primaryAction, .focusLogs(.container("c1")))
     }
     func testSwitchboardCommandParserAndNodeGuard() throws {
         let web = ContainerRow(id: "web-api", name: "web-api", image: "web:dev", state: "running", status: "", ports: "")
@@ -2083,6 +2094,31 @@ final class ArcaCoreTests {
                                           networks: [], files: files, remembered: [])
         XCTAssertNil(renamed.first { $0.name == "old" }?.project)
         XCTAssertNotNil(renamed.first { $0.name == "old" }?.fileProblem)
+        // A file read under `-p` keeps its own name apart, and a remembered file read under it shows as that stack.
+        XCTAssertEqual(blog.ownName, "blog")
+        let custom = try ComposeLoader.load(text: "services:\n  app: {image: ghost:5}\n", file: "/w/blog/compose.yaml", directory: "/w/blog",
+                                            projectName: "Custom", environment: [:], dotEnv: nil)
+        XCTAssertEqual([custom.name, custom.ownName], ["custom", "blog"])
+        let downCustom = ComposeStacks.build(containers: [], networks: [], files: ["/w/blog/compose.yaml": .loaded(custom)],
+                                             remembered: ["/w/blog/compose.yaml"])
+        XCTAssertEqual(downCustom.map(\.name), ["custom"])
+        XCTAssertEqual(downCustom.first?.isDown, true)
+        // The Up plan hashes the env files' text it is given, so an edited env file means a recreate.
+        let withEnv = try ComposeLoader.load(text: "services:\n  app: {image: x, env_file: app.env}\n", file: "/e/compose.yaml",
+                                             directory: "/e", projectName: nil, environment: [:], dotEnv: nil)
+        XCTAssertEqual(withEnv.service("app")?.envFiles, ["/e/app.env"])
+        let envHash = try ComposePlanner.runArguments(try XCTUnwrap(withEnv.service("app")), project: withEnv,
+                                                      envFileText: { _ in "A=1\n" }).hash
+        let envRows = [row("app", running: true, hash: envHash, networks: ["e_default"], project: "e", file: "/e/compose.yaml")]
+        let envStack = try XCTUnwrap(ComposeStacks.build(containers: envRows, networks: [], files: ["/e/compose.yaml": .loaded(withEnv)],
+                                                         remembered: []).first)
+        let envState = ComposeState(containers: envRows, networks: [NetworkRecord(name: "e_default", labels: [ComposeLabels.project: "e"])])
+        let sameEnv = try XCTUnwrap(ComposeStackPlan.compute(envStack, state: envState, presets: SizePreset.builtIn,
+                                                             envFileText: { $0 == "/e/app.env" ? "A=1\n" : nil }))
+        XCTAssertTrue(sameEnv.isUpToDate)
+        let editedEnv = try XCTUnwrap(ComposeStackPlan.compute(envStack, state: envState, presets: SizePreset.builtIn,
+                                                               envFileText: { $0 == "/e/app.env" ? "A=2\n" : nil }))
+        XCTAssertEqual(editedEnv.changedServices, ["app"])
         // A stack is a Switchboard resource: traced to its services and networks, closed when it's no longer listed.
         let trace = SwitchboardTrace.compute(origin: .stack("shop"), containers: rows, networks: networks, volumes: [], images: [],
                                              clusters: [], machines: [], builder: nil, dnsDomains: [], registries: [])
@@ -4309,6 +4345,38 @@ final class ArcaCoreTests {
         XCTAssertTrue(overview.machinesAndNodes.selectableItems.isEmpty)
         XCTAssertNil(overview.wholeCategoryArguments(for: .machinesAndNodes))
         XCTAssertNil(overview.selectedDeleteArguments(in: .machinesAndNodes, selectedIDs: ["dev-k8s-worker-1", "ubuntu-dev"]))
+
+        // A machine's disk lives in `<appRoot>/plugin-state/machine-apiserver/machines/<name>`; while it runs, its container bundle is `<name>-<6 hex>`.
+        XCTAssertEqual(DiskOverview.machineName(ofBundle: "ubuntu-dev-3f9a1c"), "ubuntu-dev")
+        XCTAssertNil(DiskOverview.machineName(ofBundle: "ubuntu-dev"))
+        XCTAssertNil(DiskOverview.machineName(ofBundle: "vm-a1b2c3d4"))
+        XCTAssertNil(DiskOverview.machineName(ofBundle: "web-3F9A1C"))
+        let machineDisks = DiskOverview.build(
+            diskUsage: nil, containers: [], volumes: [], images: [], clusters: [],
+            machines: [MachineRecord(name: "ubuntu-dev", state: "running"), MachineRecord(name: "arm", state: "stopped")],
+            builder: nil, bundleSizes: ["ubuntu-dev-3f9a1c": 200_000_000, "other-bundle": 5_000_000],
+            machineSizes: ["ubuntu-dev": 6_000_000_000, "arm": 1_000_000_000, "unlisted": 300_000_000]
+        )
+        let machineItems = Dictionary(uniqueKeysWithValues: machineDisks.machinesAndNodes.items.map { ($0.id, $0) })
+        XCTAssertEqual(Set(machineItems.keys), ["ubuntu-dev", "arm", "unlisted", "other-bundle"])
+        XCTAssertEqual(machineItems["ubuntu-dev"]?.bytes, 6_200_000_000)
+        XCTAssertEqual(machineItems["ubuntu-dev"]?.state, .protected("Linux machine · running"))
+        XCTAssertEqual(machineItems["arm"]?.bytes, 1_000_000_000)
+        XCTAssertEqual(machineItems["unlisted"]?.state, .protected("Linux machine"))
+        XCTAssertEqual(machineDisks.machinesAndNodes.totalBytes, 7_505_000_000)
+        XCTAssertEqual(machineDisks.machinesAndNodes.items.first?.id, "ubuntu-dev")
+        // The scanner reads both folders.
+        let scanRoot = FileManager.default.temporaryDirectory.appendingPathComponent("arca-scan-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: scanRoot) }
+        for folder in ["containers/web", "\(DiskStorageScanner.machinesPath)/ubuntu-dev", "machines/stray"] {
+            let dir = scanRoot.appendingPathComponent(folder)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data(repeating: 1, count: 64 * 1024).write(to: dir.appendingPathComponent("disk.img"))
+        }
+        let machineScan = DiskStorageScanner.scan(appRoot: scanRoot.path)
+        XCTAssertEqual(Array(machineScan.bundleSizes.keys), ["web"])
+        XCTAssertEqual(Array(machineScan.machineSizes.keys), ["ubuntu-dev"])
+        XCTAssertTrue((machineScan.machineSizes["ubuntu-dev"] ?? 0) >= 64 * 1024)
 
         // Overall totals: total = all 5 categories; reclaimable = images + volumes + stopped user containers (NOT builder, NOT nodes/VMs).
         XCTAssertEqual(overview.totalBytes, 2_600_000_000 + 1_840_000_000 + 490_000_000 + 1_800_000_000 + 950_000_000)

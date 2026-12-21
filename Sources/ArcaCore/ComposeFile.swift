@@ -191,6 +191,8 @@ public enum ComposeInterpolation {
 /// One compose project read from a file, with names already resolved (see `ComposeNames`).
 public struct ComposeProject: Equatable, Sendable {
     public var name: String
+    /// The name the file gives itself (`COMPOSE_PROJECT_NAME`, `name:`, or the folder): `name` when no `-p` was given.
+    public var ownName: String
     /// The folder relative paths resolve against.
     public var directory: String
     /// The compose file's absolute path.
@@ -383,7 +385,8 @@ public enum ComposeLoader {
         // Project name, in docker compose's order: -p, then COMPOSE_PROJECT_NAME (environment or .env), then `name:`,
         // then the folder.
         let folderName = URL(fileURLWithPath: directory).lastPathComponent
-        let rawName = projectName ?? variables["COMPOSE_PROJECT_NAME"].flatMap { $0.isEmpty ? nil : $0 } ?? root["name"]?.string ?? folderName
+        let ownRawName = variables["COMPOSE_PROJECT_NAME"].flatMap { $0.isEmpty ? nil : $0 } ?? root["name"]?.string ?? folderName
+        let rawName = projectName ?? ownRawName
         let name = ComposeNames.project(rawName)
         guard ComposeNames.isValidProject(name) else {
             throw ArcaError.message("“\(rawName)” gives no usable project name; pass -p NAME.")
@@ -729,8 +732,8 @@ public enum ComposeLoader {
                                         + "(letters, digits, _ . -, up to 63); set container_name: or a shorter -p.")
             }
         }
-        return ComposeProject(name: name, directory: directory, file: file, services: services, networks: networks, volumes: volumes,
-                              secrets: secrets, warnings: warnings)
+        return ComposeProject(name: name, ownName: ComposeNames.project(ownRawName), directory: directory, file: file,
+                              services: services, networks: networks, volumes: volumes, secrets: secrets, warnings: warnings)
     }
 
     // MARK: Field readers

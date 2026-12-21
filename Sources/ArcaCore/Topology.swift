@@ -2,18 +2,16 @@ import Foundation
 
 /// Pure, deterministic container topology backing Arca's agent context JSON export (`arca.context.v1`).
 public struct TopologyGraph: Hashable, Sendable {
+    /// An agent's claim on a container, from its `arca.actor` / `arca.agent` / `arca.session` / `arca.ttl` labels.
     private struct Lease: Hashable, Sendable {
         var agentName: String
         var session: String
-        var takenOver: Bool
-        var snapshotReference: String?
     }
 
     private struct Workload: Hashable, Sendable {
         var container: ContainerRow
         var lease: Lease?
         var accessibilityID: String { "node.\(container.name)" }
-        var isTakenOver: Bool { lease?.takenOver == true }
     }
 
     private enum ResourceKind: String, Hashable, Sendable {
@@ -56,10 +54,7 @@ public struct TopologyGraph: Hashable, Sendable {
     private var resources: [Resource]
     private var edges: [Edge]
 
-    public static func build(containers: [ContainerRow],
-                             markedAgentIDs: Set<String> = [],
-                             takenOverIDs: Set<String> = [],
-                             snapshots: [String: String] = [:]) -> TopologyGraph {
+    public static func build(containers: [ContainerRow]) -> TopologyGraph {
         let sorted = containers.sorted {
             if $0.running != $1.running { return $0.running }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
@@ -73,8 +68,7 @@ public struct TopologyGraph: Hashable, Sendable {
         var mountMap: [String: (name: String, containers: [String], rw: Bool)] = [:]
 
         for container in sorted {
-            let lease = detectLease(for: container, markedAgentIDs: markedAgentIDs,
-                                    takenOverIDs: takenOverIDs, snapshots: snapshots)
+            let lease = detectLease(for: container)
             workloads.append(Workload(container: container, lease: lease))
 
             for port in container.portMappings {
@@ -154,13 +148,7 @@ public struct TopologyGraph: Hashable, Sendable {
                 ]
             ]
             if let lease = node.lease {
-                var leaseObj: [String: Any] = [
-                    "agent": lease.agentName,
-                    "session": lease.session,
-                    "takenOver": lease.takenOver
-                ]
-                if let snap = lease.snapshotReference { leaseObj["snapshot"] = snap }
-                containerObj["lease"] = leaseObj
+                containerObj["lease"] = ["agent": lease.agentName, "session": lease.session]
             }
             if let recentLogs, !recentLogs.isEmpty {
                 let tail = recentLogs.split(whereSeparator: \.isNewline).suffix(40).map(String.init)
@@ -175,7 +163,6 @@ public struct TopologyGraph: Hashable, Sendable {
                     "image": node.container.image,
                     "state": node.container.state,
                     "actor": node.lease != nil ? "agent" : "human",
-                    "takenOver": node.isTakenOver,
                     "accessibilityId": node.accessibilityID
                 ] as [String: Any]
             }
@@ -225,29 +212,16 @@ public struct TopologyGraph: Hashable, Sendable {
         return true
     }
 
-    private static func detectLease(for container: ContainerRow, markedAgentIDs: Set<String>,
-                                    takenOverIDs: Set<String>, snapshots: [String: String]) -> Lease? {
+    private static func detectLease(for container: ContainerRow) -> Lease? {
         let labels = container.details?.labels ?? [:]
         let actor = labels["arca.actor"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if actor == "human" && !markedAgentIDs.contains(container.id) { return nil }
+        if actor == "human" { return nil }
 
         let explicitAgent = labels["arca.agent"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let explicitSession = labels["arca.session"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hasTTL = hasPositiveDuration(labels["arca.ttl"])
 
-        let agentName: String
-        if actor == "agent" || !explicitAgent.isEmpty || hasTTL {
-            agentName = explicitAgent.isEmpty ? "agent" : explicitAgent
-        } else if markedAgentIDs.contains(container.id) {
-            agentName = "agent"
-        } else {
-            return nil
-        }
-        return Lease(
-            agentName: agentName,
-            session: explicitSession,
-            takenOver: takenOverIDs.contains(container.id),
-            snapshotReference: snapshots[container.id]
-        )
+        guard actor == "agent" || !explicitAgent.isEmpty || hasTTL else { return nil }
+        return Lease(agentName: explicitAgent.isEmpty ? "agent" : explicitAgent, session: explicitSession)
     }
 }

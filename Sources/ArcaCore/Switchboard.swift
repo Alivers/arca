@@ -1224,6 +1224,14 @@ public struct SwitchboardFault: Identifiable, Equatable, Sendable {
         isFaultedState(state) ? "state unknown" : nil
     }
 
+    /// Cause text for a container's issue: a faulted runtime state, or a running container whose compose healthcheck
+    /// fails (`unhealthy`). Nil when the container has no issue. The `Issues` filter, the header count and the rows all
+    /// go by this one rule.
+    public static func containerIssueText(state: String, running: Bool, unhealthy: Bool) -> String? {
+        if let cause = containerCauseText(state: state) { return cause }
+        return running && unhealthy ? "unhealthy" : nil
+    }
+
     public static func detect(
         engineRunning: Bool,
         engineInstalled: Bool,
@@ -1232,7 +1240,8 @@ public struct SwitchboardFault: Identifiable, Equatable, Sendable {
         containers: [ContainerRow],
         clusters: [ClusterRecord],
         containerError: String?,
-        imageError: String?
+        imageError: String?,
+        unhealthyContainerIDs: Set<String> = []
     ) -> [SwitchboardFault] {
         var faults: [SwitchboardFault] = []
 
@@ -1275,7 +1284,8 @@ public struct SwitchboardFault: Identifiable, Equatable, Sendable {
         }
 
         for ctr in containers {
-            guard let cause = containerCauseText(state: ctr.state) else { continue }
+            guard let cause = containerIssueText(state: ctr.state, running: ctr.running,
+                                                 unhealthy: unhealthyContainerIDs.contains(ctr.id)) else { continue }
             let target = SwitchboardResourceID.container(ctr.id)
             faults.append(SwitchboardFault(
                 id: "ctr-\(ctr.id)",

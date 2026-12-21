@@ -27,7 +27,7 @@ struct SwitchboardColumnsView: View {
                         column: .containers,
                         label: "01 · Containers (\(store.containers.count))",
                         expandSymbol: "chevron.right.2",
-                        hasFault: store.containers.contains { SwitchboardFault.containerCauseText(state: $0.state) != nil }
+                        hasFault: store.containers.contains { store.containerIssueText($0) != nil }
                     )
                         .frame(width: railWidth)
                 } else {
@@ -306,7 +306,7 @@ private struct NetworksContainersColumn: View {
     private var visibleStacks: [ComposeStack] {
         let all = store.engine.isRunning ? store.composeStacks : []
         if store.containerFilter == .all { return all }
-        return all.filter { stack in stack.containers.contains { StackRailSection.matches($0, filter: store.containerFilter) } }
+        return all.filter { stack in stack.containers.contains { store.containerMatches($0, filter: store.containerFilter) } }
     }
 
     private func filteredContainers(on networkName: String) -> [ContainerRow] {
@@ -314,12 +314,7 @@ private struct NetworksContainersColumn: View {
     }
 
     private func matchesFilter(_ c: ContainerRow) -> Bool {
-        switch store.containerFilter {
-        case .all: true
-        case .up: c.running
-        case .issues: SwitchboardFault.containerCauseText(state: c.state) != nil
-        case .ports: !c.portMappings.isEmpty
-        }
+        store.containerMatches(c, filter: store.containerFilter)
     }
 }
 
@@ -403,12 +398,7 @@ private struct NetworkRailSection: View {
     }
 
     private func matchesFilter(_ c: ContainerRow) -> Bool {
-        switch store.containerFilter {
-        case .all: true
-        case .up: c.running
-        case .issues: SwitchboardFault.containerCauseText(state: c.state) != nil
-        case .ports: !c.portMappings.isEmpty
-        }
+        store.containerMatches(c, filter: store.containerFilter)
     }
 }
 
