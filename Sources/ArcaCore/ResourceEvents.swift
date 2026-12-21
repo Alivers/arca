@@ -155,7 +155,7 @@ public struct ResourceEvent: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Pure, cross-platform event detector fed from the existing container list refresh and 10 s stats batches.
+/// Pure, cross-platform event detector fed from the existing container list refresh and a stats batch every 10 s.
 /// Detects starts/restarts (`startedDate` changes and cumulative counter resets), exits (with or without XPC exit code),
 /// memory-at-limit episodes (`>= 95%` of limit), and CPU spike episodes (normalized CPU `>= 90%` sustained `>= 30 s`).
 public struct ResourceEventDetector: Sendable {
@@ -350,7 +350,7 @@ public struct ResourceEventDetector: Sendable {
         return closedEpisodes + [ResourceEvent(containerID: containerID, timestamp: exitedAt, kind: .exited, exitCode: exitCode)]
     }
 
-    /// Processes one 10 s stats batch alongside container/node resource limits.
+    /// Processes one stats batch (one every 10 s) alongside container/node resource limits.
     /// Emits counter-reset restarts, memory-at-limit episodes, and sustained CPU spike episodes.
     public mutating func ingestStats(
         _ rows: [ContainerStats],

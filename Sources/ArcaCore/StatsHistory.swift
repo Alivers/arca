@@ -1,36 +1,45 @@
 import Foundation
 
-/// How long Arca retains persisted per-container statistics history.
-public enum StatsRetention: String, CaseIterable, Identifiable, Codable, Sendable {
-    case off = "off"
-    case oneDay = "1d"
-    case sevenDays = "7d"
-    case thirtyDays = "30d"
+/// How long Arca keeps persisted per-container statistics history: a number of days (Settings → Stats history →
+/// Delete after), or off. Stored in the defaults as `off` or `<days>d` (`7d`, the default).
+public struct StatsRetention: RawRepresentable, Hashable, Codable, Sendable {
+    /// Days of history kept; 0 is off.
+    public let days: Int
 
-    public var id: String { rawValue }
+    /// The days Settings accepts.
+    public static let dayRange = 1...365
+
+    public init(days: Int) {
+        self.days = days <= 0 ? 0 : min(days, Self.dayRange.upperBound)
+    }
+
+    public static let off = StatsRetention(days: 0)
+    public static let oneDay = StatsRetention(days: 1)
+    public static let sevenDays = StatsRetention(days: 7)
+    public static let thirtyDays = StatsRetention(days: 30)
+
+    public var rawValue: String { days == 0 ? "off" : "\(days)d" }
+
+    /// `off` or `<days>d` with days in `dayRange`; anything else is nil.
+    public init?(rawValue: String) {
+        let text = rawValue.trimmingCharacters(in: .whitespaces).lowercased()
+        if text == "off" { self = .off; return }
+        guard text.hasSuffix("d"), let days = Int(text.dropLast()), Self.dayRange.contains(days) else { return nil }
+        self.init(days: days)
+    }
 
     public var label: String {
-        switch self {
-        case .off: "Off"
-        case .oneDay: "1 day"
-        case .sevenDays: "7 days"
-        case .thirtyDays: "30 days"
+        switch days {
+        case 0: "Off"
+        case 1: "1 day"
+        default: "\(days) days"
         }
     }
 
-    public var days: Int {
-        switch self {
-        case .off: 0
-        case .oneDay: 1
-        case .sevenDays: 7
-        case .thirtyDays: 30
-        }
-    }
+    public var isEnabled: Bool { days > 0 }
 
-    public var isEnabled: Bool { self != .off }
-
-    /// Raw 10 s samples are kept for the last 24 hours (so `arca stats` percentiles over a day are exact, ~0.9 MB per
-    /// container-week in total, measured by the 7-day probe); 1-minute buckets for 24 h; 5-minute buckets for the retention period.
+    /// Raw 1 s samples are kept for the last 24 hours (so `arca stats` percentiles over a day are exact; about 5.7 MB per container with a week of history in all, measured by the 7-day probe);
+    /// 1-minute buckets for 24 h; 5-minute buckets for the retention period.
     public static let rawRetentionSeconds: TimeInterval = 86_400
 
     /// 1-minute rollup buckets are kept for the last 24 hours before rolling up into 5-minute buckets.
@@ -122,10 +131,11 @@ public enum StatsTimeRange: String, CaseIterable, Identifiable, Sendable {
     /// Minimum interval between consecutive samples that counts as a gap and breaks the chart line.
     public var gapThresholdSeconds: TimeInterval {
         switch self {
-        // Live seeds from trailing 10 s history samples before appending ~1.5 s samples, so 25 s avoids false breaks on seed.
+        // Live seeds from trailing history samples before appending ~1.5 s samples; 25 s also bridges older 10 s history.
         case .live: 25
-        // Raw history samples every 10 s (active and menu-bar background), so 45 s stays continuous while real stops break.
-        case .oneHour: 45
+        // Raw history samples every 1 s (10 s while Arca reads `container stats`), shown in 10 s buckets, so 30 s stays
+        // continuous while real stops break.
+        case .oneHour: 30
         case .sixHours: 180
         case .twentyFourHours: 750
         case .sevenDays: 4_500
@@ -164,11 +174,44 @@ public enum StatsTimeRange: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Identifies independent stats consumers so delta trackers (e.g. 10 s history vs ~1.5 s Live) never disturb each other's baselines.
+/// CPU of the 1 s samples between two 10 s batches, so sparklines, CPU spikes and alerts see the average of those
+/// seconds (as with 10 s sampling) rather than whichever single second the batch landed on.
+public struct StatsCPUWindow: Equatable, Sendable {
+    private var sums: [String: (total: Double, count: Int)] = [:]
+
+    public init() {}
+
+    public static func == (lhs: StatsCPUWindow, rhs: StatsCPUWindow) -> Bool {
+        lhs.sums.mapValues(\.total) == rhs.sums.mapValues(\.total) && lhs.sums.mapValues(\.count) == rhs.sums.mapValues(\.count)
+    }
+
+    /// Adds one tick's CPU readings (rows without one add nothing).
+    public mutating func add(_ rows: [ContainerStats]) {
+        for row in rows {
+            guard let cpu = row.cpuUtilization else { continue }
+            let old = sums[row.id] ?? (0, 0)
+            sums[row.id] = (old.total + cpu, old.count + 1)
+        }
+    }
+
+    /// `rows` with each CPU replaced by the average of the readings added since the last call, then starts over.
+    /// A container with no reading in the window keeps the row's own (nil) value.
+    public mutating func averaged(_ rows: [ContainerStats]) -> [ContainerStats] {
+        defer { sums = [:] }
+        return rows.map { row in
+            guard let sum = sums[row.id], sum.count > 0 else { return row }
+            var out = row
+            out.cpuUtilization = sum.total / Double(sum.count)
+            return out
+        }
+    }
+}
+
+/// Identifies independent stats consumers so delta trackers (1 s history vs ~1.5 s Live) never disturb each other's baselines.
 public enum StatsConsumer: String, Hashable, Sendable {
     case history
     case live
-    /// `arca stats --record`: the containers Arca samples every 1–9 s.
+    /// `arca stats --record`: the containers Arca samples faster than its sampling interval for a while.
     case record
 }
 
@@ -500,13 +543,66 @@ public struct CLIStatsSource: StatsSource, Sendable {
 
 /// Pure algorithms and policy for stats history: cadence, rate derivation, 1-minute bucketing, downsampling, gap segmentation, axis ticks, and formatting.
 public enum StatsHistory {
-    /// Decoupled background and active sampling interval (10 s raw tier for 24 h, then 1-minute / 5-minute rollups).
-    public static let sampleIntervalSeconds: TimeInterval = 10
+    /// Default background and active sampling interval (raw tier for 24 h, then 1-minute / 5-minute rollups); Settings →
+    /// Stats history → Sample every sets another (`sampleIntervalRange`). Ticks start just after whole seconds: the raw
+    /// table keeps one sample per container per (rounded) second.
+    public static let sampleIntervalSeconds: TimeInterval = 1
+
+    /// The whole seconds Settings accepts. Ten at most: sparklines, events and alerts take a batch every 10 s, the 1H
+    /// chart breaks its line at 30 s, and a raw row counts at most 10 s.
+    public static let sampleIntervalRange = 1...10
+
+    /// Defaults key (Arca's domain, also read by `arca stats --record`) of the sampling interval in whole seconds.
+    public static let sampleIntervalKey = "statsSampleInterval"
+
+    /// The stored interval clamped to `sampleIntervalRange`; the default when unset or not a number.
+    public static func configuredInterval(_ stored: Any?) -> Int {
+        let value = (stored as? Int) ?? (stored as? String).flatMap { Int($0) } ?? Int(sampleIntervalSeconds)
+        return min(max(value, sampleIntervalRange.lowerBound), sampleIntervalRange.upperBound)
+    }
+
+    /// Sampling interval while stats come from `container stats` (the XPC read failed): each read starts a process
+    /// that takes a second or two, so it runs at the old 10 s pace. Also the pace while there is nothing to store each
+    /// second (history off, or nothing to sample), so an idle Arca doesn't wake every second.
+    public static let fallbackSampleIntervalSeconds: TimeInterval = 10
+
+    /// The stats loop's interval: the configured one (1 s by default) only while the XPC read works, the history is on
+    /// and there is something to sample; otherwise 10 s (sparklines, rates, events and alerts only take a batch every
+    /// 10 s anyway).
+    public static func sampleInterval(usingCLI: Bool, retention: StatsRetention, sampling: Bool,
+                                      configured: Int = Int(sampleIntervalSeconds)) -> TimeInterval {
+        usingCLI || !retention.isEnabled || !sampling ? fallbackSampleIntervalSeconds
+            : TimeInterval(min(max(configured, sampleIntervalRange.lowerBound), sampleIntervalRange.upperBound))
+    }
+
+    /// Row sparklines, network rates, resource events and alerts take one batch per this many seconds, as before
+    /// 1 s sampling, so their windows, thresholds and main-thread work stay the same.
+    public static let derivedIntervalSeconds: TimeInterval = 10
+
+    /// The widest spacing of raw samples a raw row counts as covered (the fallback pace, and all history recorded
+    /// before 1 s sampling).
+    public static let maxRawSpacingSeconds: TimeInterval = 10
+
+    /// The next tick after `now` for a loop running every `interval` seconds: just past a whole second, so stamps never
+    /// round onto the second of the previous sample.
+    public static func nextTick(after now: Date, interval: TimeInterval) -> Date {
+        Date(timeIntervalSince1970: (now.timeIntervalSince1970 + max(1, interval)).rounded(.down) + 0.02)
+    }
+
+    /// Whether the derived (10 s) work is due: none ran yet, or `derivedIntervalSeconds` passed. Batches are stamped
+    /// after the read, so there is slack: half a second below the 10 s pace (so with Sample every at 3 s the derived
+    /// work runs every 12 s, not every 9), and half the interval at it (`container stats` takes a second or two, give or
+    /// take, and a fixed small slack would skip every batch that came back a little sooner than the last one).
+    public static func derivedDue(last: Date?, now: Date, interval: TimeInterval = sampleIntervalSeconds) -> Bool {
+        guard let last else { return true }
+        let slack = interval >= derivedIntervalSeconds ? interval / 2 : min(0.5, interval / 2)
+        return now.timeIntervalSince(last) >= derivedIntervalSeconds - slack
+    }
 
     /// Maximum interval between consecutive raw samples across which a cumulative byte counter delta is converted to a rate.
     public static let defaultMaxRateGap: TimeInterval = 60
 
-    /// Whether a 10 s collection tick should run.
+    /// Whether a collection tick should run.
     /// Runs whenever the engine is running and Arca is active (for sparklines + history), or in menu-bar background mode when retention is enabled.
     public static func shouldSample(
         engineRunning: Bool,

@@ -769,11 +769,16 @@ private struct PathField: View {
     }
 }
 
-/// Settings → Stats history: retention period (Off / 1 day / 7 days / 30 days) and Clear stats history.
+/// Settings → Stats history: on/off, Delete after N days, Sample every N seconds, and Clear stats history.
 private struct StatsHistorySection: View {
     @Environment(Store.self) private var store
     @AppStorage(Preference.statsRetention) private var retentionRaw = StatsRetention.sevenDays.rawValue
+    @AppStorage(StatsHistory.sampleIntervalKey) private var intervalSeconds = Int(StatsHistory.sampleIntervalSeconds)
     @ViewState<StatsStorageSummary> private var storageSummary = StatsStorageSummary()
+    @ViewState<String> private var daysText = ""
+    @ViewState<String> private var intervalText = ""
+    /// The days to keep when history is turned on again.
+    @ViewState<Int> private var lastDays = StatsRetention.sevenDays.days
 
     /// ` (1.2 MB, 9 containers)`, or nothing when no history is stored.
     private var savedAmount: String {
@@ -789,25 +794,56 @@ private struct StatsHistorySection: View {
         StatsRetention(rawValue: retentionRaw) ?? .sevenDays
     }
 
+    private var typedDays: Int? {
+        Int(daysText.trimmingCharacters(in: .whitespaces)).flatMap { StatsRetention.dayRange.contains($0) ? $0 : nil }
+    }
+
+    private var typedInterval: Int? {
+        Int(intervalText.trimmingCharacters(in: .whitespaces)).flatMap { StatsHistory.sampleIntervalRange.contains($0) ? $0 : nil }
+    }
+
+    private var footer: String {
+        let every = StatsHistory.configuredInterval(intervalSeconds)
+        let pace = every == 1 ? "every second" : "every \(every) seconds"
+        return "Sampled \(pace) while Arca is running (including in menu-bar background mode). Keeps those samples and "
+            + "1-minute buckets for 24 hours (1-second samples take about 5 MB a day per running container), then "
+            + "5-minute buckets until they are deleted. arca stats CONTAINER --record 1s samples a container more "
+            + "often for a while. The arca stats and arca usage commands read the history in Terminal."
+    }
+
     var body: some View {
-        SBFormSection(
-            title: "Stats history",
-            footer: "Sampled every 10 s while Arca is running (including in menu-bar background mode). Keeps 10 s samples and 1-minute buckets for 24 hours, and 5-minute buckets for the retention period. The arca stats and arca usage commands read it in Terminal."
-        ) {
+        SBFormSection(title: "Stats history", footer: footer) {
             HStack {
                 Text("Keep stats history").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
                 Spacer()
-                SBSegmentedGroup(spacing: 1) {
-                    ForEach(StatsRetention.allCases) { option in
-                        SBSegmentButton(label: option.label, active: retention == option) {
-                            if option == .off && retention != .off {
-                                confirmTurnOff = true
-                            } else if option != retention {
-                                retentionRaw = option.rawValue
-                                store.setStatsRetention(option)
-                            }
-                        }
+                Toggle("", isOn: Binding(get: { retention.isEnabled }, set: { on in
+                    if on {
+                        let kept = StatsRetention(days: typedDays ?? lastDays)
+                        retentionRaw = kept.rawValue
+                        store.setStatsRetention(kept)
+                    } else if retention.isEnabled {
+                        confirmTurnOff = true
                     }
+                }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+            SBFormRow("Delete after") {
+                numberField(text: $daysText, unit: "days", valid: typedDays != nil,
+                            hint: "\(StatsRetention.dayRange.lowerBound) to \(StatsRetention.dayRange.upperBound)") {
+                    guard let days = typedDays else { return }
+                    lastDays = days
+                    guard retention.isEnabled, days != retention.days else { return }
+                    let kept = StatsRetention(days: days)
+                    retentionRaw = kept.rawValue
+                    store.setStatsRetention(kept)
+                }
+                .disabled(!retention.isEnabled)
+            }
+            SBFormRow("Sample every") {
+                numberField(text: $intervalText, unit: "seconds", valid: typedInterval != nil,
+                            hint: "\(StatsHistory.sampleIntervalRange.lowerBound) to \(StatsHistory.sampleIntervalRange.upperBound)") {
+                    guard let seconds = typedInterval, seconds != intervalSeconds else { return }
+                    intervalSeconds = seconds
                 }
             }
             Rectangle().fill(Color.sbHairline).frame(height: 1)
@@ -822,6 +858,11 @@ private struct StatsHistorySection: View {
                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                 .disabled(clearing || storageSummary.isEmpty)
             }
+        }
+        .onAppear {
+            if retention.isEnabled { lastDays = retention.days }
+            daysText = String(lastDays)
+            intervalText = String(StatsHistory.configuredInterval(intervalSeconds))
         }
         .task(id: store.statsHistoryRevision) {
             storageSummary = await store.statsStorageSummary()
@@ -849,6 +890,22 @@ private struct StatsHistorySection: View {
             }
         } message: {
             Text("Deletes the saved history of every container and cluster node\(savedAmount).")
+        }
+    }
+}
+
+extension StatsHistorySection {
+    /// A short number field with its unit; the value applies on Return or when the field loses focus, so typing "30"
+    /// never applies "3" on the way. Out of range shows the range instead of the unit.
+    fileprivate func numberField(text: Binding<String>, unit: String, valid: Bool, hint: String,
+                                 apply: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            SBFormTextField("", text: text, monospaced: true, onCommit: apply)
+                .frame(width: 64)
+            Text(valid ? unit : "\(unit): \(hint)")
+                .font(SBFont.secondary)
+                .foregroundStyle(valid ? Color.sbInk2 : Color.sbBad)
+            Spacer()
         }
     }
 }

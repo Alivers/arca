@@ -347,11 +347,13 @@ struct SBFormTextField: View {
     let prompt: String
     @Binding var text: String
     var monospaced: Bool = false
+    /// Called on Return and when the field loses focus (for values that only apply once typed out).
+    var onCommit: (() -> Void)?
     @FocusState private var isFocused: Bool
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(_ prompt: String, text: Binding<String>, monospaced: Bool = false) {
-        self.prompt = prompt; self._text = text; self.monospaced = monospaced
+    init(_ prompt: String, text: Binding<String>, monospaced: Bool = false, onCommit: (() -> Void)? = nil) {
+        self.prompt = prompt; self._text = text; self.monospaced = monospaced; self.onCommit = onCommit
     }
 
     var body: some View {
@@ -361,6 +363,10 @@ struct SBFormTextField: View {
             .font(monospaced ? SBFont.mono : SBFont.body)
             .foregroundStyle(Color.sbInk)
             .focused($isFocused)
+            .onSubmit { onCommit?() }
+            .onChange(of: isFocused) { _, focused in
+                if !focused { onCommit?() }
+            }
             .padding(.horizontal, 8)
             .frame(height: 27)
             .frame(maxWidth: .infinity)

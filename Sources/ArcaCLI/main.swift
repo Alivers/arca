@@ -429,7 +429,7 @@ func openHistory() -> StatsHistoryReader {
     return reader
 }
 
-/// Where averaged rows end and 10-second samples begin, for the notes under the output.
+/// Where averaged rows end and raw samples begin, for the notes under the output.
 func averagesNote(_ rows: [StatsRow]) -> String? {
     guard let coarse = rows.filter({ $0.tier != .raw }).map(\.tier).max() else { return nil }
     let label = coarse == .fiveMinute ? "1-minute and 5-minute averages" : "1-minute averages"
@@ -602,6 +602,16 @@ func recordStats(_ options: StatsOptions) async -> Never {
     let now = Date()
     let before = read()
     let ids = options.containers
+    // Settings → Stats history → Sample every: a recording only makes sense below it.
+    let every = StatsHistory.configuredInterval(defaults.object(forKey: StatsHistory.sampleIntervalKey))
+    if let interval = options.record, interval >= every {
+        if every == 1 {
+            say("Arca already samples every container every second (Settings → Stats history → Sample every), so there is nothing to record. "
+                + "arca stats \(ids.joined(separator: " ")) --since 10m --format csv reads the samples.")
+            exit(0)
+        }
+        fail("Arca already samples every \(every)s (Settings → Stats history → Sample every); --record takes 1s to \(every - 1)s.")
+    }
     let requested = options.record.map { StatsRecordings.requests(ids, interval: $0, duration: options.watchFor, now: now) } ?? []
     if options.recordOff {
         let ending = StatsRecordings.active(before, now: now).filter { ids.isEmpty || ids.contains($0.containerID) }
@@ -631,7 +641,7 @@ func recordStats(_ options: StatsOptions) async -> Never {
     }
     if options.recordOff {
         let names = ids.isEmpty ? "every recording" : ids.joined(separator: ", ")
-        say(ack == nil ? "ended \(names) (Arca isn't running, so nothing was recording)." : "ended \(names); Arca samples every 10 s again.")
+        say(ack == nil ? "ended \(names) (Arca isn't running, so nothing was recording)." : "ended \(names); Arca samples every \(every)s again.")
         exit(0)
     }
     guard let ack, ack.problem == nil else {

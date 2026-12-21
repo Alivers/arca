@@ -3,9 +3,10 @@ import Foundation
 // `arca stats CONTAINER… --record 1s --for 6h`: the CLI can't sample on its own once it exits, so it asks the app.
 // The request is a shared preference in Arca's defaults domain; the CLI posts a distributed notification, the app
 // re-reads the list, starts sampling those containers every `interval` seconds into its stats history (instead of
-// every 10 s), and answers with an acknowledgement the CLI waits for. Recordings end by themselves at `until`.
+// at its sampling interval, Settings → Stats history → Sample every), and answers with an acknowledgement the CLI
+// waits for. Recordings end by themselves at `until`. With the default 1 s interval there is nothing to record.
 
-/// One container sampled more often than every 10 s until `until`.
+/// One container sampled more often than Arca's sampling interval until `until`.
 public struct StatsRecording: Codable, Equatable, Sendable {
     public var containerID: String
     /// Seconds between samples (1…9).
@@ -37,7 +38,8 @@ public enum StatsRecordings {
     public static let ackKey = "statsRecordingsAck"
     /// Distributed notification the CLI posts after changing `key`; its object is the token the ack repeats.
     public static let notification = "dev.local.arca.statsRecordings"
-    /// Sample intervals `--record` takes: anything from 10 s on is what the app does anyway.
+    /// Sample intervals `--record` takes; only those below the sampling interval set in Arca do anything (the
+    /// interval is at most 10 s).
     public static let intervals = 1...9
     public static let defaultDuration: TimeInterval = 3600
     /// Raw samples are kept for 24 hours, so a longer recording would only feed the 1-minute averages.
@@ -79,10 +81,11 @@ public enum StatsRecordings {
         return active(recordings, now: now).filter { !ids.contains($0.containerID) }
     }
 
-    /// The interval each recorded container is sampled at (the shortest, if it is listed twice).
-    public static func intervals(_ recordings: [StatsRecording], now: Date) -> [String: Int] {
+    /// The interval each recorded container is sampled at (the shortest, if it is listed twice). Recordings at or
+    /// above `below` (the sampling interval set in Arca, which may have changed since) are left out.
+    public static func intervals(_ recordings: [StatsRecording], now: Date, below: Int = 10) -> [String: Int] {
         var out: [String: Int] = [:]
-        for recording in active(recordings, now: now) {
+        for recording in active(recordings, now: now) where recording.interval < below {
             out[recording.containerID] = min(out[recording.containerID] ?? Int.max, max(intervals.lowerBound, recording.interval))
         }
         return out
@@ -95,6 +98,14 @@ public enum StatsRecordings {
             guard let last = lastSampled[id] else { return true }
             return now.timeIntervalSince(last) >= Double(intervals[id]!) - 0.1
         }
+    }
+
+    /// The containers the main loop (every `every` seconds) leaves to the recording loop: recorded ones that loop
+    /// sampled within the last `every` seconds. A recorded container whose fast reads fail (or haven't started yet)
+    /// stays in the main loop's samples, so the history has no gap while a recording can't read.
+    public static func leftToRecording(_ intervals: [String: Int], lastSampled: [String: Date], now: Date,
+                                       every: TimeInterval = 10) -> Set<String> {
+        Set(intervals.keys.filter { id in lastSampled[id].map { now.timeIntervalSince($0) <= every } ?? false })
     }
 
     /// `--record` and `--for` for the containers named.

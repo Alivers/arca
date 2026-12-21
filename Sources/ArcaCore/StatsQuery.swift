@@ -4,7 +4,7 @@ import Foundation
 // rows Arca's stats history keeps. Reading the database lives in `StatsHistoryReader`; everything here runs on
 // Linux too, so it is covered by ArcaChecks.
 
-/// Which stored tier a row comes from: raw 10 s samples (24 h), 1-minute buckets (24 h) or 5-minute buckets
+/// Which stored tier a row comes from: raw 1 s samples (24 h), 1-minute buckets (24 h) or 5-minute buckets
 /// (the rest of the retention).
 public enum StatsTier: Int, Comparable, Sendable, CaseIterable {
     case raw = 0, minute, fiveMinute
@@ -19,7 +19,7 @@ public enum StatsTier: Int, Comparable, Sendable, CaseIterable {
 
     public var label: String {
         switch self {
-        case .raw: "10-second samples"
+        case .raw: "raw samples"
         case .minute: "1-minute averages"
         case .fiveMinute: "5-minute averages"
         }
@@ -34,8 +34,9 @@ public struct StatsRow: Equatable, Sendable {
     /// Seconds the row covers.
     public var seconds: Int
     public var samples: Int
-    /// Seconds of samples behind the row, the weight of its averages and percentiles: a 1-second sample (from
-    /// `arca stats --record 1s`) counts a tenth of a 10-second one, so recorded stretches don't outweigh the rest.
+    /// Seconds of samples behind the row, the weight of its averages and percentiles: a 1-second sample counts a
+    /// tenth of a 10-second one (history from before 1 s sampling, or read while Arca fell back to `container stats`),
+    /// so stretches sampled more often don't outweigh the rest.
     public var covered: Int
     /// The coarsest tier that went into the row.
     public var tier: StatsTier
@@ -55,8 +56,8 @@ public struct StatsRow: Equatable, Sendable {
                 memAvg: UInt64? = nil, memMax: UInt64? = nil, memLimit: UInt64? = nil, netRx: Double? = nil, netTx: Double? = nil,
                 blkRead: Double? = nil, blkWrite: Double? = nil, pidsAvg: Double? = nil, pidsMax: UInt64? = nil, covered: Int? = nil) {
         self.start = start; self.seconds = seconds; self.samples = max(1, samples); self.tier = tier
-        // A bucket's samples were at most 10 s apart and can't cover more than the bucket.
-        self.covered = max(1, covered ?? min(self.samples * StatsTier.raw.seconds, seconds))
+        // A bucket's samples were at most `maxRawSpacingSeconds` apart and can't cover more than the bucket.
+        self.covered = max(1, covered ?? min(self.samples * Int(StatsHistory.maxRawSpacingSeconds), seconds))
         self.cpuAvg = cpuAvg; self.cpuMax = cpuMax ?? cpuAvg
         self.memAvg = memAvg; self.memMax = memMax ?? memAvg; self.memLimit = memLimit
         self.netRx = netRx; self.netTx = netTx; self.blkRead = blkRead; self.blkWrite = blkWrite
@@ -72,10 +73,11 @@ public struct StatsRow: Equatable, Sendable {
     }
 
     /// Raw samples (sorted or not) as one row each, with network and disk rates from consecutive counters. A row
-    /// covers the time to the next sample (1 s while `arca stats --record 1s` ran), at most the usual 10 s.
+    /// covers the time to the next sample (1 s normally, 10 s in older history or while Arca read `container stats`),
+    /// at most `maxRawSpacingSeconds`.
     public static func rows(fromRaw samples: [StatsSample]) -> [StatsRow] {
         let points = StatsHistory.deriveRates(from: samples)
-        let full = StatsTier.raw.seconds
+        let full = Int(StatsHistory.maxRawSpacingSeconds)
         func gap(_ a: Int, _ b: Int) -> Int {
             min(full, max(1, Int(points[b].timestamp.timeIntervalSince(points[a].timestamp).rounded())))
         }
@@ -231,7 +233,8 @@ public struct StatsOptions: Equatable, Sendable {
     public var interval: TimeInterval = 2
     /// Stop watching (or recording) after this long.
     public var watchFor: TimeInterval?
-    /// `--record 1s`: ask Arca to sample these containers every this many seconds into its history.
+    /// `--record 1s`: ask Arca to sample these containers every this many seconds into its history (faster than
+    /// Settings → Stats history → Sample every).
     public var record: Int?
     /// `--record off`: end recordings (of the containers named, or all).
     public var recordOff = false
@@ -312,7 +315,7 @@ public struct StatsOptions: Equatable, Sendable {
                 if text == "off" || text == "stop" { options.recordOff = true; break }
                 let seconds = try duration(flag, text)
                 guard seconds.rounded() == seconds, StatsRecordings.intervals.contains(Int(seconds)) else {
-                    throw ArcaError.message("--record takes 1s to 9s (Arca samples every 10 s anyway), or off.")
+                    throw ArcaError.message("--record takes 1s to 9s (and less than Arca's sampling interval), or off.")
                 }
                 options.record = Int(seconds)
             case "--no-stream": break
@@ -350,14 +353,18 @@ public struct StatsOptions: Equatable, Sendable {
                arca stats CONTAINER… --watch [--interval 1s] [--for 10m]
                                                          read the engine every interval, in the history formats
                arca stats CONTAINER… --record 1s [--for 6h]
-                                                         have Arca sample these every second (1s to 9s) into its
-                                                         history for a while (default 1h, at most 24h); Arca must be
-                                                         running. --record off [CONTAINER…] ends it early
+                                                         have Arca sample these more often than its sampling
+                                                         interval (Settings → Stats history → Sample every; 1s to
+                                                         9s, below that interval) into its history for a while
+                                                         (default 1h, at most 24h); Arca must be running. A
+                                                         recording outlives an Arca restart: Arca picks it up
+                                                         again at launch until it ends.
+                                                         --record off [CONTAINER…] ends it early
 
         History options:
           --since WHEN       start: 90m, 24h, 7d, 2026-12-20, 2026-12-20T10:00 (default 1h)
           --until WHEN       end (default now)
-          --every DURATION   row width: 10s, 1m, 5m, 1h… (default: about 120 rows in a table,
+          --every DURATION   row width: 1s, 10s, 1m, 5m, 1h… (default: about 120 rows in a table,
                              every stored point in csv and json)
           --summary          min, avg, max and p95 per metric instead of rows
           --fields LIST      cpu,mem,net,blk,pids (default all)
@@ -368,8 +375,10 @@ public struct StatsOptions: Equatable, Sendable {
 
         With no CONTAINER: a cpu and mem summary of every container with history in the window (csv and json
         list the rows).
-        Arca keeps 10-second samples for 24 hours, then 1-minute and 5-minute averages for the retention set in
-        Settings (7 days by default). History is only recorded while Arca is running, including from the menu bar.
+        Arca samples every running container each second (Settings → Stats history → Sample every, 1 to 10 seconds)
+        and keeps those samples for 24 hours, then 1-minute and 5-minute averages until they are deleted (after 7
+        days by default; Settings → Stats history → Delete after). History is only recorded while Arca
+        is running, including from the menu bar.
         """
 }
 
@@ -425,7 +434,7 @@ public struct UsageOptions: Equatable, Sendable {
         (peak × 1.25, rounded up to 256 MiB, at least 512 MiB) and what that would free. A container's memory is
         fixed when it is created and Linux doesn't hand used memory back to macOS, so a new limit means creating
         the container again (arca run --memory SIZE, or --memory auto to use this suggestion).
-        Peaks come from 10-second samples; --peak also reads the exact peak each running container's kernel keeps.
+        Peaks come from the raw samples (one a second by default); --peak also reads the exact peak each running container's kernel keeps.
         The memory figures include the page cache, which grows until it fills the limit, so a peak at 90 % of the
         limit or more keeps the limit (shown as near limit) instead of growing it; with --peak, the suggestion is
         based on the memory each running container uses without cache.
@@ -463,9 +472,9 @@ public enum StatsQuery {
     public static let everySteps: [Int] = [1, 2, 5, 10, 60, 300, 900, 1800, 3600, 3 * 3600, 6 * 3600, 86_400]
 
     /// The narrowest step no finer than `finest` that fits the window in about `maxRows` rows.
-    /// `finestSeconds` is the spacing of the finest raw rows (1 s where `arca stats --record 1s` ran).
+    /// `finestSeconds` is the spacing of the finest raw rows (10 s in history from before 1 s sampling).
     public static func autoEvery(window: TimeInterval, finest: StatsTier, finestSeconds: Int? = nil, maxRows: Int = 120) -> Int {
-        let floor = finest == .raw ? min(finest.seconds, max(1, finestSeconds ?? finest.seconds)) : finest.seconds
+        let floor = finest == .raw ? max(1, finestSeconds ?? finest.seconds) : finest.seconds
         for step in everySteps where step >= floor && window / Double(step) <= Double(maxRows) { return step }
         return everySteps.last!
     }
@@ -1018,7 +1027,7 @@ public enum UsageReport {
             out += "\n  arca run --memory \(MemoryAdvice.flag(example.suggestedBytes)) --name \(example.containerID) …   (or --memory auto)"
         }
         if lines.contains(where: { !$0.peakIsExact }) {
-            out += "\nPeaks come from 10-second samples and can miss short bursts; --peak reads the exact peak of running containers."
+            out += "\nPeaks come from the raw samples (one a second by default) and can miss shorter bursts; --peak reads the exact peak of running containers."
         }
         out += "\nPEAK and P95 include the page cache, which grows to fill the limit; a peak near the limit keeps the limit."
         if showWorkingSet {
