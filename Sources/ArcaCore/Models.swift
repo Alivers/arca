@@ -369,6 +369,9 @@ public struct ContainerDetails: Hashable, Sendable {
     public var platform = ""
     public var cpus: Int? = nil
     public var memoryLimitBytes: UInt64? = nil
+    /// The digest of the image the container was created from (its index digest, as `image list` shows it), so a
+    /// tag that has since moved to another image can be noticed.
+    public var imageDigest = ""
     public init() {}
 }
 

@@ -526,6 +526,11 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var statsPollTask: Task<Void, Never>?
+    /// `arca stats --record`: containers sampled more often than every 10 s into the history, until each recording ends.
+    private(set) var statsRecordings: [StatsRecording] = []
+    @ObservationIgnored private var statsRecordTask: Task<Void, Never>?
+    @ObservationIgnored private var recordLastSampled: [String: Date] = [:]
+    @ObservationIgnored private var recordRevisionBumped = Date.distantPast
     @ObservationIgnored private var lastBackgroundRead = Date.distantPast
     @ObservationIgnored private var lastSlowRefresh = Date.distantPast
     @ObservationIgnored private var lastBundleScan = Date.distantPast
@@ -718,6 +723,7 @@ struct SlowRefreshScope: OptionSet {
                 guard let self else { return }
                 self.pollTask?.cancel()
                 self.statsPollTask?.cancel()
+                self.statsRecordTask?.cancel()
                 self.jobs.forEach { $0.cancel() }
                 self.endBackgroundStatsActivity()
                 self.xpcExitWaiter?.invalidate()
@@ -761,6 +767,14 @@ struct SlowRefreshScope: OptionSet {
 
             pollTask = Task { [weak self] in await self?.poll() }
             statsPollTask = Task { [weak self] in await self?.statsPollLoop() }
+            // `arca stats --record` changes the recordings in these defaults and posts this notification (delivered even
+            // while Arca is inactive); the answer goes back through the defaults.
+            observers.append(DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name(StatsRecordings.notification), object: nil, queue: .main) { [weak self] note in
+                let token = note.object as? String
+                MainActor.assumeIsolated { self?.reloadStatsRecordings(ackToken: token) }
+            })
+            if !PerfMode.isEnabled { reloadStatsRecordings(ackToken: nil) }
         }
     }
 
@@ -1825,9 +1839,8 @@ struct SlowRefreshScope: OptionSet {
         let appActive = isActive ?? NSApplication.shared.isActive
         let shouldHold = !appActive
             && engine.isRunning
-            && Preference.enabled(Preference.menuBarExtra)
             && statsRetention.isEnabled
-            && containers.contains(where: \.running)
+            && ((Preference.enabled(Preference.menuBarExtra) && containers.contains(where: \.running)) || !statsRecordings.isEmpty)
 
         if shouldHold {
             if backgroundStatsActivity == nil {
@@ -1913,7 +1926,9 @@ struct SlowRefreshScope: OptionSet {
 
         if statsRetention.isEnabled, let statsDatabase {
             // A reply without memory (e.g. a container mid-shutdown) is left out so charts show a gap, not a dip to 0.
-            let samples = rows.filter { $0.memoryUsageBytes != nil }.map { StatsSample(from: $0, at: timestamp) }
+            // Containers `arca stats --record` samples more often are stored by `statsRecordLoop` instead.
+            let recorded = StatsRecordings.intervals(statsRecordings, now: timestamp)
+            let samples = rows.filter { $0.memoryUsageBytes != nil && recorded[$0.id] == nil }.map { StatsSample(from: $0, at: timestamp) }
             if !samples.isEmpty {
                 // Creation dates tell a container apart from an earlier one that had the same name (`arca stats --run`).
                 let sampled = Set(samples.map(\.containerID))
@@ -2142,7 +2157,90 @@ struct SlowRefreshScope: OptionSet {
         networkTrafficCache[key] = summary
     }
 
+    // MARK: Stats recordings (`arca stats --record`)
+
+    /// Re-reads the recordings `arca` wrote, answers `ackToken` (what Arca will do, or why it won't), and starts or ends
+    /// the fast sampling loop.
+    private func reloadStatsRecordings(ackToken: String?) {
+        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+        let now = Date()
+        let list = StatsRecordings.active(StatsRecordings.decode(UserDefaults.standard.string(forKey: StatsRecordings.key)), now: now)
+        if statsRecordings != list { statsRecordings = list }
+        recordLastSampled = recordLastSampled.filter { id, _ in list.contains { $0.containerID == id } }
+        if let ackToken, !ackToken.isEmpty {
+            let problem: String? = list.isEmpty ? nil
+                : !statsRetention.isEnabled ? "stats history is off in Arca (Settings → Stats history)."
+                : !engine.isRunning ? "the container engine isn't running (container system start)." : nil
+            let ack = StatsRecordingAck(token: ackToken, problem: problem, recordings: list)
+            UserDefaults.standard.set(StatsRecordings.encodeAck(ack), forKey: StatsRecordings.ackKey)
+            CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+        }
+        if !list.isEmpty, statsRecordTask == nil {
+            statsRecordTask = Task { [weak self] in await self?.statsRecordLoop() }
+        }
+        updateBackgroundStatsActivity()
+    }
+
+    /// Samples the recorded containers at their interval (1–9 s) into the history while any recording lasts, running or
+    /// stopped engine, window open or not. The 10 s loop leaves those containers' samples to it.
+    private func statsRecordLoop() async {
+        defer { statsRecordTask = nil }
+        while !Task.isCancelled {
+            let now = Date()
+            if statsRecordings.contains(where: { $0.until <= now }) {
+                // Drop ended recordings here and in the defaults (re-read first: arca may have changed them).
+                CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+                let stored = StatsRecordings.decode(UserDefaults.standard.string(forKey: StatsRecordings.key))
+                let active = StatsRecordings.active(stored, now: now)
+                if active != stored { UserDefaults.standard.set(StatsRecordings.encode(active), forKey: StatsRecordings.key) }
+                statsRecordings = active
+                updateBackgroundStatsActivity()
+            }
+            let intervals = StatsRecordings.intervals(statsRecordings, now: now)
+            if intervals.isEmpty { return }
+            if engine.isRunning, statsRetention.isEnabled, let statsDatabase {
+                let running = Set(containers.filter(\.running).map(\.id))
+                let due = StatsRecordings.due(intervals.filter { running.contains($0.key) }, lastSampled: recordLastSampled, now: now)
+                let snapshot = config
+                if !due.isEmpty, let rows = try? await statsSource.readStats(ids: due, consumer: .record), config == snapshot {
+                    for id in due { recordLastSampled[id] = now }
+                    let stamp = Date()
+                    let samples = rows.filter { $0.memoryUsageBytes != nil && intervals[$0.id] != nil }.map { StatsSample(from: $0, at: stamp) }
+                    var runs: [String: Date] = [:]
+                    for row in containers where due.contains(row.id) {
+                        if let created = row.details?.created { runs[row.id] = created }
+                    }
+                    if !samples.isEmpty {
+                        await statsDatabase.record(samples, runs: runs, retention: statsRetention, now: stamp)
+                        // Charts re-read on this; every few seconds is enough.
+                        if stamp.timeIntervalSince(recordRevisionBumped) >= 5 {
+                            recordRevisionBumped = stamp
+                            statsHistoryRevision += 1
+                        }
+                    }
+                }
+            }
+            // Wake just after a whole second. The database keeps one raw sample per container per second (timestamps
+            // rounded), so 1 s ticks whose stamps sat near a half second would now and then round onto the same second
+            // and replace each other, leaving a 2 s gap; aligned ticks round the same way every time.
+            let step = Double(intervals.values.min() ?? StatsRecordings.intervals.lowerBound)
+            let target = (now.timeIntervalSince1970 + step).rounded(.down) + 0.02
+            let pause = max(0.2, target - Date().timeIntervalSince1970)
+            try? await Task.sleep(for: .seconds(pause))
+        }
+    }
+
     // MARK: Persistent Stats History API
+
+    /// The Run forms' memory suggestion for a container named `name`, as `arca run --memory auto` makes it: the 7-day
+    /// peak of containers that had this name × 1.25 (the limit kept when the peak was near it). Nil without history.
+    func memorySuggestion(name: String) async -> MemoryAdvice.Resolution? {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        guard let statsDatabase, !name.isEmpty else { return nil }
+        let window: TimeInterval = 7 * 86_400
+        guard let stored = await statsDatabase.memoryPeak(containerID: name, since: Date().addingTimeInterval(-window)) else { return nil }
+        return MemoryAdvice.resolve(peakBytes: stored.peak, limitBytes: stored.limit, window: window)
+    }
 
     func setStatsRetention(_ retention: StatsRetention) {
         statsRetention = retention

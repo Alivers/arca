@@ -90,6 +90,9 @@ public struct ComposeUpOptions: Equatable, Sendable {
     public var noRecreate = false
     public var removeOrphans = false
     public var profiles: [String] = []
+    /// The plan's pulls already ran (`arca up` pulls first, reads the engine again and plans the rest, so a pull that
+    /// moved a tag to a new image recreates the containers that use it).
+    public var pulled = false
     public init() {}
 }
 
@@ -332,7 +335,7 @@ public enum ComposePlanner {
 
         // Builds and pulls. A service whose image is built here gets a new container, as with docker compose
         // `up --build`: its `run` arguments don't change, so the config hash alone would keep the old image running.
-        var rebuilt: Set<String> = []
+        var rebuilt: Set<String> = [], pulling: Set<String> = []
         for service in services {
             let image = imageName(service, project: project)
             let present = state.images.contains { ImageReference.sameImage($0.reference, image) }
@@ -343,7 +346,8 @@ public enum ComposePlanner {
                     rebuilt.insert(service.name)
                 }
                 else if !present { throw ArcaError.message("services.\(service.name): \(image) isn't built yet; drop --no-build.") }
-            } else if service.pullPolicy == "always" {
+            } else if service.pullPolicy == "always" && !options.pulled {
+                pulling.insert(service.name)
                 let pull = ["image", "pull"] + (service.platform.map { ["--platform", $0] } ?? ["--platform", HostPlatform.platform]) + [image]
                 steps.append(ComposeStep(kind: .command, arguments: pull, summary: "Pull \(image)", service: service.name))
             } else if service.pullPolicy == "never" && !present {
@@ -368,18 +372,26 @@ public enum ComposePlanner {
                 }
                 let current = labels[ComposeLabels.configHash] == run.hash
                 let imageBuilt = rebuilt.contains(service.name)
-                if options.noRecreate || (current && !options.forceRecreate && !imageBuilt) {
+                // The tag now names another image than the one the container was created from (a pull or a build since).
+                let image = imageName(service, project: project)
+                let have = existing.details?.imageDigest ?? ""
+                let imageMoved = !imageBuilt && !have.isEmpty
+                    && state.images.contains { ImageReference.sameImage($0.reference, image) && !$0.digest.isEmpty && $0.digest != have }
+                if options.noRecreate || (current && !options.forceRecreate && !imageBuilt && !imageMoved) {
                     needsRun = false
                     if completes {
                         steps.append(ComposeStep(kind: .runToCompletion, arguments: ["start", "--attach", name], summary: "Run \(name) to completion", service: service.name))
                     } else if !existing.running {
                         steps.append(ComposeStep(kind: .command, arguments: ["start", name], summary: "Start \(name)", service: service.name))
+                    } else if pulling.contains(service.name) && !options.noRecreate {
+                        notes.append("\(name) is up to date, unless the pull of \(image) brings a new image (then it is recreated).")
                     } else {
                         notes.append("\(name) is up to date.")
                     }
                 } else {
                     steps.append(ComposeStep(kind: .command, arguments: ["delete", "--force", name],
-                                             summary: "Recreate \(name)" + (!current ? " (its configuration changed)" : imageBuilt ? " (its image is rebuilt)" : ""),
+                                             summary: "Recreate \(name)" + (!current ? " (its configuration changed)" : imageBuilt ? " (its image is rebuilt)"
+                                                                             : imageMoved ? " (\(image) names another image now)" : ""),
                                              service: service.name))
                 }
             }
@@ -651,6 +663,8 @@ public struct ComposeCommand: Equatable, Sendable {
         that services share with it first) and --dns-search <project>. Containers can't share a
         network namespace (each is its own VM), so network_mode: service:… and localhost between services don't work.
         Without -d, up follows the logs and stops the project on Ctrl-C. A container is recreated only when its
-        configuration changed. restart: policies are ignored (no daemon). -n prints the commands without running them.
+        configuration changed or its image did (rebuilt, or the tag pulled to a newer image). Unset $VARIABLES read as
+        empty strings, with a warning. restart: policies are ignored (no daemon). -n prints the commands without
+        running them.
         """
 }

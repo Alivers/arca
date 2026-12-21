@@ -120,7 +120,12 @@ struct RunContainerSheet: View {
                             Spacer()
                         }
                         Rectangle().fill(Color.sbDivider).frame(height: 1)
-                        SBFormRow("Memory") { SBFormTextField("1g", text: $options.memory, monospaced: true) }
+                        SBFormRow("Memory") {
+                            HStack(spacing: 6) {
+                                SBFormTextField("1g", text: $options.memory, monospaced: true)
+                                MemorySuggestionButton(name: options.name, memory: $options.memory, compact: false)
+                            }
+                        }
                         Rectangle().fill(Color.sbDivider).frame(height: 1)
                         HStack {
                             Text("Delete the container when it stops").font(SBFont.bodyMedium)
@@ -183,5 +188,62 @@ struct RunContainerSheet: View {
     private func submit() {
         guard (try? store.runContainer(resolved)) != nil else { return }
         store.dismissSheet()
+    }
+}
+
+/// Suggests a memory limit for a container about to run under `name`: the 7-day peak of containers that had this
+/// name × 1.25 (`Store.memorySuggestion`, the same as `arca run --memory auto`). Disabled, with why, without history.
+struct MemorySuggestionButton: View {
+    @Environment(Store.self) private var store
+    let name: String
+    @Binding var memory: String
+    /// Icon only (the Deck's narrow field), else `Use 768m`.
+    let compact: Bool
+    /// The last lookup and the name it was for: while a new name's lookup is pending, the old answer isn't offered.
+    @ViewState<SuggestionLookup?> private var lookup: SuggestionLookup? = nil
+
+    private struct SuggestionLookup { var name: String; var advice: MemoryAdvice.Resolution? }
+
+    var body: some View {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let advice = lookup?.name == trimmed ? lookup?.advice : nil
+        let applied = advice.map { $0.memory.caseInsensitiveCompare(memory.trimmingCharacters(in: .whitespaces)) == .orderedSame } ?? false
+        let help = advice.map { $0.formNote(name: trimmed) }
+            ?? (trimmed.isEmpty ? "Name the container to get a memory suggestion from how much earlier containers with that name used."
+                                : "No stats history for \(trimmed) in the last 7 days, so there is nothing to suggest from.")
+        Button {
+            if let advice { memory = advice.memory }
+        } label: {
+            if compact {
+                Image(systemName: "wand.and.stars")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(advice == nil || applied ? Color.sbPlaceholder : Color.sbAccent)
+            } else {
+                Text(advice.map { applied ? "Suggested" : "Use \($0.memory)" } ?? "Suggest")
+            }
+        }
+        .modifier(MemorySuggestionStyle(compact: compact))
+        .disabled(advice == nil || applied)
+        .help(help)
+        .accessibilityLabel(advice.map { "Use suggested memory \($0.memory)" } ?? "Suggest memory")
+        .accessibilityHint(help)
+        .task(id: trimmed) {
+            // Typing a name changes it per keystroke; look up once it settles.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            let found = await store.memorySuggestion(name: trimmed)
+            if !Task.isCancelled { lookup = SuggestionLookup(name: trimmed, advice: found) }
+        }
+    }
+}
+
+private struct MemorySuggestionStyle: ViewModifier {
+    let compact: Bool
+    func body(content: Content) -> some View {
+        if compact {
+            content.buttonStyle(.plain).fixedSize()
+        } else {
+            content.buttonStyle(SBButtonStyle(tone: .normal, compact: true)).fixedSize()
+        }
     }
 }

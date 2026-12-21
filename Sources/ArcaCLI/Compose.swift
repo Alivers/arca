@@ -153,15 +153,30 @@ struct Compose {
 
     func up() async -> Never {
         let project = loadProject()!
-        let state = await readState()
-        let plan: ComposePlan
-        do {
-            plan = try ComposePlanner.up(project, state: state, options: command.up,
-                                         presets: CLIDefaults.load(environment: environment).sizePresets)
-        } catch {
-            fail(error.localizedDescription)
+        var state = await readState()
+        let presets = CLIDefaults.load(environment: environment).sizePresets
+        func makePlan(_ options: ComposeUpOptions) -> ComposePlan {
+            do { return try ComposePlanner.up(project, state: state, options: options, presets: presets) } catch {
+                fail(error.localizedDescription)
+            }
         }
-        printNotes(plan.notes)
+        var plan = makePlan(command.up)
+        // Pulls run first; then the engine is read again, so a container whose image a pull replaced is recreated.
+        let pulls = plan.steps.filter { $0.arguments.starts(with: ["image", "pull"]) }
+        if !pulls.isEmpty && !dryRun {
+            printNotes(project.warnings)
+            fflush(stdout)
+            var pullsOnly = plan
+            pullsOnly.steps = pulls
+            await execute(pullsOnly)
+            state = await readState()
+            var options = command.up
+            options.pulled = true
+            plan = makePlan(options)
+            printNotes(plan.notes.filter { !project.warnings.contains($0) })
+        } else {
+            printNotes(plan.notes)
+        }
         if dryRun { printPlan(plan); exit(0) }
         fflush(stdout)
         let services = (try? ComposePlanner.order(project, services: command.up.services, profiles: command.up.profiles)) ?? []

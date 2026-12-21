@@ -287,6 +287,52 @@ public final class StatsDatabase: @unchecked Sendable {
         }
     }
 
+    /// The largest memory sample of `containerID` since `since` in every tier (unflushed samples included), with the
+    /// newest memory limit seen: what the Run form's memory suggestion and `arca run --memory auto` start from.
+    public func memoryPeak(containerID: String, since: Date) async -> (peak: UInt64, limit: UInt64?)? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<(peak: UInt64, limit: UInt64?)?, Never>) in
+            queue.async { [self] in
+                let buffered = buffer.filter { $0.containerID == containerID && $0.timestamp >= since }
+                var peak = buffered.map(\.memoryUsageBytes).max()
+                var limit: (t: Int64, bytes: UInt64)? = buffered.max { $0.timestamp < $1.timestamp }
+                    .flatMap { sample in sample.memoryLimitBytes.map { (Int64(sample.timestamp.timeIntervalSince1970), $0) } }
+                if openIfNeededLocked(), let db, let key = lookupContainerKeyLocked(containerID) {
+                    let start = Int64(since.timeIntervalSince1970.rounded(.down))
+                    func each(_ sql: String, _ row: (OpaquePointer) -> Void) {
+                        var stmt: OpaquePointer?
+                        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+                        defer { sqlite3_finalize(stmt) }
+                        sqlite3_bind_int64(stmt, 1, key)
+                        sqlite3_bind_int64(stmt, 2, start)
+                        while sqlite3_step(stmt) == SQLITE_ROW { row(stmt) }
+                    }
+                    each("""
+                        SELECT MAX(m) FROM (
+                            SELECT MAX(mem_bytes) AS m FROM stats_raw WHERE container_key = ?1 AND t >= ?2
+                            UNION ALL SELECT MAX(mem_max) FROM stats_1m WHERE container_key = ?1 AND t >= ?2
+                            UNION ALL SELECT MAX(mem_max) FROM stats_5m WHERE container_key = ?1 AND t >= ?2);
+                        """) { stmt in
+                        guard sqlite3_column_type(stmt, 0) != SQLITE_NULL else { return }
+                        let stored = UInt64(max(0, sqlite3_column_int64(stmt, 0)))
+                        peak = max(peak ?? 0, stored)
+                    }
+                    each("""
+                        SELECT t, mem_limit FROM (
+                            SELECT t, mem_limit FROM stats_raw WHERE container_key = ?1 AND t >= ?2 AND mem_limit IS NOT NULL
+                            UNION ALL SELECT t, mem_limit FROM stats_1m WHERE container_key = ?1 AND t >= ?2 AND mem_limit IS NOT NULL
+                            UNION ALL SELECT t, mem_limit FROM stats_5m WHERE container_key = ?1 AND t >= ?2 AND mem_limit IS NOT NULL)
+                        ORDER BY t DESC LIMIT 1;
+                        """) { stmt in
+                        let t = sqlite3_column_int64(stmt, 0), bytes = UInt64(max(0, sqlite3_column_int64(stmt, 1)))
+                        if limit == nil || t > limit!.t { limit = (t, bytes) }
+                    }
+                }
+                guard let peak, peak > 0 else { continuation.resume(returning: nil); return }
+                continuation.resume(returning: (peak, limit?.bytes))
+            }
+        }
+    }
+
     /// Returns total bytes on disk (DB + WAL/SHM) and the count of distinct containers with stored history.
     public func storageSummary() async -> StatsStorageSummary {
         await withCheckedContinuation { (continuation: CheckedContinuation<StatsStorageSummary, Never>) in

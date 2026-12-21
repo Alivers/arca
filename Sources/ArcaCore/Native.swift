@@ -80,6 +80,9 @@ public enum NativeParser {
         let resources = config["resources"] as? [String: Any] ?? [:]
         if let cpus = (resources["cpus"] as? NSNumber)?.intValue, cpus > 0 { d.cpus = cpus }
         if let mem = (resources["memoryInBytes"] as? NSNumber)?.uint64Value, mem > 0 { d.memoryLimitBytes = mem }
+        if let image = config["image"] as? [String: Any], let descriptor = image["descriptor"] as? [String: Any] {
+            d.imageDigest = descriptor["digest"] as? String ?? ""
+        }
         return d
     }
     /// An address without its prefix length.
