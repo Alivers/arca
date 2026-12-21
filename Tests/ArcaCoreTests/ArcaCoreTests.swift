@@ -1949,6 +1949,118 @@ final class ArcaCoreTests {
                        [["stop", "--time", "3", "b-worker", "b-x"]])
     }
 
+    func testComposeImageChangesUnsetVariablesStatsRecordingAndWeights() throws {
+        // Unset variables read as empty strings and are named once, with where they are used; defaults and $$ aren't.
+        let text = """
+            services:
+              web:
+                image: "nginx:${TAG}"
+                environment: ["A=$MISSING", "B=${MISSING}", "C=${OPT:-x}", "D=$$HOME", "E=${OPT+y}", "F=$SET"]
+            """
+        let loaded = try ComposeLoader.load(text: text, file: "/w/compose.yaml", directory: "/w", projectName: "w",
+                                            environment: ["SET": "1"], dotEnv: "EMPTY=\n")
+        let unset = loaded.warnings.filter { $0.contains("is not set") }
+        XCTAssertEqual(unset.count, 2)
+        XCTAssertTrue(unset[0].hasPrefix("TAG is not set") && unset[0].contains("services.web.image"))
+        XCTAssertTrue(unset[1].hasPrefix("MISSING is not set") && unset[1].contains("services.web.environment[0], services.web.environment[1]"))
+        XCTAssertEqual(loaded.service("web")?.image, "nginx:")
+        var names: [String] = []
+        XCTAssertEqual(try ComposeInterpolation.apply("${A:-$B}-$C", lookup: { $0 == "C" ? "c" : nil }, unset: { names.append($0) }), "-c")
+        XCTAssertEqual(names, ["B"])
+
+        // The image a container was created from is in its configuration.
+        let json = #"[{"configuration":{"id":"w-web","image":{"reference":"docker.io/library/nginx:1.27","descriptor":{"digest":"sha256:old"}}},"status":{"state":"running"}}]"#
+        XCTAssertEqual(try NativeParser.containers(json)[0].details?.imageDigest, "sha256:old")
+
+        // A tag that names another image now recreates the container; the same image keeps it.
+        let project = try ComposeLoader.load(text: "services:\n  web: {image: \"nginx:1.27\"}\n  db: {image: postgres:17, pull_policy: always}\n",
+                                             file: "/w/compose.yaml", directory: "/w", projectName: "w", environment: [:], dotEnv: nil)
+        func row(_ service: String, digest: String) throws -> ContainerRow {
+            var details = ContainerDetails()
+            let hash = try ComposePlanner.runArguments(try XCTUnwrap(project.service(service)), project: project).hash
+            details.labels = [ComposeLabels.project: "w", ComposeLabels.service: service, ComposeLabels.configHash: hash]
+            details.imageDigest = digest
+            return ContainerRow(id: "w-\(service)", name: "w-\(service)", image: "", state: "running", status: "", ports: "", details: details)
+        }
+        func image(_ reference: String, _ digest: String) -> ImageRow {
+            ImageRow(reference: reference, repository: "", tag: "", digest: digest, size: "")
+        }
+        let network = NetworkRecord(name: "w_default", labels: [ComposeLabels.project: "w"])
+        let same = ComposeState(containers: [try row("web", digest: "sha256:a"), try row("db", digest: "sha256:p")], networks: [network],
+                                images: [image("docker.io/library/nginx:1.27", "sha256:a"), image("docker.io/library/postgres:17", "sha256:p")])
+        let kept = try ComposePlanner.up(project, state: same)
+        XCTAssertEqual(kept.steps.map(\.summary), ["Pull postgres:17"])
+        XCTAssertTrue(kept.notes.contains("w-web is up to date."))
+        XCTAssertTrue(kept.notes.contains { $0.hasPrefix("w-db is up to date, unless the pull of postgres:17") })
+        // After the pulls (`pulled`), the engine is read again: postgres moved, nginx didn't.
+        var pulled = ComposeUpOptions(); pulled.pulled = true
+        var moved = same; moved.images[1].digest = "sha256:new"
+        let after = try ComposePlanner.up(project, state: moved, options: pulled)
+        XCTAssertEqual(after.steps.map(\.summary), ["Recreate w-db (postgres:17 names another image now)", "Start w-db"])
+        XCTAssertEqual(ComposeStackPlan.summarize(after, services: ["web", "db"]).changedServices, ["db"])
+        var noRecreate = pulled; noRecreate.noRecreate = true
+        XCTAssertTrue(try ComposePlanner.up(project, state: moved, options: noRecreate).steps.isEmpty)
+        // An image `image list` doesn't show (or a container without a recorded digest) changes nothing.
+        XCTAssertTrue(try ComposePlanner.up(project, state: ComposeState(containers: same.containers, networks: [network]), options: pulled).steps.isEmpty)
+
+        // `arca stats --record`.
+        let record = try StatsOptions.parse(["web", "db", "--record", "1s", "--for", "6h"])
+        XCTAssertEqual(record.record, 1); XCTAssertEqual(record.watchFor, 21_600); XCTAssertEqual(record.containers, ["web", "db"])
+        XCTAssertTrue(StatsOptions.wantsHistory(["web", "--record=2s"]))
+        XCTAssertTrue(try StatsOptions.parse(["--record", "off"]).recordOff)
+        XCTAssertEqual(try StatsOptions.parse(["web", "--record=5s"]).record, 5)
+        XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "10s"]))
+        XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1.5s"]))
+        XCTAssertThrowsError(try StatsOptions.parse(["--record", "1s"]))
+        XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1s", "--for", "2d"]))
+        XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1s", "--since", "1h"]))
+        XCTAssertThrowsError(try StatsOptions.parse(["web", "--for", "1h"]))
+        XCTAssertThrowsError(try StatsOptions.parse(["--record", "off", "--for", "1h"]))
+        let now = Date(timeIntervalSince1970: 1_766_300_000)
+        let first = StatsRecordings.requests(["web"], interval: 1, duration: nil, now: now)
+        XCTAssertEqual(first, [StatsRecording(containerID: "web", interval: 1, until: now.addingTimeInterval(3600))])
+        let ended = StatsRecording(containerID: "old", interval: 2, until: now.addingTimeInterval(-1))
+        var list = StatsRecordings.adding(first, to: [ended], now: now)
+        XCTAssertEqual(list.map(\.containerID), ["web"])
+        list = StatsRecordings.adding(StatsRecordings.requests(["db", "web"], interval: 5, duration: 60, now: now), to: list, now: now)
+        XCTAssertEqual(StatsRecordings.intervals(list, now: now), ["db": 5, "web": 5])
+        XCTAssertEqual(StatsRecordings.decode(StatsRecordings.encode(list)), list)
+        XCTAssertEqual(StatsRecordings.decode("not json"), [])
+        XCTAssertEqual(StatsRecordings.removing(["db"], from: list, now: now).map(\.containerID), ["web"])
+        XCTAssertEqual(StatsRecordings.removing([], from: list, now: now), [])
+        XCTAssertTrue(StatsRecordings.active(list, now: now.addingTimeInterval(61)).isEmpty)
+        let ack = StatsRecordingAck(token: "t", problem: nil, recordings: list)
+        XCTAssertEqual(StatsRecordings.decodeAck(StatsRecordings.encodeAck(ack)), ack)
+        let due = StatsRecordings.due(["a": 1, "b": 5, "c": 2], lastSampled: ["a": now.addingTimeInterval(-0.95), "b": now.addingTimeInterval(-2)],
+                                      now: now)
+        XCTAssertEqual(due, ["a", "c"])
+
+        // Raw rows cover the time to the next sample, and averages weigh them by it: twenty 1-second samples of 100 %
+        // and two 10-second ones of 0 % average 50 %, not 91 %.
+        func sample(_ t: TimeInterval, cpu: Double) -> StatsSample {
+            StatsSample(containerID: "web", timestamp: now.addingTimeInterval(t), cpuPercent: cpu, memoryUsageBytes: 1 << 20)
+        }
+        let rows = StatsRow.rows(fromRaw: [sample(-20, cpu: 0), sample(-10, cpu: 0)] + (0..<20).map { sample(Double($0), cpu: 100) })
+        XCTAssertEqual(rows.map(\.seconds), [10, 10] + Array(repeating: 1, count: 20))
+        XCTAssertEqual(rows.map(\.covered).reduce(0, +), 40)
+        let merged = StatsQuery.aggregate(rows, every: 3600, timeZone: TimeZone(identifier: "UTC")!)
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged[0].cpuAvg, 50); XCTAssertEqual(merged[0].samples, 22); XCTAssertEqual(merged[0].covered, 40)
+        XCTAssertEqual(StatsSummary.make(containerID: "web", rows: rows, fields: [.cpu]).lines.first?.avg, 50)
+        // Buckets: samples × 10 s, at most the bucket.
+        XCTAssertEqual(StatsRow(start: now, seconds: 60, samples: 60, tier: .minute).covered, 60)
+        XCTAssertEqual(StatsRow(start: now, seconds: 60, samples: 3, tier: .minute).covered, 30)
+        XCTAssertEqual(StatsQuery.autoEvery(window: 120, finest: .raw, finestSeconds: 1), 1)
+        XCTAssertEqual(StatsQuery.autoEvery(window: 120, finest: .raw), 10)
+        XCTAssertEqual(StatsQuery.autoEvery(window: 3_600, finest: .raw, finestSeconds: 1), 60)
+
+        // The Run forms' suggestion note.
+        let advice = try XCTUnwrap(MemoryAdvice.resolve(peakBytes: 600 << 20, window: 7 * 86_400))
+        XCTAssertEqual(advice.memory, "768m")
+        XCTAssertTrue(advice.formNote(name: "web").hasPrefix("Use 768m: web peaked at"))
+        XCTAssertTrue(try XCTUnwrap(MemoryAdvice.resolve(peakBytes: 950 << 20, limitBytes: 1 << 30)).formNote(name: "web").hasPrefix("Use 1g, the limit"))
+    }
+
     func testComposeStacksLayoutPlanHealthAndLogs() throws {
         let shop = """
         name: shop
@@ -4964,6 +5076,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testImageSlimPlan()
         try suite.testComposeFileLoading()
         try suite.testComposePlans()
+        try suite.testComposeImageChangesUnsetVariablesStatsRecordingAndWeights()
         try suite.testComposeCommandLine()
         try suite.testComposeStacksLayoutPlanHealthAndLogs()
         try suite.testStatsQueryUsageAndMemoryAuto()
@@ -4987,6 +5100,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testPreparedStatsSeriesFilteringScalesAndEvents()
         suite.testDeckTabsCloseWhenResourcesAreGone()
         try suite.testLegacyHarborMigration()
-        print("PASS: 71 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
+        print("PASS: 72 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, arca stats --record and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (10 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 10 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
     }
 }

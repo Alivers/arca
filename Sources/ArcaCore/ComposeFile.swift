@@ -70,15 +70,19 @@ public indirect enum ComposeValue: Equatable, Sendable {
         }
     }
 
-    /// Replaces `${VAR}`-style references in every scalar (not in keys).
-    func interpolated(_ lookup: (String) -> String?, path: String = "") throws -> ComposeValue {
+    /// Replaces `${VAR}`-style references in every scalar (not in keys). `unset` hears each plain reference
+    /// (`$VAR`, `${VAR}`) to a variable that isn't set, with the path of the value that holds it.
+    func interpolated(_ lookup: (String) -> String?, path: String = "",
+                      unset: (_ name: String, _ path: String) -> Void = { _, _ in }) throws -> ComposeValue {
         switch self {
         case .null: return .null
-        case .string(let text): return .string(try ComposeInterpolation.apply(text, lookup: lookup, at: path))
+        case .string(let text): return .string(try ComposeInterpolation.apply(text, lookup: lookup, at: path, unset: { unset($0, path) }))
         case .list(let items):
-            return .list(try items.enumerated().map { try $1.interpolated(lookup, path: "\(path)[\($0)]") })
+            return .list(try items.enumerated().map { try $1.interpolated(lookup, path: "\(path)[\($0)]", unset: unset) })
         case .map(let entries):
-            return .map(try entries.map { ($0.key, try $0.value.interpolated(lookup, path: path.isEmpty ? $0.key : "\(path).\($0.key)")) })
+            return .map(try entries.map {
+                ($0.key, try $0.value.interpolated(lookup, path: path.isEmpty ? $0.key : "\(path).\($0.key)", unset: unset))
+            })
         }
     }
 }
@@ -88,7 +92,10 @@ public indirect enum ComposeValue: Equatable, Sendable {
 /// Compose variable substitution: `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:?error}`,
 /// `${VAR?error}`, `${VAR:+other}`, `${VAR+other}`, and `$$` for a literal `$`. Defaults may hold references.
 public enum ComposeInterpolation {
-    public static func apply(_ text: String, lookup: (String) -> String?, at path: String = "") throws -> String {
+    /// `unset` hears each `$VAR` or `${VAR}` without a default whose variable isn't set (it becomes an empty string, as
+    /// in docker compose, which warns about it too).
+    public static func apply(_ text: String, lookup: (String) -> String?, at path: String = "",
+                             unset: (String) -> Void = { _ in }) throws -> String {
         guard text.contains("$") else { return text }
         var out = ""
         var chars = Array(text)[...]
@@ -108,14 +115,14 @@ public enum ComposeInterpolation {
                     i += 1
                 }
                 guard let end else { throw ArcaError.message("\(where_(path))“\(text)” has a ${ without its }.") }
-                out += try expression(String(body[..<end]), lookup: lookup, text: text, path: path)
+                out += try expression(String(body[..<end]), lookup: lookup, text: text, path: path, unset: unset)
                 chars = chars.dropFirst(end + 2)
                 continue
             }
             if next == "_" || next.isLetter {
                 var name = ""
                 while let n = chars.first, n == "_" || n.isLetter || n.isNumber, n.isASCII { name.append(n); chars = chars.dropFirst() }
-                out += lookup(name) ?? ""
+                if let value = lookup(name) { out += value } else { unset(name) }
                 continue
             }
             out.append("$")
@@ -125,7 +132,8 @@ public enum ComposeInterpolation {
 
     private static func where_(_ path: String) -> String { path.isEmpty ? "" : "\(path): " }
 
-    private static func expression(_ body: String, lookup: (String) -> String?, text: String, path: String) throws -> String {
+    private static func expression(_ body: String, lookup: (String) -> String?, text: String, path: String,
+                                   unset: (String) -> Void) throws -> String {
         var name = ""
         var rest = Substring(body)
         while let c = rest.first, c == "_" || c.isLetter || c.isNumber, c.isASCII { name.append(c); rest = rest.dropFirst() }
@@ -133,7 +141,10 @@ public enum ComposeInterpolation {
             throw ArcaError.message("\(where_(path))“\(text)” has an invalid variable name in ${\(body)}.")
         }
         let value = lookup(name)
-        if rest.isEmpty { return value ?? "" }
+        if rest.isEmpty {
+            if value == nil { unset(name) }
+            return value ?? ""
+        }
         let colon = rest.first == ":"
         if colon { rest = rest.dropFirst() }
         guard let op = rest.first, "-?+".contains(op) else {
@@ -143,8 +154,8 @@ public enum ComposeInterpolation {
         // With a colon, an empty value counts as unset.
         let isSet = colon ? !(value ?? "").isEmpty : value != nil
         switch op {
-        case "-": return isSet ? value! : try apply(word, lookup: lookup, at: path)
-        case "+": return isSet ? try apply(word, lookup: lookup, at: path) : ""
+        case "-": return isSet ? value! : try apply(word, lookup: lookup, at: path, unset: unset)
+        case "+": return isSet ? try apply(word, lookup: lookup, at: path, unset: unset) : ""
         default:
             guard isSet else {
                 let message = try apply(word, lookup: lookup, at: path)
@@ -375,10 +386,22 @@ public enum ComposeLoader {
         for (key, value) in environment { variables[key] = value }
         let raw = try ComposeValue.parse(text)
         guard raw.map != nil else { throw ArcaError.message("\(file) has no services (it is not a mapping).") }
-        let root = try raw.interpolated { variables[$0] }
+        // Unset variables become empty strings; each one is named once, with where it is used.
+        var unset: [(name: String, paths: [String])] = []
+        let root = try raw.interpolated({ variables[$0] }, unset: { name, path in
+            if let index = unset.firstIndex(where: { $0.name == name }) {
+                if !unset[index].paths.contains(path) { unset[index].paths.append(path) }
+            } else {
+                unset.append((name, [path]))
+            }
+        })
 
         var warnings: [String] = []
         func warn(_ text: String) { if !warnings.contains(text) { warnings.append(text) } }
+        for variable in unset {
+            let shown = variable.paths.prefix(3).joined(separator: ", ") + (variable.paths.count > 3 ? " and \(variable.paths.count - 3) more" : "")
+            warn("\(variable.name) is not set, so it reads as an empty string (\(shown)); set it in the environment or in .env.")
+        }
 
         // Project name, in docker compose's order: -p, then COMPOSE_PROJECT_NAME (environment or .env), then `name:`,
         // then the folder.
