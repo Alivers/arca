@@ -495,6 +495,7 @@ struct SlowRefreshScope: OptionSet {
         didSet {
             if hostPopoverOpen && !oldValue {
                 legendPopoverOpen = false
+                settingsOpen = false
                 Task { await refreshSlow(.host) }
             }
         }
@@ -504,8 +505,33 @@ struct SlowRefreshScope: OptionSet {
             if legendPopoverOpen && !oldValue {
                 hostPopoverOpen = false
                 commandStartersOpen = false
+                settingsOpen = false
             }
         }
+    }
+    /// Settings shows as a floating panel inside the main window (`SettingsOverlayLayer` in `RootView`); a click on
+    /// the dimmed backdrop or the toolbar, Esc, or its close button closes it. See `openSettings()`.
+    private(set) var settingsOpen = false
+
+    /// Shows Settings in the main window (opening the window first if it is closed), closing the toolbar popovers
+    /// and the ⌘K list so only one floating surface is up.
+    func openSettings() {
+        onOpenMainWindow?()
+        if let window = mainWindow {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            // Keys must not keep going to a field under the backdrop (the toolbar search, the Deck's Exec line).
+            window.makeFirstResponder(nil)
+        }
+        hostPopoverOpen = false
+        legendPopoverOpen = false
+        commandStartersOpen = false
+        commandSelectedIndex = nil
+        settingsOpen = true
+    }
+
+    func closeSettings() {
+        settingsOpen = false
     }
 
     // Modals & Confirmations
@@ -1486,8 +1512,9 @@ struct SlowRefreshScope: OptionSet {
     }
 
     /// ⌘F / ⌘G / ⇧⌘G go to the Deck's Inspect search or log filter while one shows, else to the system find bar of
-    /// a focused output text view (job output), else ⌘F focuses ⌘K. Ignored while another window (Settings) is key.
+    /// a focused output text view (job output), else ⌘F focuses ⌘K. Ignored while Settings or another window is key.
     func find(_ command: FindCommand) {
+        if settingsOpen, sheet == nil { return }
         if let main = mainWindow, let key = NSApp.keyWindow, key !== main, key.sheetParent !== main { return }
         let subTab = SwitchboardDeckTab.resolve(requested: deckSubTab, preferred: preferredDeckSubTab, for: activeTarget)
         if sheet == nil, deckMode == .resource, subTab == .inspect || subTab == .logsExec {
@@ -2124,6 +2151,7 @@ struct SlowRefreshScope: OptionSet {
     private func openContainerStatsFromNotification(containerID: String) {
         sheet = nil
         confirmation = nil
+        settingsOpen = false
         focus(.container(containerID), subTab: .stats, forceTrace: true)
         onOpenMainWindow?()
         if let window = mainWindow {

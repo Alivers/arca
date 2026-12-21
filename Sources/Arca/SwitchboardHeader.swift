@@ -495,6 +495,9 @@ private struct NativeToolbarSearchField: NSViewRepresentable {
         }
 
         func didFocusSearchField() {
+            // Focusing the search (a click or Tab) leaves Settings, like any other toolbar click; its list would
+            // otherwise open under the Settings backdrop.
+            store.closeSettings()
             store.hostPopoverOpen = false
             store.legendPopoverOpen = false
             store.commandDropdownDismissed = false
@@ -738,7 +741,6 @@ private struct HostEnginePill: View {
 
 struct HostFabricPopover: View {
     @Environment(Store.self) private var store
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         let engineBusy = store.isBusy("engine")
@@ -916,7 +918,7 @@ struct HostFabricPopover: View {
                 Spacer()
                 Button("Settings") {
                     store.hostPopoverOpen = false
-                    openSettings()
+                    store.openSettings()
                 }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
             }
