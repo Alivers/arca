@@ -1479,7 +1479,7 @@ private struct DeckOverviewPane: View {
             ]
         case .registry:
             if store.registries.isEmpty {
-                return [("logins", "None configured", .sbInk2), ("cli", "container registry login <host>", .sbAccent)]
+                return [("logins", "None configured", .sbInk2)]
             }
             return store.registries.map { ($0.hostname, $0.username.isEmpty ? "authenticated" : $0.username, .sbInk) }
         default:
