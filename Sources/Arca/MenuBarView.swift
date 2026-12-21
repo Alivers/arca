@@ -2,103 +2,644 @@ import SwiftUI
 import AppKit
 import ArcaCore
 
-/// The menu bar extra: engine state and quick container actions, available while the window is closed.
-struct MenuBarContent: View {
+/// The menu bar extra: a small panel with the engine, what every container takes from the Mac right now, active alerts
+/// and each container's state with quick actions, available while the window is closed.
+struct MenuBarPanel: View {
     @Environment(Store.self) private var store
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
+    @ViewState<MenuBarLiveModel> private var live = MenuBarLiveModel()
+
     var body: some View {
-        Text(engineTitle)
-        if !store.activeAlerts.isEmpty {
-            Divider()
-            Text(store.activeAlerts.count == 1 ? "Alerts (1)" : "Alerts (\(store.activeAlerts.count))")
-            ForEach(store.activeAlerts) { alert in
-                Button {
-                    show()
-                    store.focus(.container(alert.containerID), subTab: .stats, forceTrace: true)
-                } label: {
-                    Label("\(alert.title) · \(alert.detail)", systemImage: alert.sfSymbol)
+        VStack(alignment: .leading, spacing: 0) {
+            MenuBarHeader()
+            MenuBarRule()
+            if store.engine.isRunning {
+                MenuBarTotals(live: live)
+                if !store.activeAlerts.isEmpty {
+                    MenuBarRule()
+                    MenuBarAlerts()
                 }
-            }
-        }
-        if store.engine.isRunning {
-            Button { confirmStop() } label: { Label("Stop engine…", systemImage: "stop.circle") }
-                .disabled(store.isBusy("engine"))
-        } else if store.engine.isInstalled {
-            Button { store.startEngine() } label: { Label("Start engine", systemImage: "play.circle") }
-                .disabled(store.isBusy("engine"))
-        }
-        if store.engine.isRunning {
-            Divider()
-            let running = store.containers.filter(\.running)
-            let stopped = store.containers.filter { !$0.running }
-            if running.isEmpty { Text("No running containers") }
-            ForEach(running) { c in
-                Menu {
-                    ForEach(c.portMappings.compactMap(\.url), id: \.self) { url in
-                        Button { NSWorkspace.shared.open(url) } label: {
-                            Label("Open \(url.host() ?? "localhost"):\(url.port ?? 0)", systemImage: "arrow.up.right.square")
-                        }
-                    }
-                    Button { store.openShell(c) } label: { Label("Open shell in Terminal", systemImage: "terminal") }
-                    Divider()
-                    Button { store.restart(c) } label: { Label("Restart", systemImage: "arrow.clockwise") }
-                        .disabled(store.isBusy(c.id))
-                    Button { store.stop(c) } label: { Label("Stop", systemImage: "stop.fill") }
-                        .disabled(store.isBusy(c.id))
-                } label: {
-                    Label(c.name, systemImage: "shippingbox.fill")
+                MenuBarRule()
+                MenuBarContainers(live: live)
+                if store.diskUsage != nil {
+                    MenuBarRule()
+                    MenuBarDiskLine()
                 }
+            } else {
+                MenuBarEngineOff()
             }
-            if !stopped.isEmpty {
-                Menu {
-                    ForEach(stopped) { c in
-                        Button { store.start(c) } label: { Label("Start \(c.name)", systemImage: "play.fill") }
-                            .disabled(store.isBusy(c.id))
-                    }
-                } label: {
-                    Label("Stopped (\(stopped.count))", systemImage: "shippingbox")
-                }
-            }
-            Divider()
-            Button { show(); store.present(.run(RunOptions())) } label: {
-                Label("Run container…", systemImage: "plus.circle")
-            }
+            MenuBarRule()
+            MenuBarFooter()
         }
-        Divider()
-        Button { show() } label: { Label("Open Arca", systemImage: "macwindow") }
-        Button { NSApplication.shared.activate(); openSettings() } label: { Label("Settings…", systemImage: "gearshape") }
-        Divider()
-        Button { NSApplication.shared.terminate(nil) } label: { Label("Quit Arca", systemImage: "power") }
-            .keyboardShortcut("q")
-            .onAppear {
-                store.onOpenMainWindow = { openWindow(id: "main") }
-            }
+        .frame(width: 348)
+        .background(MenuBarWindowReader { window in live.attach(to: window, store: store) })
+        .onAppear { store.onOpenMainWindow = { openWindow(id: "main") } }
     }
-    /// The same confirmation as the Engine page: stopping the engine stops every container.
-    private func confirmStop() {
-        NSApp.activate()
-        let alert = NSAlert()
-        alert.messageText = "Stop Apple Container?"
-        let running = store.containers.filter(\.running).map(\.name)
-        alert.informativeText = running.isEmpty ? "No containers are running."
-            : "These stop with it:\n" + running.prefix(8).joined(separator: "\n") + (running.count > 8 ? "\nand \(running.count - 8) more" : "")
-        // Cancel first: it is the default (Return), and the neutral Stop button is never red, like the window's confirms.
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Stop engine")
-        if alert.runModal() == .alertSecondButtonReturn { store.stopEngine() }
+}
+
+/// The status item: Arca's mark (its box yellow while a resource alert is active, red while a container has an issue)
+/// with the number of alerts and issues beside it, and optionally the CPU and memory of every running container, from
+/// the stats loop's 10 s figures.
+struct MenuBarLabel: View {
+    let store: Store
+    let colour: Bool
+    let showsUsage: Bool
+
+    var body: some View {
+        let issues = store.engine.isRunning ? store.containers.filter { store.containerIssueText($0) != nil }.count : 0
+        let alerts = store.activeAlerts.count
+        let tone: ArcaMark.Tone = issues > 0 ? .bad : (alerts > 0 ? .warn : .normal)
+        let attention = issues + alerts
+        let usage = showsUsage && store.engine.isRunning ? usageText : nil
+        let text = [usage, attention > 0 ? "\(attention)" : nil].compactMap { $0 }.joined(separator: "  ")
+        HStack(spacing: 4) {
+            Image(nsImage: ArcaMark.menuBarImage(colour: colour, tone: tone))
+                .renderingMode(colour ? .original : .template)
+            if !text.isEmpty { Text(text).monospacedDigit() }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText(issues: issues, alerts: alerts, usage: usage))
     }
 
-    private var engineTitle: String {
-        switch store.engine {
-        case .checking: "Apple Container: connecting…"
-        case .missingCLI: "Apple Container: not installed"
-        case .stopped: "Apple Container: stopped"
-        case .running: "Apple Container: running · \(store.containers.filter(\.running).count) running"
+    private var usageText: String? {
+        let running = Set(store.containers.filter(\.running).map(\.id))
+        let samples = store.liveMetrics.filter { running.contains($0.key) }.map(\.value)
+        guard !samples.isEmpty else { return nil }
+        let cores = Double(ProcessInfo.processInfo.activeProcessorCount)
+        let cpu = samples.compactMap(\.cpuPercent).reduce(0, +) / cores
+        let memory = samples.reduce(0) { $0 + $1.memoryBytes }
+        return "\(StatsHistory.formatCPU(cpu)) \(StatsHistory.formatBytesCompact(Double(memory)))"
+    }
+
+    private func accessibilityText(issues: Int, alerts: Int, usage: String?) -> String {
+        var parts = ["Arca"]
+        if issues > 0 { parts.append(issues == 1 ? "1 container issue" : "\(issues) container issues") }
+        if alerts > 0 { parts.append(alerts == 1 ? "1 active alert" : "\(alerts) active alerts") }
+        if let usage { parts.append(usage) }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// Reads the running containers about every 2 s while the panel is open (it becomes key when it opens and resigns key
+/// when it closes), so the totals are live without any work while it is closed.
+@MainActor @Observable final class MenuBarLiveModel {
+    private(set) var stats: [String: ContainerStats] = [:]
+    private(set) var rates: [String: LiveNetworkRate] = [:]
+    @ObservationIgnored private var counters: [String: (at: Date, rx: UInt64?, tx: UInt64?)] = [:]
+    @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private weak var window: NSWindow?
+
+    func attach(to window: NSWindow, store: Store) {
+        guard self.window !== window else { return }
+        self.window = window
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self, weak store] _ in
+                MainActor.assumeIsolated { if let store { self?.start(store) } }
+            },
+            center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.stop() }
+            }
+        ]
+        if window.isKeyWindow || window.isVisible { start(store) }
+    }
+
+    private func start(_ store: Store) {
+        guard loop == nil else { return }
+        // The background list read runs every 30 s; read once now so the panel opens on current state.
+        Task { await store.refresh(backgroundOnly: true) }
+        loop = Task { [weak self, weak store] in
+            while !Task.isCancelled, let store {
+                await self?.read(store)
+                try? await Task.sleep(for: .seconds(2))
+            }
         }
     }
-    private func show() {
-        openWindow(id: "main")
-        NSApplication.shared.activate()
+
+    private func stop() {
+        loop?.cancel()
+        loop = nil
+    }
+
+    private func read(_ store: Store) async {
+        let ids = store.containers.filter(\.running).map(\.id)
+        guard let rows = await store.readMenuBarStats(ids: ids) else {
+            if ids.isEmpty, !stats.isEmpty { stats = [:]; rates = [:]; counters = [:] }
+            return
+        }
+        let now = Date()
+        var nextStats: [String: ContainerStats] = [:]
+        var nextRates: [String: LiveNetworkRate] = [:]
+        for row in rows {
+            var row = row
+            // A read without a CPU baseline keeps the previous value rather than flashing a dash.
+            if row.cpuUtilization == nil { row.cpuUtilization = stats[row.id]?.cpuUtilization }
+            nextStats[row.id] = row
+            if let previous = counters[row.id] {
+                let interval = now.timeIntervalSince(previous.at)
+                nextRates[row.id] = LiveNetworkRate(
+                    rx: StatsHistory.deriveRate(earlier: previous.rx, later: row.networkRxBytes, interval: interval),
+                    tx: StatsHistory.deriveRate(earlier: previous.tx, later: row.networkTxBytes, interval: interval)
+                )
+            }
+            counters[row.id] = (now, row.networkRxBytes, row.networkTxBytes)
+        }
+        for id in counters.keys where nextStats[id] == nil { counters[id] = nil }
+        if stats != nextStats { stats = nextStats }
+        if rates != nextRates { rates = nextRates }
+    }
+
+    struct Totals: Equatable {
+        var cpuPercent: Double?
+        var memoryBytes: UInt64
+        var memoryLimitBytes: UInt64
+        var rx: Double?
+        var tx: Double?
+    }
+
+    var totals: Totals {
+        let rows = Array(stats.values)
+        let cpu = rows.compactMap(\.cpuPercent)
+        let rateRows = Array(rates.values)
+        return Totals(
+            cpuPercent: cpu.isEmpty ? nil : cpu.reduce(0, +),
+            memoryBytes: rows.reduce(0) { $0 + ($1.memoryUsageBytes ?? 0) },
+            memoryLimitBytes: rows.reduce(0) { $0 + ($1.memoryLimitBytes ?? 0) },
+            rx: rateRows.isEmpty ? nil : rateRows.reduce(0) { $0 + ($1.rx ?? 0) },
+            tx: rateRows.isEmpty ? nil : rateRows.reduce(0) { $0 + ($1.tx ?? 0) }
+        )
+    }
+}
+
+/// Hands the panel's window to the live model once the view is in it.
+private struct MenuBarWindowReader: NSViewRepresentable {
+    let onWindow: @MainActor (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView { WindowView(onWindow: onWindow) }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class WindowView: NSView {
+        let onWindow: @MainActor (NSWindow) -> Void
+        init(onWindow: @escaping @MainActor (NSWindow) -> Void) {
+            self.onWindow = onWindow
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { onWindow(window) }
+        }
+    }
+}
+
+private struct MenuBarRule: View {
+    var body: some View {
+        Rectangle().fill(Color.sbHairline).frame(height: 1).padding(.horizontal, 12)
+    }
+}
+
+/// Opens the main window in front, for actions that continue there.
+@MainActor private func showMainWindow(_ store: Store) {
+    store.onOpenMainWindow?()
+    NSApplication.shared.activate()
+}
+
+// MARK: - Header
+
+private struct MenuBarHeader: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: ArcaMark.menuBarImage(colour: true))
+                .renderingMode(.original)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Arca").font(SBFont.nameBold).foregroundStyle(Color.sbInk)
+                HStack(spacing: 5) {
+                    SBStatusGlyph(status: engineStatus, size: 7.5, decorative: true)
+                    Text(engineLine).font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            if store.engine.isRunning {
+                Button { confirmStopEngine(store) } label: { Image(systemName: "stop.circle") }
+                    .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                    .disabled(store.isBusy("engine"))
+                    .help("Stop engine")
+                    .accessibilityLabel("Stop engine")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+    }
+
+    private var engineStatus: SBStatusKind {
+        switch store.engine {
+        case .running: .ok
+        case .checking: .idle
+        case .stopped, .missingCLI: .bad
+        }
+    }
+
+    private var engineLine: String {
+        let version = store.installedVersion.map { "Apple Container \($0)" } ?? "Apple Container"
+        switch store.engine {
+        case .checking: return "\(version) · connecting…"
+        case .missingCLI: return "Apple Container isn't installed"
+        case .stopped: return "\(version) · stopped"
+        case .running: return "\(version) · running"
+        }
+    }
+}
+
+/// The same question as the Engine page: stopping the engine stops every container.
+@MainActor private func confirmStopEngine(_ store: Store) {
+    NSApp.activate()
+    let alert = NSAlert()
+    alert.messageText = "Stop Apple Container?"
+    let running = store.containers.filter(\.running).map(\.name)
+    alert.informativeText = running.isEmpty ? "No containers are running."
+        : "These stop with it:\n" + running.prefix(8).joined(separator: "\n") + (running.count > 8 ? "\nand \(running.count - 8) more" : "")
+    // Cancel first: it is the default (Return), and the neutral Stop button is never red, like the window's confirms.
+    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: "Stop engine")
+    if alert.runModal() == .alertSecondButtonReturn { store.stopEngine() }
+}
+
+private struct MenuBarEngineOff: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch store.engine {
+            case .missingCLI:
+                Text("Install Apple Container to run containers.").font(SBFont.body).foregroundStyle(Color.sbInk2)
+                Button("Set up in Arca") { showMainWindow(store) }
+                    .buttonStyle(SBButtonStyle(tone: .primary))
+            case .stopped:
+                Text("The engine is stopped. Containers start again with it.").font(SBFont.body).foregroundStyle(Color.sbInk2)
+                Button(store.isBusy("engine") ? "Starting…" : "Start engine") { store.startEngine() }
+                    .buttonStyle(SBButtonStyle(tone: .primary))
+                    .disabled(store.isBusy("engine"))
+            case .checking, .running:
+                Text("Connecting to Apple Container…").font(SBFont.body).foregroundStyle(Color.sbInk2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+}
+
+// MARK: - Totals
+
+/// CPU, memory and network of every running container together, against the whole Mac.
+private struct MenuBarTotals: View {
+    let live: MenuBarLiveModel
+    private let cores = Double(ProcessInfo.processInfo.activeProcessorCount)
+    private let physicalMemory = ProcessInfo.processInfo.physicalMemory
+
+    var body: some View {
+        let totals = live.totals
+        HStack(alignment: .top, spacing: 14) {
+            tile(
+                title: "CPU",
+                value: totals.cpuPercent.map { StatsHistory.formatCPU($0 / cores) } ?? "—",
+                detail: totals.cpuPercent.map { String(format: "%.1f of %d cores", $0 / 100, Int(cores)) } ?? "of \(Int(cores)) cores",
+                fraction: totals.cpuPercent.map { $0 / (cores * 100) }
+            )
+            tile(
+                title: "Memory",
+                value: StatsHistory.formatBytesCompact(Double(totals.memoryBytes)),
+                detail: totals.memoryLimitBytes > 0
+                    ? "\(StatsHistory.formatBytesCompact(Double(totals.memoryLimitBytes))) given of \(StatsHistory.formatBytesCompact(Double(physicalMemory)))"
+                    : "of \(StatsHistory.formatBytesCompact(Double(physicalMemory)))",
+                fraction: Double(totals.memoryBytes) / Double(max(physicalMemory, 1))
+            )
+            tile(
+                title: "Network",
+                value: "↓ " + (totals.rx.map(StatsHistory.formatRate) ?? "—"),
+                detail: "↑ " + (totals.tx.map(StatsHistory.formatRate) ?? "—"),
+                fraction: nil
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func tile(title: String, value: String, detail: String, fraction: Double?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            SBSectionHeader(title)
+            Text(value).font(SBFont.metric).foregroundStyle(Color.sbInk).lineLimit(1)
+            Text(detail).font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1).minimumScaleFactor(0.85)
+            if let fraction {
+                SBUsageBar(fraction: fraction).frame(height: 3).padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Alerts
+
+private struct MenuBarAlerts: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            SBSectionHeader("Alerts").padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
+            ForEach(store.activeAlerts) { alert in
+                MenuBarRow {
+                    showMainWindow(store)
+                    store.focus(.container(alert.containerID), subTab: .stats, forceTrace: true)
+                } content: { _ in
+                    Image(systemName: alert.sfSymbol).foregroundStyle(Color.sbWarn).frame(width: 14)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(alert.containerName) · \(alert.title)").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk).lineLimit(1)
+                        Text(alert.detail).font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right").font(SBFont.secondary).foregroundStyle(Color.sbInk3)
+                }
+                .help("Open Stats")
+            }
+        }
+        .padding(.bottom, 8)
+    }
+}
+
+// MARK: - Containers
+
+private struct MenuBarContainers: View {
+    @Environment(Store.self) private var store
+    let live: MenuBarLiveModel
+    @ViewState<Bool> private var showStopped = false
+
+    var body: some View {
+        // Containers with an issue first, then running ones; stopped ones fold away below.
+        let running = store.containers.filter(\.running)
+            .sorted { (store.containerIssueText($0) != nil ? 0 : 1, $0.name) < (store.containerIssueText($1) != nil ? 0 : 1, $1.name) }
+        let stopped = store.containers.filter { !$0.running }
+        let visibleCount = running.count + (showStopped ? stopped.count : 0)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                SBSectionHeader("Containers")
+                Spacer()
+                Text(summary(running: running.count, stopped: stopped.count))
+                    .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+            }
+            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
+            if visibleCount > 8 {
+                ScrollView { rows(running: running, stopped: stopped) }
+                    .frame(height: 8 * 40)
+                    .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+            } else {
+                rows(running: running, stopped: stopped)
+            }
+        }
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder private func rows(running: [ContainerRow], stopped: [ContainerRow]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if running.isEmpty {
+                Text("No running containers").font(SBFont.body).foregroundStyle(Color.sbInk2)
+                    .padding(.horizontal, 14).padding(.vertical, 4)
+            }
+            ForEach(running) { row in
+                MenuBarContainerRow(container: row, stats: live.stats[row.id], rate: live.rates[row.id])
+            }
+            if !stopped.isEmpty {
+                MenuBarRow { showStopped.toggle() } content: { _ in
+                    Image(systemName: "chevron.right")
+                        .font(SBFont.secondaryMedium)
+                        .rotationEffect(.degrees(showStopped ? 90 : 0))
+                        .foregroundStyle(Color.sbInk2)
+                        .frame(width: 14)
+                    Text("Stopped (\(stopped.count))").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk2)
+                    Spacer()
+                }
+                .accessibilityLabel(showStopped ? "Hide stopped containers" : "Show stopped containers")
+                if showStopped {
+                    ForEach(stopped) { row in MenuBarContainerRow(container: row, stats: nil, rate: nil) }
+                }
+            }
+        }
+    }
+
+    private func summary(running: Int, stopped: Int) -> String {
+        let issues = store.containers.filter { store.containerIssueText($0) != nil }.count
+        var parts = ["\(running) running"]
+        if issues > 0 { parts.append(issues == 1 ? "1 issue" : "\(issues) issues") }
+        if stopped > 0 { parts.append("\(stopped) stopped") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// One container: its status light (green while running and healthy, yellow while its healthcheck is still starting,
+/// red with the cause when it has an issue), name and image or state, live CPU and memory, its port, and on hover the
+/// actions. Clicking it opens the container in Arca.
+private struct MenuBarContainerRow: View {
+    @Environment(Store.self) private var store
+    let container: ContainerRow
+    let stats: ContainerStats?
+    let rate: LiveNetworkRate?
+
+    var body: some View {
+        let issue = store.containerIssueText(container)
+        let busy = store.isBusy(container.id)
+        MenuBarRow {
+            showMainWindow(store)
+            store.focus(.container(container.id))
+        } content: { hovering in
+            SBStatusGlyph(status: status(issue: issue), size: 8.5, label: statusLabel(issue: issue))
+                .frame(width: 14)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(container.name).font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    .lineLimit(1).truncationMode(.middle)
+                Text(secondLine(issue: issue)).font(SBFont.secondary)
+                    .foregroundStyle(issue != nil ? Color.sbBad : (store.composeHealth[container.id] == .starting ? Color.sbWarn : Color.sbInk2))
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            .help(container.name)
+            Spacer(minLength: 6)
+            if hovering || busy {
+                actions(busy: busy)
+            } else {
+                if container.running, let stats {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(stats.cpuPercent.map(StatsHistory.formatCPU) ?? "—")
+                        Text(StatsHistory.formatBytesCompact(Double(stats.memoryUsageBytes ?? 0)))
+                    }
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                    .help(usageHelp(stats))
+                }
+                if container.running, let port = container.portMappings.first(where: { $0.url != nil }), let url = port.url {
+                    Button(":\(String(port.hostPort)) ↗") { NSWorkspace.shared.open(url) }
+                        .buttonStyle(SBButtonStyle(tone: .plug, compact: true))
+                        .help("Open \(url.absoluteString)")
+                }
+            }
+        }
+        .contextMenu { menu }
+    }
+
+    @ViewBuilder private func actions(busy: Bool) -> some View {
+        HStack(spacing: 2) {
+            if busy {
+                ProgressView().controlSize(.small)
+            } else if container.running {
+                iconButton("terminal", "Open shell in Terminal") { store.openShell(container) }
+                iconButton("arrow.clockwise", "Restart") { store.restart(container) }
+                iconButton("stop.fill", "Stop") { store.stop(container) }
+            } else {
+                iconButton("play.fill", "Start") { store.start(container) }
+            }
+        }
+    }
+
+    private func iconButton(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol).frame(width: 14) }
+            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+            .help(title)
+            .accessibilityLabel("\(title) \(container.name)")
+    }
+
+    @ViewBuilder private var menu: some View {
+        Button("Open in Arca") { showMainWindow(store); store.focus(.container(container.id)) }
+        Button("Logs") { showMainWindow(store); store.focus(.container(container.id), subTab: .logsExec) }
+        if container.running {
+            Button("Stats") { showMainWindow(store); store.focus(.container(container.id), subTab: .stats) }
+            ForEach(container.portMappings.compactMap(\.url), id: \.self) { url in
+                Button("Open \(url.host() ?? "localhost"):\(url.port ?? 0)") { NSWorkspace.shared.open(url) }
+            }
+            Divider()
+            Button("Open shell in Terminal") { store.openShell(container) }
+            Button("Restart") { store.restart(container) }
+            Button("Stop") { store.stop(container) }
+        } else {
+            Divider()
+            Button("Start") { store.start(container) }
+        }
+    }
+
+    private func status(issue: String?) -> SBStatusKind {
+        if issue != nil { return .bad }
+        guard container.running else { return .idle }
+        return store.composeHealth[container.id] == .starting ? .warn : .ok
+    }
+
+    private func statusLabel(issue: String?) -> String {
+        if let issue { return issue }
+        guard container.running else { return "Stopped" }
+        switch store.composeHealth[container.id] {
+        case .starting: return "Starting"
+        case .healthy: return "Running, healthy"
+        default: return "Running"
+        }
+    }
+
+    private func secondLine(issue: String?) -> String {
+        if let issue { return issue }
+        let image = ImageReference.displayParts(container.image, digest: "").name
+        if container.running, store.composeHealth[container.id] == .starting { return "starting · \(image)" }
+        if container.running, store.composeHealth[container.id] == .healthy { return "healthy · \(image)" }
+        return container.running ? image : "stopped · \(image)"
+    }
+
+    private func usageHelp(_ stats: ContainerStats) -> String {
+        var lines = ["CPU \(stats.cpuPercent.map(StatsHistory.formatCPU) ?? "—") (100% is one core)"]
+        let used = StatsHistory.formatBytesCompact(Double(stats.memoryUsageBytes ?? 0))
+        if let limit = stats.memoryLimitBytes, limit > 0 {
+            lines.append("Memory \(used) of \(StatsHistory.formatBytesCompact(Double(limit)))")
+        } else {
+            lines.append("Memory \(used)")
+        }
+        if let rate {
+            lines.append("Network ↓ \(StatsHistory.formatRate(rate.rx ?? 0)) ↑ \(StatsHistory.formatRate(rate.tx ?? 0))")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// A full-width panel row with the hover fill; `content` learns whether the pointer is on it.
+private struct MenuBarRow<Content: View>: View {
+    let action: () -> Void
+    @ViewBuilder let content: (Bool) -> Content
+    @ViewState<Bool> private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 8) { content(hovering) }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .background(hovering ? Color.sbHover : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .onTapGesture(perform: action)
+            .onHover { hovering = $0 }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
+            .padding(.horizontal, 6)
+    }
+}
+
+// MARK: - Disk and footer
+
+private struct MenuBarDiskLine: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        let overview = store.diskOverviewCore
+        MenuBarRow {
+            showMainWindow(store)
+            store.runFaultAction(.openDisk)
+        } content: { _ in
+            Image(systemName: "internaldrive").foregroundStyle(Color.sbInk2).frame(width: 14)
+            Text("Arca uses \(DiskOverview.formatBytes(overview.totalBytes))").font(SBFont.body).foregroundStyle(Color.sbInk)
+            if overview.reclaimableBytes > 0 {
+                Text("· \(DiskOverview.formatBytes(overview.reclaimableBytes)) reclaimable")
+                    .font(SBFont.body).foregroundStyle(Color.sbInk2)
+            }
+            Spacer(minLength: 6)
+            Image(systemName: "chevron.right").font(SBFont.secondary).foregroundStyle(Color.sbInk3)
+        }
+        .help("Open Disk in Arca")
+        .padding(.vertical, 4)
+    }
+}
+
+private struct MenuBarFooter: View {
+    @Environment(Store.self) private var store
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if store.engine.isRunning {
+                Button { showMainWindow(store); store.present(.run(RunOptions())) } label: {
+                    Label("Run container", systemImage: "plus")
+                }
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+            }
+            Spacer(minLength: 6)
+            Button("Open Arca") { showMainWindow(store) }
+                .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
+            Button { NSApplication.shared.activate(); openSettings() } label: { Image(systemName: "gearshape") }
+                .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                .help("Settings")
+                .accessibilityLabel("Settings")
+            Button { NSApplication.shared.terminate(nil) } label: { Image(systemName: "power") }
+                .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                .help("Quit Arca")
+                .accessibilityLabel("Quit Arca")
+                .keyboardShortcut("q")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 }
