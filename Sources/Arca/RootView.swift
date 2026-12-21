@@ -228,7 +228,10 @@ private struct SettingsPanel: View {
 
     private func handleMouseDown(at point: NSPoint, windowNumber: Int) {
         guard let window = window?(), window.windowNumber == windowNumber else { return }
-        guard point.y > window.contentLayoutRect.maxY else { return }
+        // The toolbar strip only: above the content area and inside the window's own frame.
+        let size = window.frame.size
+        guard point.y > window.contentLayoutRect.maxY, point.y <= size.height,
+              point.x >= 0, point.x <= size.width else { return }
         onClick?()
     }
 }
