@@ -2272,6 +2272,9 @@ final class ArcaCoreTests {
         // At the 10 s pace a batch that came back a little sooner than the last one still runs the derived work.
         XCTAssertTrue(StatsHistory.derivedDue(last: now.addingTimeInterval(-9.7), now: now, interval: 10))
         XCTAssertFalse(StatsHistory.derivedDue(last: now.addingTimeInterval(-4), now: now, interval: 10))
+        // Below the 10 s pace the derived work waits for the first tick at or past 10 s (3 s ticks: 12 s, not 9 s).
+        XCTAssertFalse(StatsHistory.derivedDue(last: now.addingTimeInterval(-9), now: now, interval: 3))
+        XCTAssertTrue(StatsHistory.derivedDue(last: now.addingTimeInterval(-12), now: now, interval: 3))
         // 1 s only while the XPC read works, the history is on and something is sampled.
         XCTAssertEqual(StatsHistory.sampleInterval(usingCLI: false, retention: .sevenDays, sampling: true), 1)
         XCTAssertEqual(StatsHistory.sampleInterval(usingCLI: true, retention: .sevenDays, sampling: true), 10)

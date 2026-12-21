@@ -1871,7 +1871,8 @@ struct SlowRefreshScope: OptionSet {
         let shouldHold = !appActive
             && engine.isRunning
             && statsRetention.isEnabled
-            && ((Preference.enabled(Preference.menuBarExtra) && containers.contains(where: \.running)) || !statsRecordings.isEmpty)
+            && ((Preference.enabled(Preference.menuBarExtra) && containers.contains(where: \.running))
+                || !StatsRecordings.intervals(statsRecordings, now: Date(), below: Preference.statsSampleInterval).isEmpty)
 
         if shouldHold {
             if backgroundStatsActivity == nil {
@@ -2249,6 +2250,8 @@ struct SlowRefreshScope: OptionSet {
                 updateBackgroundStatsActivity()
             }
             let intervals = StatsRecordings.intervals(statsRecordings, now: now, below: Preference.statsSampleInterval)
+            // Sample every may have changed in Settings: only recordings below it keep App Nap off.
+            updateBackgroundStatsActivity()
             if intervals.isEmpty {
                 // Every recording ended, or the sampling interval was set at or below theirs.
                 if statsRecordings.isEmpty { return }

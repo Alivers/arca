@@ -589,12 +589,14 @@ public enum StatsHistory {
         Date(timeIntervalSince1970: (now.timeIntervalSince1970 + max(1, interval)).rounded(.down) + 0.02)
     }
 
-    /// Whether the derived (10 s) work is due: none ran yet, or `derivedIntervalSeconds` passed, with half a sampling
-    /// `interval` of slack. Batches are stamped after the read, so at the 10 s pace (`container stats` takes a second or
-    /// two, give or take) a fixed small slack would skip every batch that came back a little sooner than the last one.
+    /// Whether the derived (10 s) work is due: none ran yet, or `derivedIntervalSeconds` passed. Batches are stamped
+    /// after the read, so there is slack: half a second below the 10 s pace (so with Sample every at 3 s the derived
+    /// work runs every 12 s, not every 9), and half the interval at it (`container stats` takes a second or two, give or
+    /// take, and a fixed small slack would skip every batch that came back a little sooner than the last one).
     public static func derivedDue(last: Date?, now: Date, interval: TimeInterval = sampleIntervalSeconds) -> Bool {
         guard let last else { return true }
-        return now.timeIntervalSince(last) >= derivedIntervalSeconds - interval / 2
+        let slack = interval >= derivedIntervalSeconds ? interval / 2 : min(0.5, interval / 2)
+        return now.timeIntervalSince(last) >= derivedIntervalSeconds - slack
     }
 
     /// Maximum interval between consecutive raw samples across which a cumulative byte counter delta is converted to a rate.

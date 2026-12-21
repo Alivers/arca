@@ -894,7 +894,6 @@ private struct StatsHistorySection: View {
     }
 }
 
-/// Settings → Alerts: resource alert toggles and threshold/duration pickers.
 extension StatsHistorySection {
     /// A short number field with its unit; the value applies on Return or when the field loses focus, so typing "30"
     /// never applies "3" on the way. Out of range shows the range instead of the unit.
@@ -911,6 +910,7 @@ extension StatsHistorySection {
     }
 }
 
+/// Settings → Alerts: resource alert toggles and threshold/duration pickers.
 private struct AlertsSettingsSection: View {
     @Environment(Store.self) private var store
 
