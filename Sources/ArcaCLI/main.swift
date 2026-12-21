@@ -7,7 +7,8 @@ import Glibc
 #endif
 
 // The `arca` command (see `ArcaCLI`), and Arca's Terminal `docker` when linked under that name (see
-// `DockerCommand`). Arguments go to `container` (or the real docker) as argv, never through a shell.
+// `DockerCommand`), which runs docker command lines on Apple Container. Arguments go to `container` as argv, never
+// through a shell.
 
 let environment = ProcessInfo.processInfo.environment
 let invokedAs = URL(fileURLWithPath: CommandLine.arguments.first ?? ArcaCLI.name).lastPathComponent
@@ -83,13 +84,29 @@ func withSpawnAttributes<T>(_ body: (UnsafePointer<SpawnAttributes>) -> T) -> T 
 
 // MARK: docker
 
-func docker(_ arguments: [String]) -> Never {
-    func passthrough() -> Never {
-        guard let real = DockerCommand.realDocker(path: environment["PATH"] ?? "") else {
-            fail("only build, push and tag run on Apple Container here, and no Docker is installed for `docker \(arguments.first ?? "")`. Use `container` instead.")
-        }
-        exec(real, ["docker"] + arguments)
+/// Reads one of `container`'s JSON lists, or stops with what went wrong.
+func readList(_ arguments: [String]) async -> String {
+    do {
+        return try await Runner.checked(RuntimeConfig(container: container).nativeCommand(arguments), timeout: 20)
+    } catch {
+        fail("could not read Apple Container: \(error.localizedDescription) Is the engine running (container system start)?")
     }
+}
+
+func readContainers() async -> [ContainerRow] {
+    do { return try NativeParser.containers(await readList(["list", "--all", "--format", "json"])) }
+    catch { fail(error.localizedDescription) }
+}
+
+/// Prints a listing; an empty one (`ps -q` with nothing running) prints nothing, not an empty line.
+func printListing(_ text: String) {
+    guard !text.isEmpty else { return }
+    FileHandle.standardOutput.write(Data((text + "\n").utf8))
+}
+
+/// Arca's `docker`: answers what it does itself (build, ps, images, port, inspect, several starts) and exits, or
+/// returns the `arca` arguments the docker command stands for, and whether they differ from what was typed.
+func docker(_ arguments: [String]) async -> (arguments: [String], translated: Bool) {
     let route: DockerCommand.Route
     do {
         route = try DockerCommand.route(arguments, folder: FileManager.default.currentDirectoryPath, environment: environment)
@@ -98,13 +115,47 @@ func docker(_ arguments: [String]) -> Never {
     }
     switch route {
     case .help:
-        if DockerCommand.realDocker(path: environment["PATH"] ?? "") != nil, !arguments.isEmpty { passthrough() }
         print(DockerCommand.usage)
         exit(0)
-    case .passthrough:
-        passthrough()
-    case .container(let args):
-        exec(container, ["container"] + args)
+    case .text(let text):
+        print(text)
+        exit(0)
+    case .arca(let args, let notes):
+        notes.forEach(say)
+        return (args, args != arguments)
+    case .steps(let commands):
+        signal(SIGINT) { _ in }
+        for command in commands {
+            show(command)
+            let status = run(container, ["container"] + command)
+            if status != 0 { exit(status) }
+        }
+        exit(0)
+    case .ps(let ps):
+        ps.notes.forEach(say)
+        printListing(ps.render(await readContainers()))
+        exit(0)
+    case .images(let images):
+        let result: CommandResult
+        do {
+            result = try await Runner.run(RuntimeConfig(container: container).nativeCommand(["image", "list", "--format", "json"]), timeout: 20)
+        } catch {
+            fail("could not read Apple Container: \(error.localizedDescription) Is the engine running (container system start)?")
+        }
+        let listing: (rows: [ImageRow], skipped: String?)
+        do { listing = try NativeParser.imageListing(output: result.output, errorOutput: result.errorOutput, status: result.status) }
+        catch { fail(error.localizedDescription) }
+        if let skipped = listing.skipped { say(skipped) }
+        printListing(images.render(listing.rows, containers: await readContainers()))
+        exit(0)
+    case .port(let name, let privatePort):
+        guard let row = await readContainers().first(where: { $0.id == name }) else { fail("No such container: \(name)") }
+        do { printListing(try DockerPort.render(row, privatePort: privatePort)) } catch { fail(error.localizedDescription) }
+        exit(0)
+    case .inspect(let names):
+        let containers = Set(await readContainers().map(\.id))
+        do { return (try DockerCommand.inspectArguments(names, containers: containers), true) }
+        catch { fail(error.localizedDescription, code: 125) }
     case .build(let line):
         for note in line.notes { say(note) }
         let build = line.options.commandArguments()
@@ -123,7 +174,16 @@ func docker(_ arguments: [String]) -> Never {
     }
 }
 
-if dockerMode { docker(arguments) }
+/// What `arca` is asked to do: the arguments as typed, or what a docker command line stands for.
+var cliArguments = arguments
+var dockerTranslated = false
+if dockerMode {
+    (cliArguments, dockerTranslated) = await docker(arguments)
+} else if let split = ArcaCLI.dockerArguments(arguments) {
+    let translated = await docker(split.docker)
+    cliArguments = split.globals + translated.arguments
+    dockerTranslated = translated.translated
+}
 
 // MARK: arca
 
@@ -146,7 +206,7 @@ func memoryAdvice(_ name: String) -> MemoryAdvice.Resolution? {
 
 let invocation: ArcaCLI.Invocation
 do {
-    invocation = try ArcaCLI.route(arguments, defaults: CLIDefaults.load(environment: environment), environment: environment,
+    invocation = try ArcaCLI.route(cliArguments, defaults: CLIDefaults.load(environment: environment), environment: environment,
                                    memoryAdvisor: memoryAdvice)
 } catch {
     fail(error.localizedDescription, code: 125)
@@ -595,14 +655,12 @@ case .version:
     let version = (info?["CFBundleShortVersionString"] as? String) ?? "development build"
     print("arca \(version) (Arca)")
     exit(run(container, ["container", "--version"]))
-case .docker(let args):
-    docker(args)
 case .container(let args):
     if globals.dryRun {
         print("container " + args.map(Command.quote).joined(separator: " "))
         exit(0)
     }
-    if invocation.translated && !globals.quiet { show(args) }
+    if (invocation.translated || dockerTranslated) && !globals.quiet { show(args) }
     if let hint = invocation.hintOnFailure {
         // Run as a child so a failure can be explained; Ctrl-C still reaches it (same process group).
         signal(SIGINT) { _ in }
