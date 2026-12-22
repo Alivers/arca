@@ -1110,6 +1110,12 @@ struct CommandDropdownOverlay: View {
                         ForEach(Array(resources.enumerated()), id: \.element.id) { idx, hit in
                             resourceRow(hit, selected: selectedIdx == resourcesOffset + idx)
                         }
+                        if snapshot.moreResources > 0 {
+                            Text("+\(snapshot.moreResources) more")
+                                .font(SBFont.secondary)
+                                .foregroundStyle(Color.sbInk2)
+                                .padding(.horizontal, 6).padding(.vertical, 3)
+                        }
                     }
                 }
 
@@ -1364,6 +1370,8 @@ enum CommandDropdownSearch {
         let parsed: SwitchboardCommandParser.Parsed?
         let starters: [(phrase: String, cli: String)]
         let resources: [ResourceHit]
+        /// How many matches the list leaves out.
+        let moreResources: Int
         let operations: [NativeOperation]
 
         var isEmpty: Bool {
@@ -1376,9 +1384,11 @@ enum CommandDropdownSearch {
         let q = store.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsed = q.isEmpty ? nil : store.parsedCommand
         let starters = (store.commandStartersOpen && q.isEmpty) ? starters(for: store) : []
-        let resources = q.isEmpty ? [] : matchingResources(query: q, store: store)
+        let matches = q.isEmpty ? [] : matchingResources(query: q, store: store)
+        // A label filter is a list the user asked for, so it shows more of it.
+        let resources = Array(matches.prefix(ContainerLabelFilter.query(q) == nil ? 6 : 12))
         let operations = q.isEmpty ? [] : matchingOperations(query: q)
-        return Snapshot(parsed: parsed, starters: starters, resources: resources, operations: operations)
+        return Snapshot(parsed: parsed, starters: starters, resources: resources, moreResources: matches.count - resources.count, operations: operations)
     }
 
     @MainActor
@@ -1459,7 +1469,7 @@ enum CommandDropdownSearch {
             }
         }
 
-        if labelFilters != nil { return Array(hits.prefix(12)) }
+        if labelFilters != nil { return hits }
 
         for net in store.effectiveNetworks where matches([net.name, net.subnet, "net", "network"]) {
             let count = store.containers(on: net.name).count
@@ -1517,7 +1527,7 @@ enum CommandDropdownSearch {
         // Names that match come before resources found through an image, a network or a state, whatever their kind.
         let ranked = hits.map { (hit: $0, rank: TextSearch.nameRank($0.name, query: q)) }.enumerated()
             .sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }
-        return ranked.prefix(6).map(\.element.hit)
+        return ranked.map(\.element.hit)
     }
 
     static func matchingOperations(query: String) -> [NativeOperation] {

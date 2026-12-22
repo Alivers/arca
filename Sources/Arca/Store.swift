@@ -308,14 +308,17 @@ enum Preference {
     var status = Status.running
     var output = ""
     @ObservationIgnored var task: Task<Void, Never>?
+    @ObservationIgnored private var lineOpen = false
     init(title: String, subject: String?, cliPreview: String = "") {
         self.title = title; self.subject = subject; self.cliPreview = cliPreview
     }
     var isRunning: Bool { status == .running }
     func cancel() { task?.cancel() }
     /// Adds streamed output, keeping about the last megabyte of a long build.
-    func append(_ text: String) { output = TerminalText.tail(output + text, limit: 2_000_000, keep: 1_000_000) }
-    func note(_ line: String) { output += (output.isEmpty || output.hasSuffix("\n") ? "" : "\n") + line + "\n" }
+    func append(_ chunk: TerminalText.Chunk) {
+        output = TerminalText.tail(TerminalText.joined(output, chunk, lineOpen: &lineOpen), limit: 2_000_000, keep: 1_000_000)
+    }
+    func note(_ line: String) { lineOpen = false; output += (output.isEmpty || output.hasSuffix("\n") ? "" : "\n") + line + "\n" }
 }
 
 /// Thread-safe snapshot of `RuntimeConfig` read by off-main-actor `FallbackStatsSource` when falling back to CLI.
@@ -2700,14 +2703,14 @@ struct SlowRefreshScope: OptionSet {
     static let streamedOutputLimit: UInt64 = 256 * 1_048_576
 
     func stream(_ command: Command, into job: Job, timeout: TimeInterval) async throws {
-        let (chunks, sink) = AsyncStream.makeStream(of: String.self)
+        let (chunks, sink) = AsyncStream.makeStream(of: TerminalText.Chunk.self)
         let reader = Task { for await chunk in chunks { job.append(chunk) } }
         let result: CommandResult
         do {
             // The output is read as it comes and the job keeps its tail, so a chatty build is not cut off at the
             // Runner's default limit.
             result = try await Runner.run(command, timeout: timeout, outputLimit: Self.streamedOutputLimit, resultLimit: 0) {
-                sink.yield(TerminalText.clean($0))
+                sink.yield(TerminalText.Chunk($0))
             }
         }
         catch { sink.finish(); await reader.value; throw error }

@@ -69,13 +69,16 @@ struct LogTextView: NSViewRepresentable {
         let change = TextChange(from: coordinator.text, to: text)
         // A new source, and output the reader has at its end, show the newest line; a reader who scrolled up stays put.
         let atEnd = scrollView.contentView.bounds.maxY >= textView.bounds.maxY - 24
-        var replaced = false
+        var replaced = false, endReplaced = false
         switch change {
         case .none:
             break
         case .append(let offset) where !sourceChanged:
             textView.appendText((text as NSString).substring(from: offset), atOffset: offset, attributes: attrs)
-        case .append, .replace:
+        case .replaceEnd(let offset) where !sourceChanged:
+            textView.replaceEnd((text as NSString).substring(from: offset), fromOffset: offset, attributes: attrs)
+            endReplaced = true
+        case .append, .replaceEnd, .replace:
             let top = followsEnd && !sourceChanged && !atEnd ? textView.topVisibleOffset() : nil
             textView.replaceText(text, attributes: attrs)
             replaced = true
@@ -85,13 +88,13 @@ struct LogTextView: NSViewRepresentable {
             if followsEnd { textView.scrollToEndOfDocument(nil) } else { textView.scrollToBeginningOfDocument(nil) }
         }
         coordinator.source = source; coordinator.text = text
-        updateHighlights(textView, coordinator: coordinator, replaced: replaced)
+        updateHighlights(textView, coordinator: coordinator, replaced: replaced, endReplaced: endReplaced)
     }
 
-    private func updateHighlights(_ textView: StyledLogTextView, coordinator: Coordinator, replaced: Bool) {
+    private func updateHighlights(_ textView: StyledLogTextView, coordinator: Coordinator, replaced: Bool, endReplaced: Bool) {
         let rangesChanged = coordinator.highlights != highlights
         let currentChanged = coordinator.currentHighlight != currentHighlight
-        guard replaced || rangesChanged || currentChanged else { return }
+        guard replaced || rangesChanged || currentChanged || (endReplaced && !highlights.isEmpty) else { return }
         // Replacing the text already dropped the old tints; otherwise clear them before tinting again.
         textView.setHighlights(highlights, current: currentHighlight, clearing: replaced ? [] : coordinator.highlights)
         if rangesChanged || currentChanged, let current = currentHighlight, highlights.indices.contains(current) {
@@ -149,6 +152,21 @@ private final class StyledLogTextView: NSTextView {
             contentStorage.performEditingTransaction { storage.append(attributed) }
         } else {
             storage.append(attributed)
+        }
+        needsDisplay = true
+    }
+
+    /// Replaces everything from `offset`, the start of the last line.
+    func replaceEnd(_ chunk: String, fromOffset offset: Int, attributes: [NSAttributedString.Key: Any]) {
+        while let last = lineStarts.last, last > offset { lineStarts.removeLast() }
+        lineStarts.append(contentsOf: Self.computeLineStarts(in: chunk as NSString, baseOffset: offset, includeBase: false))
+        guard let storage = textStorage, offset <= storage.length else { return }
+        let attributed = NSAttributedString(string: chunk, attributes: attributes)
+        let range = NSRange(location: offset, length: storage.length - offset)
+        if let contentStorage = textContentStorage {
+            contentStorage.performEditingTransaction { storage.replaceCharacters(in: range, with: attributed) }
+        } else {
+            storage.replaceCharacters(in: range, with: attributed)
         }
         needsDisplay = true
     }

@@ -1254,6 +1254,21 @@ final class ArcaCoreTests {
         XCTAssertEqual(TextChange(from: "", to: "b"), .append(from: 0))
         XCTAssertEqual(TextChange(from: "a\nb\n", to: "b\nc\n"), .replace)
         XCTAssertEqual(TextChange(from: "abc", to: "ab"), .replace)
+        XCTAssertEqual(TextChange(from: "é\n10%\n", to: "é\n20%\n"), .replaceEnd(from: 2))
+        XCTAssertEqual(TextChange(from: "a\n10%", to: "a\nready\nb\n"), .replaceEnd(from: 2))
+        XCTAssertEqual(TextChange(from: "a\nb\nc\n", to: "a\nc\n"), .replace)
+
+        // A progress bar stays one line however its output is cut into chunks.
+        func stream(_ chunks: [String]) -> String {
+            var text = "", open = false
+            for chunk in chunks { text = TerminalText.joined(text, TerminalText.Chunk(chunk), lineOpen: &open) }
+            return text
+        }
+        XCTAssertEqual(stream(["start\n", "\r", "10%\r", "20%\r30%\r", "100%\n", "done\n"]), "start\n100%\ndone\n")
+        XCTAssertEqual(stream(["10%\r", "\u{1B}[K\u{1B}[32m20%\u{1B}[0m\r", "\u{1B}[0m\n", "done"]), "20%\ndone")
+        XCTAssertEqual(stream(["10%\r", "\nnext\n"]), "10%\nnext\n")
+        XCTAssertEqual(stream(["10%\r", "\u{1B}[2K\nnext\n"]), "\nnext\n")
+        XCTAssertEqual(stream(["a\r\n", "b\n", "c"]), "a\nb\nc")
         // The line being read is found again after older lines are dropped, unless it was dropped too.
         XCTAssertEqual(TextChange.offset(of: 4, in: "one\ntwo\nsix\n", movedTo: "two\nsix\nten\n", sample: 4), 0)
         XCTAssertNil(TextChange.offset(of: 0, in: "one\ntwo\n", movedTo: "two\nsix\n", sample: 4))

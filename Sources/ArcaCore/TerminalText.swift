@@ -9,8 +9,40 @@ public enum TerminalText {
         var text = text
         return text.withUTF8 { bytes -> String? in
             guard bytes.contains(where: isControl) else { return nil }
-            return String(decoding: cleaned(bytes), as: UTF8.self)
+            return String(decoding: cleaned(bytes).bytes, as: UTF8.self)
         } ?? text
+    }
+
+    /// One piece of streamed output, cleaned on its own (off the main thread) and ready to be joined to what came before.
+    public struct Chunk: Equatable, Sendable {
+        public let text: String
+        /// The piece writes over, or erases, the line it starts on.
+        let rewritesLine: Bool
+        /// The piece ends in a lone carriage return, so the next one may rewrite its last line.
+        let leavesLineOpen: Bool
+
+        public init(_ raw: String) {
+            var raw = raw
+            (text, rewritesLine, leavesLineOpen) = raw.withUTF8 { bytes in
+                guard bytes.contains(where: TerminalText.isControl) else {
+                    return (String(decoding: bytes, as: UTF8.self), bytes.first.map { $0 != TerminalText.lineFeed } ?? false, false)
+                }
+                let result = TerminalText.cleaned(bytes)
+                return (String(decoding: result.bytes, as: UTF8.self), result.rewritesLine, bytes.last == TerminalText.carriageReturn)
+            }
+        }
+    }
+
+    /// `text` followed by `chunk`. When the previous chunk left its last line open (`lineOpen`), the new one takes that
+    /// line's place, so a progress bar stays one line however its output was cut into chunks.
+    public static func joined(_ text: String, _ chunk: Chunk, lineOpen: inout Bool) -> String {
+        var kept = text[...]
+        if lineOpen, kept.utf8.last == lineFeed {
+            kept.removeLast()
+            if chunk.rewritesLine { kept = kept.utf8.lastIndex(of: lineFeed).map { kept[...$0] } ?? "" }
+        }
+        lineOpen = chunk.leavesLineOpen
+        return kept + chunk.text
     }
 
     /// The end of `text`, at most `limit` UTF-8 bytes and cut at a line start, under a line saying that earlier lines are
@@ -35,7 +67,7 @@ public enum TerminalText {
         (byte < 0x20 && byte != lineFeed && byte != tab) || byte == 0x7F
     }
 
-    private static func cleaned(_ bytes: UnsafeBufferPointer<UInt8>) -> [UInt8] {
+    private static func cleaned(_ bytes: UnsafeBufferPointer<UInt8>) -> (bytes: [UInt8], rewritesLine: Bool) {
         var out: [UInt8] = []
         out.reserveCapacity(bytes.count)
         var lineStart = 0
@@ -43,7 +75,9 @@ public enum TerminalText {
         // After a lone carriage return the line stays until something is written over it or it is erased, so one that only
         // resets its colours or shows the cursor again (`100%\r ESC[0m`) keeps its text.
         var redrawing = false
+        var rewritesLine = false
         func redraw() {
+            if lineStart == 0 { rewritesLine = true }
             if redrawing { out.removeSubrange(lineStart...); redrawing = false }
         }
         while index < bytes.count {
@@ -82,7 +116,7 @@ public enum TerminalText {
             }
             index += 1
         }
-        return out
+        return (out, rewritesLine)
     }
 
     /// The index after the escape sequence that starts at `start`.
@@ -117,12 +151,25 @@ public enum TextChange: Equatable, Sendable {
     case none
     /// The old text is the start of the new one: only what follows this UTF-16 offset is added.
     case append(from: Int)
+    /// Only the last line differs (a progress bar): everything from this UTF-16 offset is replaced.
+    case replaceEnd(from: Int)
     /// The text differs earlier (a sliding window of log lines, a trimmed log): it is replaced.
     case replace
 
     public init(from old: String, to new: String) {
-        guard Self.isPrefix(old, of: new) else { self = .replace; return }
-        self = old.utf8.count == new.utf8.count ? .none : .append(from: old.utf16.count)
+        if Self.isPrefix(old, of: new) {
+            self = old.utf8.count == new.utf8.count ? .none : .append(from: old.utf16.count)
+        } else if let lineStart = Self.lastLineStart(of: old), Self.isPrefix(String(old[..<lineStart]), of: new) {
+            self = .replaceEnd(from: old.utf16.distance(from: old.startIndex, to: lineStart))
+        } else {
+            self = .replace
+        }
+    }
+
+    /// Where the last line that holds text starts; nil when it is the only one.
+    private static func lastLineStart(of text: String) -> String.Index? {
+        let line = text.utf8.last == 0x0A ? text.utf8.dropLast() : text.utf8[...]
+        return line.lastIndex(of: 0x0A).map { text.utf8.index(after: $0) }
     }
 
     private static func isPrefix(_ old: String, of new: String) -> Bool {
