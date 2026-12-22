@@ -585,8 +585,13 @@ private struct MenuBarTrailing<Accessory: View>: View {
     var body: some View {
         HStack(spacing: 6) {
             if let memoryBytes {
-                Text(cpuPercent.map(StatsHistory.formatCPU) ?? "—").frame(width: 42, alignment: .trailing)
-                Text(StatsHistory.formatBytesCompact(Double(memoryBytes))).frame(width: 34, alignment: .trailing)
+                HStack(spacing: 6) {
+                    Text(cpuPercent.map(StatsHistory.formatCPU) ?? "—").frame(width: 42, alignment: .trailing)
+                    // Five characters, like the "1024M" of a container at a 1 GB limit, take all of 34 pt.
+                    Text(StatsHistory.formatBytesCompact(Double(memoryBytes))).frame(width: 36, alignment: .trailing)
+                }
+                // On the numbers only: the port plug and the hover buttons have their own.
+                .help(help)
             }
             // An overlay on a fixed space: a frame around an empty accessory takes no room, and the numbers would move over.
             Color.clear.frame(width: 70, height: 22).overlay(alignment: .trailing) { accessory }
@@ -594,7 +599,6 @@ private struct MenuBarTrailing<Accessory: View>: View {
         .font(SBFont.monoSmall)
         .foregroundStyle(Color.sbInk2)
         .lineLimit(1)
-        .help(help)
     }
 }
 
@@ -612,6 +616,7 @@ private struct MenuBarStackRow: View {
         let stats = stack.rows.compactMap { live.stats[$0.id] }
         let cpu = stats.compactMap(\.cpuPercent)
         let busy = store.isBusy("stack " + stack.name)
+        let count = compose.map(store.stackCountText) ?? "\(stack.rows.count(where: \.running))/\(stack.rows.count) up"
         MenuBarRow(compact: true, action: toggle) { hovering in
             MenuBarFoldChevron(open: open)
             SBStatusGlyph(status: compose.map(store.stackStatusKind) ?? (stack.hasIssue ? .bad : .ok), size: 8.5, decorative: true)
@@ -636,8 +641,7 @@ private struct MenuBarStackRow: View {
                     }
                 } else {
                     // In the ports' column, so the name gets the width.
-                    Text(compose.map(store.stackCountText) ?? "\(stack.rows.count(where: \.running))/\(stack.rows.count) up")
-                        .font(SBFont.secondary.monospacedDigit())
+                    Text(count).font(SBFont.secondary.monospacedDigit())
                 }
             }
         }
@@ -649,7 +653,7 @@ private struct MenuBarStackRow: View {
                 Button("Restart stack") { store.stackRestart(compose) }.disabled(busy)
             }
         }
-        .accessibilityLabel("Stack \(stack.name), \(stack.rows.count(where: \.running)) of \(stack.rows.count) running")
+        .accessibilityLabel("Stack \(stack.name), \(count)\(stack.hasIssue ? ", has an issue" : "")")
         .accessibilityHint(open ? "Hides its containers" : "Shows its containers")
     }
 

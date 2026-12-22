@@ -1220,6 +1220,7 @@ final class ArcaCoreTests {
         XCTAssertEqual(MenuBarList.panelHeight(visibleHeight: 700), 640)
         XCTAssertEqual(MenuBarList.panelHeight(visibleHeight: 600), 584)
     }
+
     func testTerminalTextAndLogChanges() {
         XCTAssertEqual(TerminalText.clean("plain\ttext\n"), "plain\ttext\n")
         XCTAssertEqual(TerminalText.clean("\u{1B}[1;31merror\u{1B}[0m: no\r\nnext\r\n"), "error: no\nnext\n")

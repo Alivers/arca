@@ -460,7 +460,7 @@ enum SnapshotSampleData {
         sample.composeHealth["analytics-ingest"] = .starting
         for id in ["analytics-clickhouse", "monitoring-prometheus", "identity-platform-postgres", "postgres"] where sample.containers.contains(where: { $0.id == id }) {
             sample.activeAlerts.append(ResourceAlert(containerID: id, containerName: id, rule: .cpuHigh, triggeredAt: now.addingTimeInterval(-400),
-                                                     title: "CPU high", detail: "CPU at 97% for 5 min"))
+                                                     title: "\(id): CPU high", detail: "97% of 8 CPU for 5 min"))
         }
         return sample
     }
