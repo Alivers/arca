@@ -282,7 +282,7 @@ public struct StatsOptions: Equatable, Sendable {
         while i < arguments.count {
             let token = arguments[i]
             if !token.hasPrefix("-") || token == "-" {
-                options.containers.append(token)
+                if !options.containers.contains(token) { options.containers.append(token) }
                 i += 1
                 continue
             }
@@ -396,7 +396,7 @@ public struct UsageOptions: Equatable, Sendable {
         var i = 0
         while i < arguments.count {
             let token = arguments[i]
-            if !token.hasPrefix("-") { options.containers.append(token); i += 1; continue }
+            if !token.hasPrefix("-") { if !options.containers.contains(token) { options.containers.append(token) }; i += 1; continue }
             let (flag, inline) = RunFlags.split(token)
             func value() throws -> String {
                 if let inline { return inline }

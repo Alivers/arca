@@ -355,7 +355,7 @@ public enum DockerCommand {
                 note("\(flag) is left out: each container is its own VM, sized with --cpus and --memory.")
             case "--cpus":
                 let text = try value(flag, inline, &args)
-                guard let cpus = Double(text), cpus > 0 else { throw ArcaError.message("--cpus takes a number, like 2.") }
+                guard let cpus = Double(text), cpus > 0, cpus <= 1_024 else { throw ArcaError.message("--cpus takes a number, like 2.") }
                 let whole = Int(cpus.rounded(.up))
                 if Double(whole) != cpus { note("--cpus \(text) is rounded up to \(whole): Apple Container gives whole CPUs.") }
                 out += ["--cpus", String(whole)]

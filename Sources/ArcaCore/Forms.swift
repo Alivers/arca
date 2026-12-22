@@ -177,7 +177,7 @@ public struct NetworkOptions: Equatable, Sendable {
         let octets = parts.first?.split(separator: ".", omittingEmptySubsequences: false) ?? []
         guard parts.count == 2, octets.count == 4,
               let prefix = Int(parts[1]), parts[1].allSatisfy(\.isNumber), (0...32).contains(prefix),
-              octets.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isNumber) && Int($0)! <= 255 }) else {
+              octets.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isNumber) && (Int($0) ?? 256) <= 255 }) else {
             return "The subnet is written in CIDR form, like 192.168.100.0/24."
         }
         guard prefix <= 30 else { return "The subnet must be /30 or larger: vmnet needs room for the gateway and containers." }

@@ -45,7 +45,7 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
             }
         }
 
-        let order = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+        let order = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         var succeeded: [(Int, ContainerStats)] = []
         var transportFailure: XPCStatsError?
         var timeoutFailure: XPCStatsError?

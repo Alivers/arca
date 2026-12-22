@@ -230,6 +230,8 @@ final class ArcaCoreTests {
         volume.journalSize = "lots"; XCTAssertNotNil(volume.problem)
 
         // network create --subnet: what vmnet accepts (VmnetSubnetRules).
+        // Full-width digits, as a Chinese or Japanese input method types them.
+        XCTAssertNotNil(NetworkOptions.subnetProblem("１９２.168.100.0/24")); XCTAssertNotNil(NetworkOptions.subnetProblem("192.168.100.²/24"))
         for good in ["192.168.100.0/24", "10.0.0.0/8", "172.16.4.0/30", "172.31.255.0/24", "192.168.100.5/24"] { XCTAssertNil(NetworkOptions.subnetProblem(good)) }
         for bad in ["192.168.100.0/31", "192.168.100.0/32", "8.8.8.0/24", "172.32.0.0/16", "0.0.0.0/0", "192.168.300.0/24", "192.168.1.0", "192.168.1.0/x"] {
             XCTAssertNotNil(NetworkOptions.subnetProblem(bad))
@@ -1230,6 +1232,9 @@ final class ArcaCoreTests {
     }
 
     func testDockerBuildCommandLines() throws {
+        // Half-typed in ⌘K, which parses on every key press.
+        XCTAssertThrowsError(try BuildCommandLine.parse("docker build -o = .", folder: "/tmp"))
+        XCTAssertThrowsError(try BuildCommandLine.parse("docker build -o type=local,= .", folder: "/tmp"))
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent("arca-docker-\(UUID().uuidString)").path
         try fm.createDirectory(atPath: folder + "/docker", withIntermediateDirectories: true)
@@ -1687,7 +1692,7 @@ final class ArcaCoreTests {
         // docker port.
         XCTAssertEqual(try DockerPort.render(web, privatePort: nil), "80/tcp -> 0.0.0.0:8080")
         XCTAssertEqual(try DockerPort.render(web, privatePort: "80/tcp"), "0.0.0.0:8080")
-        XCTAssertThrowsError(try DockerPort.render(web, privatePort: "443"))
+        XCTAssertThrowsError(try DockerPort.render(web, privatePort: "443")); XCTAssertThrowsError(try DockerPort.render(web, privatePort: "/"))
         // A published range (-p 127.0.0.1:8000-8002:9000-9002/udp) is one mapping with a count.
         let range = PortMapping(hostAddress: "127.0.0.1", hostPort: 8000, containerPort: 9000, transport: "udp", count: 3)
         let ranged = ContainerRow(id: "r", name: "r", image: "x", state: "running", status: "", ports: "", portMappings: [range])
@@ -1982,6 +1987,18 @@ final class ArcaCoreTests {
     }
 
     func testComposeFileLoading() throws {
+        // Values that would overflow whole numbers, and aliases that expand without end, are refused, not a crash.
+        func load(_ yaml: String) throws -> ComposeProject {
+            try ComposeLoader.load(text: yaml, file: "/p/compose.yaml", directory: "/p", projectName: nil, environment: [:], dotEnv: nil)
+        }
+        for value in ["cpus: inf", "cpus: 1e30", "stop_grace_period: inf", "stop_grace_period: nan", "stop_grace_period: 1e30"] {
+            XCTAssertThrowsError(try load("services: {web: {image: nginx, \(value)}}"))
+        }
+        XCTAssertEqual(try load("services: {web: {image: nginx, stop_grace_period: 1m30s}}").services.first?.stopGracePeriod, 90)
+        let bomb = "a: &a [x,x,x,x,x,x,x,x,x,x]\n" + zip("bcdefghi", "abcdefgh").map { new, old in
+            "\(new): &\(new) [" + Array(repeating: "*\(old)", count: 10).joined(separator: ",") + "]\n"
+        }.joined()
+        XCTAssertThrowsError(try ComposeValue.parse(bomb))
         // Interpolation: defaults, required, alternatives, $$ and nesting; .env loses to the environment.
         let lookup: (String) -> String? = { ["A": "1", "EMPTY": ""][$0] }
         XCTAssertEqual(try ComposeInterpolation.apply("x$A-${A}-${B:-two}-${EMPTY:-d}-${EMPTY-d}-$${A}", lookup: lookup), "x1-1-two-d--${A}")
