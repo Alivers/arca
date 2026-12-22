@@ -594,6 +594,7 @@ private struct HeaderChangesButton: View {
         let unseen = store.unseenChangeCount
         let running = store.runningJobs.count
         let active = store.isChangesDeckActive
+        let label = running > 0 ? "Running \(running)" : (unseen > 0 ? "Since \(store.lastVisitTimeLabel) · \(unseen)" : "Changes")
         Button {
             store.openUtility(.changes)
         } label: {
@@ -604,10 +605,11 @@ private struct HeaderChangesButton: View {
                     Circle().fill(Color.sbAccent).frame(width: 6.5, height: 6.5)
                         .accessibilityHidden(true)
                 }
-                Text(running > 0 ? "Running \(running)" : (unseen > 0 ? "Since \(store.lastVisitTimeLabel) · \(unseen)" : "Changes"))
+                Text(label)
                     .font(SBFont.buttonCompact.monospacedDigit())
                     .foregroundStyle(active ? Color.sbAccent : Color.sbInk)
                     .contentTransition(.numericText())
+                    .sbAnimation(value: label)
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 2)
@@ -772,9 +774,12 @@ struct HostFabricPopover: View {
             return parts.joined(separator: " · ")
         }()
 
+        let macOS = ProcessInfo.processInfo.operatingSystemVersion
+        let macOSLabel = "macOS \(macOS.majorVersion)" + (macOS.minorVersion > 0 ? ".\(macOS.minorVersion)" : "")
+
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("This Mac · macOS 27")
+                Text("This Mac · \(macOSLabel)")
                     .font(SBFont.bodySemibold)
                     .foregroundStyle(Color.sbInk)
                 Spacer()
@@ -1454,7 +1459,24 @@ enum CommandDropdownSearch {
             }
         }
 
-        if labelFilters != nil { return hits }
+        if labelFilters != nil { return Array(hits.prefix(12)) }
+
+        for net in store.effectiveNetworks where matches([net.name, net.subnet, "net", "network"]) {
+            let count = store.containers(on: net.name).count
+            hits.append(ResourceHit(
+                id: .network(net.name), icon: .network, name: net.name,
+                meta: "\(count) container\(count == 1 ? "" : "s")", isBad: false, port: nil, portURL: nil, canLogs: false, canShell: false
+            ))
+        }
+
+        if store.engine.isRunning {
+            for stack in store.composeStacks where matches([stack.name, "stack", "compose"]) {
+                hits.append(ResourceHit(
+                    id: .stack(stack.name), icon: .stack, name: stack.name, meta: stack.isDown ? "down" : store.stackCountText(stack),
+                    isBad: false, port: nil, portURL: nil, canLogs: !stack.isDown, canShell: false
+                ))
+            }
+        }
 
         for clu in store.clusters {
             if matches([clu.name, clu.kubernetesVersion, clu.stateText, "clu", "k8s"]) {
@@ -1492,7 +1514,10 @@ enum CommandDropdownSearch {
             ))
         }
 
-        return Array(hits.prefix(6))
+        // Names that match come before resources found through an image, a network or a state, whatever their kind.
+        let ranked = hits.map { (hit: $0, rank: TextSearch.nameRank($0.name, query: q)) }.enumerated()
+            .sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }
+        return ranked.prefix(6).map(\.element.hit)
     }
 
     static func matchingOperations(query: String) -> [NativeOperation] {

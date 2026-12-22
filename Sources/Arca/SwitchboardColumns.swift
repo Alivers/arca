@@ -192,7 +192,7 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
             }
 
             Button { store.toggleColumn(column) } label: {
-                Image(systemName: "chevron.left.2")
+                Image(systemName: column == .clusters ? "chevron.right.2" : "chevron.left.2")
                     .font(.system(size: 9.5, weight: .semibold))
                     .symbolRenderingMode(.hierarchical)
             }
@@ -213,6 +213,7 @@ private struct ColumnHeaderBar<LeadingExtra: View>: View {
             .font(SBFont.secondary.monospacedDigit())
             .foregroundStyle(Color.sbInk2)
             .contentTransition(.numericText())
+            .sbAnimation(value: text)
             .lineLimit(1)
             .fixedSize()
     }
@@ -288,6 +289,8 @@ private struct NetworksContainersColumn: View {
                     .padding(.top, 4)
                 }
                 .padding(.vertical, 8)
+                .sbAnimation(value: store.foldedNetworks)
+                .sbAnimation(value: store.foldedStacks)
             }
             .scrollIndicators(.automatic)
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
@@ -394,7 +397,7 @@ private struct NetworkRailSection: View {
                 }
             }
         }
-        .opacity(netVis.opacity)
+        .sbDim(netVis.opacity)
     }
 
     private func matchesFilter(_ c: ContainerRow) -> Bool {
@@ -659,6 +662,7 @@ private struct ContainerRowCard: View {
                         .font(SBFont.monoSmall)
                         .foregroundStyle(Color.sbInk2)
                         .contentTransition(.numericText())
+                        .sbAnimation(value: metricText)
                         .lineLimit(1)
                         .fixedSize()
                 }
@@ -729,7 +733,7 @@ private struct ContainerRowCard: View {
         }
         .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 6)
         .sbRowTap { store.focus(id) }
-        .opacity(vis.opacity)
+        .sbDim(vis.opacity)
         .onHover { hovering = $0 }
         .contextMenu {
             if container.running {
@@ -1099,7 +1103,7 @@ private struct ClusterHeaderRow: View {
         }
         .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 5)
         .sbRowTap { store.focus(id) }
-        .opacity(vis.opacity)
+        .sbDim(vis.opacity)
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Write kubeconfig") { store.writeKubeconfig(cluster: cluster.name) }.disabled(busy)
@@ -1204,7 +1208,7 @@ private struct ClusterNodeRow: View {
         }
         .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 5)
         .sbRowTap { store.focus(id) }
-        .opacity(vis.opacity)
+        .sbDim(vis.opacity)
         .onHover { hovering = $0 }
         // Cluster nodes ONLY allow logs, inspect, stats, and shell (never start/stop/restart/delete).
         .contextMenu {
@@ -1339,7 +1343,7 @@ private struct MachineRowCard: View {
         }
         .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 5)
         .sbRowTap { store.focus(id) }
-        .opacity(vis.opacity)
+        .sbDim(vis.opacity)
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Run or open shell in Terminal") { store.openMachineInTerminal(machine.name) }
@@ -1518,6 +1522,9 @@ private struct VolumesImagesColumn: View {
                     }
                 }
                 .padding(.vertical, 8)
+                .sbAnimation(value: store.volumesFolded)
+                .sbAnimation(value: store.imagesFolded)
+                .sbAnimation(value: store.unusedImagesExpanded)
             }
             .scrollIndicators(.automatic)
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
@@ -1716,7 +1723,7 @@ private struct VolumePillRow: View {
         .frame(minHeight: 24)
         .sbListRow(dashedUnused: !summary.isMounted, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
         .sbRowTap { store.focus(id) }
-        .opacity(vis.opacity)
+        .sbDim(vis.opacity)
         .onHover { hovering = $0 }
         .help(vol.usedBytes != nil ? "\(vol.name) — \(summary.mountSummary) · \(vol.usageSummary)" : "\(vol.name) — \(summary.mountSummary)")
         .contextMenu {
@@ -1794,7 +1801,7 @@ private struct ImageCompactCard: View {
         .frame(minHeight: 24)
         .sbListRow(dashedUnused: false, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
         .sbRowTap { store.focus(id) }
-        .opacity(vis.opacity)
+        .sbDim(vis.opacity)
         .onHover { hovering = $0 }
         .help("\(img.reference) — \(entry.usageDetail)")
         .contextMenu {
@@ -1878,7 +1885,7 @@ private struct UnusedImagesGroupRow: View {
             store.unusedImagesExpanded.toggle()
             store.focus(.unusedImages, noTrace: true)
         }
-        .opacity(vis.opacity)
+        .sbDim(vis.opacity)
         .onHover { hovering = $0 }
         .help(unusedHelp)
         // Prune is hover-only on the row, so the menu keeps it one right-click (or VO-Shift-M) away.
@@ -1949,7 +1956,7 @@ private struct UnusedImageItemRow: View {
         }
         .sbListRow(dashedUnused: true, highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 4)
         .sbRowTap { store.focus(id) }
-        .opacity(vis.opacity)
+        .sbDim(vis.opacity)
         .onHover { hovering = $0 }
         .help(image.reference)
         .contextMenu {
@@ -2089,42 +2096,50 @@ struct SeamTraceBar: View {
                     .foregroundStyle(Color.sbInk2)
             }
             Rectangle().fill(Color.sbHairline).frame(height: 1)
-            VStack(alignment: .leading, spacing: 3) {
-                ForEach(trace.links) { link in
-                    let parts = link.readableParts
-                    Button {
-                        showAllLinks = false
-                        store.focus(link.id, forceTrace: true)
-                    } label: {
-                        HStack(spacing: 6) {
-                            SBTag(text: link.id.code)
-                            if !parts.prefix.isEmpty {
-                                Text(parts.prefix)
-                                    .font(SBFont.secondary)
-                                    .foregroundStyle(Color.sbAccent)
-                            }
-                            Text(parts.target)
-                                .font(SBFont.bodyMedium)
-                                .foregroundStyle(Color.sbInk)
-                                .lineLimit(1)
-                            if !parts.suffix.isEmpty {
-                                Text(parts.suffix)
-                                    .font(SBFont.secondary)
-                                    .foregroundStyle(Color.sbInk2)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 6).padding(.vertical, 4)
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                }
+            if trace.links.count > 14 {
+                ScrollView { allLinksList(trace.links) }.frame(height: 380)
+            } else {
+                allLinksList(trace.links)
             }
         }
         .padding(10)
         .frame(minWidth: 260, maxWidth: 360)
         .background(Color.sbSurface)
+    }
+
+    private func allLinksList(_ links: [SwitchboardTrace.Link]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(links) { link in
+                let parts = link.readableParts
+                Button {
+                    showAllLinks = false
+                    store.focus(link.id, forceTrace: true)
+                } label: {
+                    HStack(spacing: 6) {
+                        SBTag(text: link.id.code)
+                        if !parts.prefix.isEmpty {
+                            Text(parts.prefix)
+                                .font(SBFont.secondary)
+                                .foregroundStyle(Color.sbAccent)
+                        }
+                        Text(parts.target)
+                            .font(SBFont.bodyMedium)
+                            .foregroundStyle(Color.sbInk)
+                            .lineLimit(1)
+                        if !parts.suffix.isEmpty {
+                            Text(parts.suffix)
+                                .font(SBFont.secondary)
+                                .foregroundStyle(Color.sbInk2)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 6).padding(.vertical, 4)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     private static func measuredPieceWidth(_ piece: String) -> CGFloat {

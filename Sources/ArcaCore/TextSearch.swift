@@ -5,6 +5,29 @@ public enum TextSearch {
     /// Most matches reported; a one-letter query in a large document stops here.
     public static let defaultLimit = 5_000
 
+    /// The last line with something on it, read from the end so a long job output isn't split whole.
+    public static func lastLine(of text: String) -> String? {
+        var end = text.endIndex
+        while end > text.startIndex {
+            let head = text[..<end]
+            let start = head.lastIndex(where: \.isNewline).map { text.index(after: $0) } ?? text.startIndex
+            let line = text[start..<end]
+            if !line.allSatisfy(\.isWhitespace) { return String(line) }
+            guard start > text.startIndex else { return nil }
+            end = text.index(before: start)
+        }
+        return nil
+    }
+
+    /// How well a resource's name answers a `⌘K` query, lower first: the exact name, a name starting with it, a name
+    /// containing it, then resources only another field found.
+    public static func nameRank(_ name: String, query: String) -> Int {
+        let name = name.lowercased(), query = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if name == query { return 0 }
+        if name.hasPrefix(query) { return 1 }
+        return name.contains(query) ? 2 : 3
+    }
+
     /// UTF-16 ranges (as `NSString` and `NSTextView` count) of every case-insensitive match of `query`, in order and
     /// without overlaps. Leading and trailing whitespace in the query is ignored; an empty query matches nothing.
     public static func ranges(of query: String, in text: String, limit: Int = defaultLimit) -> [NSRange] {
@@ -20,6 +43,24 @@ public enum TextSearch {
             start = NSMaxRange(match)
         }
         return found
+    }
+
+    /// The lines of `text` that contain `query` (case-insensitive, surrounding whitespace ignored), each with its line
+    /// break; all of `text` for an empty query. Jumps from match to match, so filtering a long log stays fast.
+    public static func lines(containing query: String, in text: String) -> String {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return text }
+        let haystack = text as NSString
+        var kept = ""
+        var start = 0
+        while start < haystack.length {
+            let match = haystack.range(of: needle, options: [.caseInsensitive], range: NSRange(location: start, length: haystack.length - start))
+            guard match.location != NSNotFound, match.length > 0 else { break }
+            let line = haystack.lineRange(for: match)
+            kept += haystack.substring(with: line)
+            start = NSMaxRange(line)
+        }
+        return kept
     }
 
     /// The match index after stepping `by` from `current` (wrapping both ways), or nil without matches.

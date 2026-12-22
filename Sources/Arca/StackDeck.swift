@@ -405,10 +405,14 @@ private struct StackLogsPane: View {
     @ViewState<[ComposeStackLogs.Line]> private var lines: [ComposeStackLogs.Line] = []
     @ViewState<String> private var filter = ""
     @ViewState<Int> private var reload = 0
+    /// The stack `lines` were read for.
+    @ViewState<String?> private var linesStack: String? = nil
+    private var loaded: Bool { linesStack == stack.name }
 
     var body: some View {
+        let read = loaded ? lines : []
         let width = stack.services.map(\.name.count).max() ?? 4
-        let shown = filter.isEmpty ? lines : lines.filter { $0.text.localizedCaseInsensitiveContains(filter) || $0.service == filter }
+        let shown = filter.isEmpty ? read : read.filter { $0.text.localizedCaseInsensitiveContains(filter) || $0.service == filter }
         let text = shown.map { $0.service.padding(toLength: width, withPad: " ", startingAt: 0) + " | " + $0.text }.joined(separator: "\n")
         VStack(spacing: 6) {
             HStack(spacing: 6) {
@@ -424,7 +428,7 @@ private struct StackLogsPane: View {
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
             }
             OutputPanel(text: text, source: AnyHashable(stack.name + "|" + filter), followsEnd: true,
-                        placeholder: stack.isDown ? "\(stack.name) is down." : "No output.")
+                        placeholder: stack.isDown ? "\(stack.name) is down." : !loaded ? "" : read.isEmpty ? "No output." : "No lines match “\(filter)”.")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .task(id: stack.name + "#\(reload)") {
@@ -433,6 +437,7 @@ private struct StackLogsPane: View {
                 let fresh = await store.stackLogs(current)
                 if Task.isCancelled { return }
                 if fresh != lines { lines = fresh }
+                if linesStack != current.name { linesStack = current.name }
                 try? await Task.sleep(for: .seconds(5))
             }
         }

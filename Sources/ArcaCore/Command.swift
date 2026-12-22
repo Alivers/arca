@@ -56,9 +56,10 @@ public enum Runner {
     // Commands run off the main thread; timeout/cancellation terminates this process only, and so does
     // output beyond `outputLimit`, so a chatty command cannot fill the disk before it exits.
     // `onOutput` receives new complete lines about every 250 ms while the command runs, then the unterminated rest.
-    // A stream the caller consumes as it arrives (followed logs) can pass a larger `outputLimit`.
+    // A stream the caller consumes as it arrives (followed logs, job output) can pass a larger `outputLimit`, and a
+    // `resultLimit` so the result holds only the last bytes of each stream instead of reading all of it back.
     public static func run(_ command: Command, timeout: TimeInterval = 30, outputLimit: UInt64 = Runner.outputLimit,
-                           onOutput: (@Sendable (String) -> Void)? = nil) async throws -> CommandResult {
+                           resultLimit: UInt64? = nil, onOutput: (@Sendable (String) -> Void)? = nil) async throws -> CommandResult {
         let tooLarge = tooLargeMessage(outputLimit)
         let job = Task.detached(priority: .userInitiated) { () throws -> CommandResult in
             let fm = FileManager.default
@@ -90,18 +91,19 @@ public enum Runner {
                 let text = try out.newText(final: final) + err.newText(final: final)
                 if !text.isEmpty { onOutput(text) }
             }
-            let deadline = Date().addingTimeInterval(timeout)
+            let started = Date()
+            let deadline = started.addingTimeInterval(timeout)
             var nextPublish = Date()
             while process.isRunning {
                 if Task.isCancelled { try stop("Operation canceled. The backend task may still be running; refresh to check its state.") }
                 if Date() > deadline { try stop("Command timed out (\(Int(timeout))s). The backend task may still be running; refresh to check its state.") }
                 if try max(out.size(), err.size()) > outputLimit { try stop(tooLarge) }
                 if Date() >= nextPublish { try publish(final: false); nextPublish = Date().addingTimeInterval(0.25) }
-                try? await Task.sleep(for: .milliseconds(50))
+                try? await Task.sleep(for: pollInterval(elapsed: Date().timeIntervalSince(started), streaming: onOutput != nil))
             }
             if try max(out.size(), err.size()) > outputLimit { throw ArcaError.message(tooLarge) }
             try publish(final: true)
-            return try CommandResult(output: out.text(), errorOutput: err.text(), status: process.terminationStatus)
+            return try CommandResult(output: out.text(last: resultLimit), errorOutput: err.text(last: resultLimit), status: process.terminationStatus)
         }
         return try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
     }
@@ -109,6 +111,14 @@ public enum Runner {
         let result = try await run(command, timeout: timeout)
         guard result.status == 0 else { throw ArcaError.message(result.combined.isEmpty ? "Command failed with exit code \(result.status)" : result.combined) }
         return result.output
+    }
+    /// How long to wait before looking at the process again: list reads finish within tens of milliseconds, so the first
+    /// checks come quickly, while a build or a followed log that runs for minutes is checked a few times a second.
+    /// Cancelling wakes the wait at once.
+    public static func pollInterval(elapsed: TimeInterval, streaming: Bool) -> Duration {
+        if elapsed < 0.25 { return .milliseconds(5) }
+        if elapsed < 2 { return .milliseconds(20) }
+        return .milliseconds(streaming ? 100 : 50)
     }
     static func tooLargeMessage(_ limit: UInt64) -> String {
         let size = limit >= 1_048_576 ? "\(limit / 1_048_576) MB" : "\(limit / 1024) KB"
@@ -127,16 +137,20 @@ private final class Capture {
     }
     func size() throws -> UInt64 { try reader.seekToEnd() }
     /// Text written since the previous call, cut after the last line break unless `final`.
-    /// Line breaks are ASCII, so the cut never splits a UTF-8 sequence.
+    /// Line breaks are ASCII, so the cut never splits a UTF-8 sequence. A carriage return at the very end waits for the
+    /// next read, because it may be the first half of a CRLF.
     func newText(final: Bool) throws -> String {
         try reader.seek(toOffset: published)
         let data = try reader.readToEnd() ?? Data()
-        let end = final ? data.endIndex : (data.lastIndex(where: { $0 == 0x0A || $0 == 0x0D }).map { $0 + 1 } ?? data.startIndex)
+        let searched = data.last == 0x0D ? data.dropLast() : data
+        let end = final ? data.endIndex : (searched.lastIndex(where: { $0 == 0x0A || $0 == 0x0D }).map { $0 + 1 } ?? data.startIndex)
         published += UInt64(end - data.startIndex)
         return String(decoding: data[data.startIndex..<end], as: UTF8.self)
     }
-    func text() throws -> String {
-        try reader.seek(toOffset: 0)
+    /// Everything written, or only the last `last` bytes.
+    func text(last: UInt64? = nil) throws -> String {
+        let size = try reader.seekToEnd()
+        try reader.seek(toOffset: last.map { size > $0 ? size - $0 : 0 } ?? 0)
         return String(decoding: try reader.readToEnd() ?? Data(), as: UTF8.self)
     }
     func close() { try? writer.close(); try? reader.close() }
