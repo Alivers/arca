@@ -301,7 +301,7 @@ private struct MenuBarEngineOff: View {
                 Button("Set up in Arca") { showMainWindow(store) }
                     .buttonStyle(SBButtonStyle(tone: .primary))
             case .stopped:
-                Text("The engine is stopped. Containers start again with it.").font(SBFont.body).foregroundStyle(Color.sbInk2)
+                Text("The engine is stopped. Containers stay stopped until you start them.").font(SBFont.body).foregroundStyle(Color.sbInk2)
                 Button(store.isBusy("engine") ? "Starting…" : "Start engine") { store.startEngine() }
                     .buttonStyle(SBButtonStyle(tone: .primary))
                     .disabled(store.isBusy("engine"))
@@ -403,58 +403,62 @@ private struct MenuBarContainers: View {
 
     var body: some View {
         // Containers with an issue first, then running ones; stopped ones fold away below.
-        let running = store.containers.filter(\.running)
-            .sorted { (store.containerIssueText($0) != nil ? 0 : 1, $0.name) < (store.containerIssueText($1) != nil ? 0 : 1, $1.name) }
-        let stopped = store.containers.filter { !$0.running }
-        let visibleCount = running.count + (showStopped ? stopped.count : 0)
+        // One that failed isn't running, but it is the row to see, so it never hides among the stopped ones.
+        let issues = Set(store.containers.filter { store.containerIssueText($0) != nil }.map(\.id))
+        let shown = store.containers.filter { $0.running || issues.contains($0.id) }
+            .sorted { (issues.contains($0.id) ? 0 : 1, $0.name) < (issues.contains($1.id) ? 0 : 1, $1.name) }
+        let folded = store.containers.filter { !$0.running && !issues.contains($0.id) }
+        let visibleCount = shown.count + (showStopped ? folded.count : 0)
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 SBSectionHeader("Containers")
                 Spacer()
-                Text(summary(running: running.count, stopped: stopped.count))
+                Text(summary(issues: issues.count))
                     .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
             }
             .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
             if visibleCount > 8 {
-                ScrollView { rows(running: running, stopped: stopped) }
+                ScrollView { rows(shown: shown, folded: folded) }
                     .frame(height: 8 * 40)
                     .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             } else {
-                rows(running: running, stopped: stopped)
+                rows(shown: shown, folded: folded)
             }
         }
         .padding(.bottom, 8)
+        .sbAnimation(value: showStopped)
     }
 
-    @ViewBuilder private func rows(running: [ContainerRow], stopped: [ContainerRow]) -> some View {
+    @ViewBuilder private func rows(shown: [ContainerRow], folded: [ContainerRow]) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            if running.isEmpty {
+            if shown.isEmpty {
                 Text("No running containers").font(SBFont.body).foregroundStyle(Color.sbInk2)
                     .padding(.horizontal, 14).padding(.vertical, 4)
             }
-            ForEach(running) { row in
+            ForEach(shown) { row in
                 MenuBarContainerRow(container: row, stats: live.stats[row.id], rate: live.rates[row.id])
             }
-            if !stopped.isEmpty {
+            if !folded.isEmpty {
                 MenuBarRow { showStopped.toggle() } content: { _ in
                     Image(systemName: "chevron.right")
                         .font(SBFont.secondaryMedium)
                         .rotationEffect(.degrees(showStopped ? 90 : 0))
                         .foregroundStyle(Color.sbInk2)
                         .frame(width: 14)
-                    Text("Stopped (\(stopped.count))").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk2)
+                    Text("Stopped (\(folded.count))").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk2)
                     Spacer()
                 }
                 .accessibilityLabel(showStopped ? "Hide stopped containers" : "Show stopped containers")
                 if showStopped {
-                    ForEach(stopped) { row in MenuBarContainerRow(container: row, stats: nil, rate: nil) }
+                    ForEach(folded) { row in MenuBarContainerRow(container: row, stats: nil, rate: nil) }
                 }
             }
         }
     }
 
-    private func summary(running: Int, stopped: Int) -> String {
-        let issues = store.containers.filter { store.containerIssueText($0) != nil }.count
+    private func summary(issues: Int) -> String {
+        let running = store.containers.count(where: \.running)
+        let stopped = store.containers.count - running
         var parts = ["\(running) running"]
         if issues > 0 { parts.append(issues == 1 ? "1 issue" : "\(issues) issues") }
         if stopped > 0 { parts.append("\(stopped) stopped") }

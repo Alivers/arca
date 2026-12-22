@@ -428,6 +428,25 @@ struct SBSparkline: View {
 
 // MARK: - Buttons, Segments, Pills, Tags, and Inline Metadata Links
 
+private struct SBValueAnimation<Value: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let animation: Animation
+    let value: Value
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : animation, value: value)
+    }
+}
+
+private struct SBDim: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let opacity: Double
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion || opacity == 1 ? nil : .easeOut(duration: 0.15)) { $0.opacity(opacity) }
+    }
+}
+
 struct SBButtonStyle: ButtonStyle {
     enum Tone { case normal, primary, plug, ghost }
     var tone: Tone = .normal
@@ -462,6 +481,7 @@ struct SBButtonStyle: ButtonStyle {
                         DPlugShape().fill(background(pressed: configuration.isPressed))
                     } else {
                         rectShape.fill(background(pressed: configuration.isPressed))
+                            .brightness(tone == .primary && hovering && enabled ? 0.05 : 0)
                     }
                 }
                 .overlay {
@@ -1065,6 +1085,19 @@ extension View {
     /// Recessed segmented control track matching the Switchboard calm grammar with concentric corners.
     func sbSegmentedTrack() -> some View {
         modifier(SBSegmentedTrackModifier())
+    }
+
+    /// Animates only what changes together with `value` (folding a group, a counter's digits), and not at all under
+    /// Reduce Motion.
+    func sbAnimation<Value: Equatable>(_ animation: Animation = .snappy(duration: 0.20, extraBounce: 0), value: Value) -> some View {
+        modifier(SBValueAnimation(animation: animation, value: value))
+    }
+
+    /// Dims a row or group that isn't part of the current trace or ⌘K query, fading instead of snapping. Only the
+    /// opacity animates, so the selection fill and the row's text still change at once, and rows come back to full
+    /// opacity at once: clearing a query would otherwise redraw every row for the length of the fade.
+    func sbDim(_ opacity: Double) -> some View {
+        modifier(SBDim(opacity: opacity))
     }
 
     /// Calm box-free row surface for Columns 01, 02, and 03 with concentric corner geometry and focus ring.

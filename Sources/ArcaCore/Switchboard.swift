@@ -435,7 +435,7 @@ public struct MachineRecord: Identifiable, Hashable, Sendable {
             let cpus = cpusNum?.stringValue ?? (row["cpus"] as? String ?? "")
             let memBytes = (resources["memoryInBytes"] as? NSNumber)?.int64Value ?? (row["memoryInBytes"] as? NSNumber)?.int64Value
                 ?? (row["memory"] as? NSNumber)?.int64Value
-            let memory = memBytes.map(SystemDiskUsage.formatCompact) ?? (row["memory"] as? String ?? "")
+            let memory = memBytes.map { StatsHistory.formatBytesCompact(Double($0)) } ?? (row["memory"] as? String ?? "")
             let diskBytes = (row["diskSize"] as? NSNumber)?.int64Value ?? (row["diskInBytes"] as? NSNumber)?.int64Value
             let disk = diskBytes.map(SystemDiskUsage.formatCompact) ?? (row["disk"] as? String ?? "")
             let networks = status["networks"] as? [[String: Any]] ?? []
@@ -463,8 +463,11 @@ public struct BuilderStatus: Equatable, Sendable {
 
     public var running: Bool { state.lowercased() == "running" }
 
+    /// Memory sizes are binary everywhere in the app: a builder given `2g` reads `2.0G`.
+    public var memoryLabel: String { StatsHistory.formatBytesCompact(Double(memoryBytes)) }
+
     public var summary: String {
-        let mem = memoryBytes > 0 ? SystemDiskUsage.formatCompact(memoryBytes) : ""
+        let mem = memoryBytes > 0 ? memoryLabel : ""
         let cpuPart = cpus > 0 ? "\(cpus) CPU" : ""
         let spec = [cpuPart, mem].filter { !$0.isEmpty }.joined(separator: " · ")
         if running { return (spec.isEmpty ? "BuildKit · running" : "BuildKit · \(spec)") + (debug ? " · debug" : "") }
@@ -2126,10 +2129,26 @@ public struct SwitchboardRunDraft: Equatable, Sendable {
     private var trimmedImage: String { image.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
 
-    private var envEntries: [String] {
-        env.split(whereSeparator: { $0 == "," || $0.isNewline })
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+    private var envEntries: [String] { Self.environmentEntries(env) }
+
+    /// The `KEY=value` entries typed on one line. A comma ends an entry only when another `KEY=` follows it, so a value
+    /// keeps its own commas (`HOSTS=a,b, LOG_LEVEL=debug`); a line break always does.
+    public static func environmentEntries(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline).flatMap { line -> [String] in
+            var entries: [String] = []
+            for piece in line.split(separator: ",", omittingEmptySubsequences: false).map(String.init) {
+                let startsEntry = piece.range(of: #"^\s*[A-Za-z_][A-Za-z0-9_.-]*="#, options: .regularExpression) != nil
+                if startsEntry || entries.isEmpty { entries.append(piece) } else { entries[entries.count - 1] += "," + piece }
+            }
+            return entries
+        }
+        .map { entry in
+            // A separating comma left at the end (`A=1,`) isn't part of the value.
+            var entry = entry.trimmingCharacters(in: .whitespaces)
+            while entry.hasSuffix(",") { entry = String(entry.dropLast()).trimmingCharacters(in: .whitespaces) }
+            return entry
+        }
+        .filter { !$0.isEmpty }
     }
 
     public func runOptions() -> RunOptions {

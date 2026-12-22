@@ -131,7 +131,7 @@ SwiftUI Switchboard → ArcaCore → Foundation.Process → official container C
 - The file browser lists folders with the container's own `ls` and copies with `container copy`. Images without `ls` (distroless, scratch) cannot be browsed, though a known path can still be downloaded.
 - The only request Arca makes on its own is the daily release check, a read of `api.github.com/repos/apple/container/releases/latest`; Settings turns it off. Installers are only ever taken from apple/container's own release downloads.
 - Timeouts and cancellation are supported; canceling the CLI does not guarantee that work already submitted to the engine is undone, so refresh to check state.
-- A command that writes more than 2 MB is stopped and you are asked to use Terminal. The service log view shows the last 256 KB.
+- A command whose output Arca reads at once is stopped when it writes more than 2 MB, and you are asked to use Terminal. Job output keeps its last 2 MB on screen. The service log view shows the last 256 KB.
 - The app stores the CLI path and a few preferences; it does not persist environment variables entered when creating a container. The container overview hides environment values until you choose to show them. Logs and inspect output may contain sensitive data; review them before sharing.
 
 ## Open-source references
