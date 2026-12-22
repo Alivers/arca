@@ -118,14 +118,64 @@ private struct MenuBarScroll<Content: View>: View {
     /// Scrolls on by a page. It takes the clicks of the solid strip it sits on, which would otherwise open the container
     /// whose row is hidden under it.
     private var chevron: some View {
-        Image(systemName: "chevron.compact.down")
-            .foregroundStyle(Color.sbInk2)
-            .padding(.bottom, 2)
-            .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14, alignment: .bottom)
-            .contentShape(.rect)
-            .onTapGesture { withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { position.scrollTo(y: nextPage.y) } }
-            .help("Scroll down")
-            .accessibilityHidden(true)
+        MenuBarScrollStrip {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { position.scrollTo(y: nextPage.y) }
+        }
+        .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14)
+        .overlay(alignment: .bottom) {
+            Image(systemName: "chevron.compact.down")
+                .foregroundStyle(Color.sbInk2)
+                .padding(.bottom, 2)
+                .allowsHitTesting(false)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// The clickable strip under the chevron. An AppKit view, because scroll wheel events over a SwiftUI gesture that lies on
+/// top of a scroll view never reach that scroll view; this one hands them on.
+private struct MenuBarScrollStrip: NSViewRepresentable {
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> StripView {
+        let view = StripView()
+        view.toolTip = "Scroll down"
+        view.action = action
+        return view
+    }
+
+    func updateNSView(_ view: StripView, context: Context) { view.action = action }
+
+    final class StripView: NSView {
+        var action: () -> Void = {}
+        private weak var scrollView: NSScrollView?
+
+        override func mouseDown(with event: NSEvent) {}
+
+        override func mouseUp(with event: NSEvent) {
+            if bounds.contains(convert(event.locationInWindow, from: nil)) { action() }
+        }
+
+        override func scrollWheel(with event: NSEvent) {
+            if scrollView?.window == nil { scrollView = scrollViewBelow() }
+            if let scrollView { scrollView.scrollWheel(with: event) } else { super.scrollWheel(with: event) }
+        }
+
+        /// The scroll view this strip lies on: the nearest one in the view tree that covers it.
+        private func scrollViewBelow() -> NSScrollView? {
+            let strip = convert(bounds, to: nil)
+            let centre = NSPoint(x: strip.midX, y: strip.midY)
+            func search(_ view: NSView) -> NSScrollView? {
+                if let found = view as? NSScrollView, found.convert(found.bounds, to: nil).contains(centre) { return found }
+                return view.subviews.lazy.compactMap(search).first
+            }
+            var ancestor = superview
+            while let view = ancestor {
+                if let found = search(view) { return found }
+                ancestor = view.superview
+            }
+            return nil
+        }
     }
 }
 
