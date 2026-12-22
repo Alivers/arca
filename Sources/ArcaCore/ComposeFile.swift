@@ -35,23 +35,29 @@ public indirect enum ComposeValue: Equatable, Sendable {
             throw ArcaError.message("The compose file is not valid YAML: \(error)")
         }
         guard let node else { return .null }
-        return try from(node, depth: 0)
+        var budget = maxValues
+        return try from(node, depth: 0, budget: &budget)
     }
 
-    static func from(_ node: Node, depth: Int) throws -> ComposeValue {
+    /// Most values one file may expand to: a few nested aliases can otherwise grow into billions.
+    static let maxValues = 100_000
+
+    static func from(_ node: Node, depth: Int, budget: inout Int) throws -> ComposeValue {
         guard depth < 64 else { throw ArcaError.message("The compose file nests too deeply.") }
+        budget -= 1
+        guard budget >= 0 else { throw ArcaError.message("The compose file's aliases expand to more than \(maxValues) values.") }
         switch node {
         case .scalar(let scalar):
             if scalar.style == .plain && ["", "~", "null", "Null", "NULL"].contains(scalar.string) { return .null }
             return .string(scalar.string)
         case .sequence(let sequence):
-            return .list(try sequence.map { try from($0, depth: depth + 1) })
+            return .list(try sequence.map { try from($0, depth: depth + 1, budget: &budget) })
         case .mapping(let mapping):
             var merged: [(key: String, value: ComposeValue)] = []
             var own: [(key: String, value: ComposeValue)] = []
             for (keyNode, valueNode) in mapping {
                 guard case .scalar(let key) = keyNode else { throw ArcaError.message("A mapping key in the compose file is not a plain value.") }
-                let value = try from(valueNode, depth: depth + 1)
+                let value = try from(valueNode, depth: depth + 1, budget: &budget)
                 if key.string == "<<" && key.style == .plain {
                     // Merge keys: one mapping, or a list of them where earlier ones win; the mapping's own keys win over all.
                     let sources = value.list ?? [value]
@@ -703,7 +709,7 @@ public enum ComposeLoader {
                 service.memory = try memorySize(memory, "\(at).mem_limit")
             }
             if let cpus = value["cpus"]?.string ?? limits?["cpus"]?.string {
-                guard let number = Double(cpus), number > 0 else { throw ArcaError.message("\(at).cpus: “\(cpus)” is not a number of CPUs.") }
+                guard let number = Double(cpus), number > 0, number <= 1_024 else { throw ArcaError.message("\(at).cpus: “\(cpus)” is not a number of CPUs.") }
                 service.cpus = max(1, Int(number.rounded(.up)))
                 if service.cpus.map(Double.init) != number { warn("\(at).cpus \(cpus) is rounded up to \(service.cpus!) (Apple Container gives whole CPUs).") }
             }
@@ -811,7 +817,12 @@ public enum ComposeLoader {
     /// `1m30s`, `10s`, `500ms`, `2h`, or bare seconds.
     static func duration(_ value: ComposeValue?, _ at: String) throws -> TimeInterval? {
         guard let text = value?.string, !text.isEmpty else { return nil }
-        if let seconds = Double(text) { return seconds }
+        // Up to a year; also keeps `inf`, `nan` and `1e30` out of the whole seconds made from this later.
+        func checked(_ seconds: TimeInterval) throws -> TimeInterval {
+            guard seconds >= 0, seconds <= 31_536_000 else { throw ArcaError.message("\(at): “\(text)” is not a duration such as 10s or 1m30s.") }
+            return seconds
+        }
+        if let seconds = Double(text) { return try checked(seconds) }
         var total: TimeInterval = 0
         var number = ""
         var rest = Substring(text)
@@ -831,19 +842,19 @@ public enum ComposeLoader {
             number = ""
         }
         guard number.isEmpty else { throw ArcaError.message("\(at): “\(text)” is not a duration such as 10s or 1m30s.") }
-        return total
+        return try checked(total)
     }
 
     /// `512m`, `1g`, `1gb`, `2048` (bytes) → what `container --memory` takes.
     static func memorySize(_ text: String, _ at: String) throws -> String {
         let lowered = text.lowercased().replacingOccurrences(of: " ", with: "")
-        if let bytes = Int64(lowered) {
-            let mib = max(1, (bytes + 1_048_575) / 1_048_576)
-            return "\(mib)m"
+        if let bytes = Int64(lowered), bytes > 0 {
+            // Rounded up without adding first, which would overflow near `Int64.max`.
+            return "\(bytes / 1_048_576 + (bytes % 1_048_576 == 0 ? 0 : 1))m"
         }
         var trimmed = lowered
         if trimmed.hasSuffix("ib") { trimmed.removeLast(2) } else if trimmed.hasSuffix("b") { trimmed.removeLast() }
-        guard let unit = trimmed.last, "kmgt".contains(unit), Double(trimmed.dropLast()) != nil else {
+        guard let unit = trimmed.last, "kmgt".contains(unit), let size = Double(trimmed.dropLast()), size > 0, size.isFinite else {
             throw ArcaError.message("\(at): “\(text)” is not a memory size such as 512m or 2g.")
         }
         return trimmed

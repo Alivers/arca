@@ -91,10 +91,15 @@ public enum NativeParser {
     /// Parses ISO 8601 timestamps from CLI JSON.
     public static func date(_ value: Any?) -> Date? {
         guard let text = value as? String else { return nil }
+        return wholeSeconds.date(from: text) ?? fractionalSeconds.date(from: text)
+    }
+    // Shared, because creating a formatter costs far more than parsing with one and every refresh parses each row's dates.
+    private static let wholeSeconds = isoFormatter([.withInternetDateTime])
+    private static let fractionalSeconds = isoFormatter([.withInternetDateTime, .withFractionalSeconds])
+    private static func isoFormatter(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
         let formatter = ISO8601DateFormatter()
-        if let date = formatter.date(from: text) { return date }
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: text)
+        formatter.formatOptions = options
+        return formatter
     }
     public static func images(_ text: String) throws -> [ImageRow] {
         try objects(text).map { row in

@@ -230,6 +230,8 @@ final class ArcaCoreTests {
         volume.journalSize = "lots"; XCTAssertNotNil(volume.problem)
 
         // network create --subnet: what vmnet accepts (VmnetSubnetRules).
+        // Full-width digits, as a Chinese or Japanese input method types them.
+        XCTAssertNotNil(NetworkOptions.subnetProblem("１９２.168.100.0/24")); XCTAssertNotNil(NetworkOptions.subnetProblem("192.168.100.²/24"))
         for good in ["192.168.100.0/24", "10.0.0.0/8", "172.16.4.0/30", "172.31.255.0/24", "192.168.100.5/24"] { XCTAssertNil(NetworkOptions.subnetProblem(good)) }
         for bad in ["192.168.100.0/31", "192.168.100.0/32", "8.8.8.0/24", "172.32.0.0/16", "0.0.0.0/0", "192.168.300.0/24", "192.168.1.0", "192.168.1.0/x"] {
             XCTAssertNotNil(NetworkOptions.subnetProblem(bad))
@@ -683,7 +685,7 @@ final class ArcaCoreTests {
         XCTAssertEqual(realVols.first?.source, "/vols/pgdata/volume.img")
         let realVMs = try MachineRecord.parseJSON(#"[{"id":"arm-ci","status":"running","default":true,"ipAddress":"192.168.64.20/24","cpus":4,"memory":4294967296,"diskSize":34359738368,"createdDate":"2026-12-10T08:00:00Z"}]"#)
         XCTAssertEqual(realVMs.first?.name, "arm-ci"); XCTAssertEqual(realVMs.first?.running, true)
-        XCTAssertEqual(realVMs.first?.ip, "192.168.64.20"); XCTAssertEqual(realVMs.first?.memory, "4.3G")
+        XCTAssertEqual(realVMs.first?.ip, "192.168.64.20"); XCTAssertEqual(realVMs.first?.memory, "4.0G")
         XCTAssertEqual(realVMs.first?.isDefault, true)
         let realRegs = try RegistryRecord.parseJSON(#"[{"id":"ghcr.io","name":"ghcr.io","username":"aliver","creationDate":"2026-12-01T00:00:00Z","modificationDate":"2026-12-01T00:00:00Z","labels":{}}]"#)
         XCTAssertEqual(realRegs.first?.hostname, "ghcr.io"); XCTAssertEqual(realRegs.first?.username, "aliver")
@@ -1148,6 +1150,21 @@ final class ArcaCoreTests {
         XCTAssertTrue(exactArgs.contains("--cpus") && exactArgs.contains("2"))
         XCTAssertTrue(exactArgs.contains("--memory") && exactArgs.contains("512m"))
 
+        // A comma inside a value stays in it; only a comma before another `KEY=` or a line break starts an entry.
+        XCTAssertEqual(SwitchboardRunDraft.environmentEntries("HOSTS=a,b, LOG_LEVEL=debug"), ["HOSTS=a,b", "LOG_LEVEL=debug"])
+        XCTAssertEqual(SwitchboardRunDraft.environmentEntries("A=1,B=2,\nC=x,y"), ["A=1", "B=2", "C=x,y"])
+        XCTAssertEqual(SwitchboardRunDraft.environmentEntries(" , "), [])
+
+        // Published ranges, as `--publish` accepts them: both sides equally long, ports from 1 to 65535.
+        for good in ["8080:80", "127.0.0.1:8080:80/udp", "8000-8002:9000-9002", "[::1]:8000-8001:80-81/tcp"] {
+            XCTAssertTrue(RunOptions.isPortMapping(good))
+        }
+        for bad in ["8080", "8000-8002:9000-9001", "8002-8000:80-82", "0:80", "70000:80", "8080:80/sctp", "8000-:80"] {
+            XCTAssertFalse(RunOptions.isPortMapping(bad))
+        }
+        var range = RunOptions(image: "nginx"); range.ports = ["8000-8002:9000-9002"]
+        XCTAssertTrue(try range.arguments().contains("8000-8002:9000-9002"))
+
         // Build draft keeps placeholders atomic (no unrequested quotes).
         let emptyBuild = SwitchboardBuildDraft()
         XCTAssertEqual(emptyBuild.previewTokens(), ["container", "build", "--progress", "plain", "<context-dir>"])
@@ -1162,7 +1179,81 @@ final class ArcaCoreTests {
         XCTAssertEqual(SwitchboardTraceBarLayout.visibleCount(itemWidths: [200, 200], availableWidth: 100, moreChipWidth: 66, spacing: 5), 0)
     }
 
+    func testTerminalTextAndLogChanges() {
+        XCTAssertEqual(TerminalText.clean("plain\ttext\n"), "plain\ttext\n")
+        XCTAssertEqual(TerminalText.clean("\u{1B}[1;31merror\u{1B}[0m: no\r\nnext\r\n"), "error: no\nnext\n")
+        // A redrawn progress line keeps its last version, and a title sequence, charset switch or backspace leaves no trace.
+        XCTAssertEqual(TerminalText.clean("start\n10%\r50%\r100%\ndone"), "start\n100%\ndone")
+        XCTAssertEqual(TerminalText.clean("\u{1B}]0;title\u{07}a\u{1B}(Bb\u{1B}]8;;x\u{1B}\\c"), "abc")
+        XCTAssertEqual(TerminalText.clean("né\u{08}o"), "no")
+        XCTAssertEqual(TerminalText.clean("cut \u{1B}["), "cut ")
+        XCTAssertEqual(TerminalText.clean("last\r"), "last\n")
+        // Only text or an erase replaces a line after a carriage return, not a colour reset or a cursor switch.
+        XCTAssertEqual(TerminalText.clean("done\r\u{1B}[0m\u{1B}[?25h\nnext\n"), "done\nnext\n")
+        XCTAssertEqual(TerminalText.clean("50%\r\u{1B}[K\u{1B}[32m100%\u{1B}[0m\n"), "100%\n")
+        XCTAssertEqual(TerminalText.clean("gone\r\u{1B}[2K\nnext\n"), "\nnext\n")
+
+        let lines = (1...100).map { "line \($0)" }.joined(separator: "\n") + "\n"
+        XCTAssertEqual(TerminalText.tail(lines, limit: 10_000, keep: 100), lines)
+        let tail = TerminalText.tail(lines, limit: 200, keep: 100)
+        XCTAssertTrue(tail.hasPrefix(TerminalText.droppedNote + "line ")); XCTAssertTrue(tail.hasSuffix("line 99\nline 100\n"))
+        XCTAssertTrue(tail.utf8.count <= 100 + TerminalText.droppedNote.utf8.count)
+
+        XCTAssertEqual(TextChange(from: "a\n", to: "a\n"), .none)
+        XCTAssertEqual(TextChange(from: "é😀\n", to: "é😀\nb"), .append(from: 4))
+        XCTAssertEqual(TextChange(from: "", to: "b"), .append(from: 0))
+        XCTAssertEqual(TextChange(from: "a\nb\n", to: "b\nc\n"), .replace)
+        XCTAssertEqual(TextChange(from: "abc", to: "ab"), .replace)
+        XCTAssertEqual(TextChange(from: "é\n10%\n", to: "é\n20%\n"), .replaceEnd(from: 2))
+        XCTAssertEqual(TextChange(from: "a\n10%", to: "a\nready\nb\n"), .replaceEnd(from: 2))
+        XCTAssertEqual(TextChange(from: "a\nb\nc\n", to: "a\nc\n"), .replace)
+
+        // A progress bar stays one line however its output is cut into chunks.
+        func stream(_ chunks: [String]) -> String {
+            var text = "", open = false
+            for chunk in chunks { text = TerminalText.joined(text, TerminalText.Chunk(chunk), lineOpen: &open) }
+            return text
+        }
+        XCTAssertEqual(stream(["start\n", "\r", "10%\r", "20%\r30%\r", "100%\n", "done\n"]), "start\n100%\ndone\n")
+        XCTAssertEqual(stream(["10%\r", "\u{1B}[K\u{1B}[32m20%\u{1B}[0m\r", "\u{1B}[0m\n", "done"]), "20%\ndone")
+        XCTAssertEqual(stream(["10%\r", "\nnext\n"]), "10%\nnext\n")
+        XCTAssertEqual(stream(["10%\r", "\u{1B}[2K\nnext\n"]), "\nnext\n")
+        XCTAssertEqual(stream(["a\r\n", "b\n", "c"]), "a\nb\nc")
+        // The line being read is found again after older lines are dropped, unless it was dropped too.
+        XCTAssertEqual(TextChange.offset(of: 4, in: "one\ntwo\nsix\n", movedTo: "two\nsix\nten\n", sample: 4), 0)
+        XCTAssertNil(TextChange.offset(of: 0, in: "one\ntwo\n", movedTo: "two\nsix\n", sample: 4))
+        XCTAssertNil(TextChange.offset(of: 99, in: "one", movedTo: "one"))
+
+        XCTAssertEqual(TextSearch.lines(containing: "ERR", in: "ok\nerr 1\nok\nan err err\n"), "err 1\nan err err\n")
+        XCTAssertEqual(TextSearch.lines(containing: "  ", in: "a\nb"), "a\nb")
+        XCTAssertEqual(TextSearch.lines(containing: "z", in: "a\nb"), "")
+        XCTAssertEqual(TextSearch.lastLine(of: "a\nb \n\n  \n"), "b "); XCTAssertEqual(TextSearch.lastLine(of: "one"), "one")
+        XCTAssertNil(TextSearch.lastLine(of: "\n \n")); XCTAssertNil(TextSearch.lastLine(of: ""))
+        XCTAssertEqual(["web", "web-1", "my-web", "db"].map { TextSearch.nameRank($0, query: "WEB") }, [0, 1, 2, 3])
+    }
+
+    func testRunnerResultLimitAndPolling() async throws {
+        let store = Chunks()
+        let result = try await Runner.run(Command("/bin/sh", ["-c", "i=0; while [ $i -lt 2000 ]; do echo line-$i; i=$((i+1)); done"]), timeout: 20,
+                                          resultLimit: 10) { store.append($0) }
+        XCTAssertEqual(result.output, "line-1999\n"); XCTAssertEqual(store.all.joined().split(separator: "\n").count, 2000)
+        // A CRLF split between two reads arrives in one piece, so no line looks finished twice.
+        let split = Chunks()
+        _ = try await Runner.run(Command("/bin/sh", ["-c", "printf 'a\\r'; sleep 0.6; printf '\\nb\\n'"]), timeout: 10) { split.append($0) }
+        XCTAssertEqual(split.all.map(TerminalText.clean).joined(), "a\nb\n")
+        XCTAssertEqual(Runner.pollInterval(elapsed: 0, streaming: true), .milliseconds(5))
+        XCTAssertEqual(Runner.pollInterval(elapsed: 1, streaming: false), .milliseconds(20))
+        XCTAssertEqual(Runner.pollInterval(elapsed: 60, streaming: false), .milliseconds(50))
+        XCTAssertEqual(Runner.pollInterval(elapsed: 60, streaming: true), .milliseconds(100))
+        let started = Date()
+        for _ in 0..<5 { _ = try await Runner.run(Command("/bin/sh", ["-c", ":"])) }
+        XCTAssertTrue(Date().timeIntervalSince(started) < 2)
+    }
+
     func testDockerBuildCommandLines() throws {
+        // Half-typed in ⌘K, which parses on every key press.
+        XCTAssertThrowsError(try BuildCommandLine.parse("docker build -o = .", folder: "/tmp"))
+        XCTAssertThrowsError(try BuildCommandLine.parse("docker build -o type=local,= .", folder: "/tmp"))
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent("arca-docker-\(UUID().uuidString)").path
         try fm.createDirectory(atPath: folder + "/docker", withIntermediateDirectories: true)
@@ -1620,7 +1711,7 @@ final class ArcaCoreTests {
         // docker port.
         XCTAssertEqual(try DockerPort.render(web, privatePort: nil), "80/tcp -> 0.0.0.0:8080")
         XCTAssertEqual(try DockerPort.render(web, privatePort: "80/tcp"), "0.0.0.0:8080")
-        XCTAssertThrowsError(try DockerPort.render(web, privatePort: "443"))
+        XCTAssertThrowsError(try DockerPort.render(web, privatePort: "443")); XCTAssertThrowsError(try DockerPort.render(web, privatePort: "/"))
         // A published range (-p 127.0.0.1:8000-8002:9000-9002/udp) is one mapping with a count.
         let range = PortMapping(hostAddress: "127.0.0.1", hostPort: 8000, containerPort: 9000, transport: "udp", count: 3)
         let ranged = ContainerRow(id: "r", name: "r", image: "x", state: "running", status: "", ports: "", portMappings: [range])
@@ -1915,6 +2006,22 @@ final class ArcaCoreTests {
     }
 
     func testComposeFileLoading() throws {
+        // Values that would overflow whole numbers, and aliases that expand without end, are refused, not a crash.
+        func load(_ yaml: String) throws -> ComposeProject {
+            try ComposeLoader.load(text: yaml, file: "/p/compose.yaml", directory: "/p", projectName: nil, environment: [:], dotEnv: nil)
+        }
+        for value in ["cpus: inf", "cpus: 1e30", "stop_grace_period: inf", "stop_grace_period: nan", "stop_grace_period: 1e30",
+                      "mem_limit: -5", "mem_limit: infg", "mem_limit: -2g"] {
+            XCTAssertThrowsError(try load("services: {web: {image: nginx, \(value)}}"))
+        }
+        for (value, memory) in [("9223372036854775807", "8796093022208m"), ("1048576", "1m"), ("1048577", "2m"), ("1.5g", "1.5g")] {
+            XCTAssertEqual(try load("services: {web: {image: nginx, mem_limit: \(value)}}").services.first?.memory, memory)
+        }
+        XCTAssertEqual(try load("services: {web: {image: nginx, stop_grace_period: 1m30s}}").services.first?.stopGracePeriod, 90)
+        let bomb = "a: &a [x,x,x,x,x,x,x,x,x,x]\n" + zip("bcdefghi", "abcdefgh").map { new, old in
+            "\(new): &\(new) [" + Array(repeating: "*\(old)", count: 10).joined(separator: ",") + "]\n"
+        }.joined()
+        XCTAssertThrowsError(try ComposeValue.parse(bomb))
         // Interpolation: defaults, required, alternatives, $$ and nesting; .env loses to the environment.
         let lookup: (String) -> String? = { ["A": "1", "EMPTY": ""][$0] }
         XCTAssertEqual(try ComposeInterpolation.apply("x$A-${A}-${B:-two}-${EMPTY:-d}-${EMPTY-d}-$${A}", lookup: lookup), "x1-1-two-d--${A}")
@@ -2231,6 +2338,11 @@ final class ArcaCoreTests {
         XCTAssertEqual(try StatsOptions.parse(["web", "--record=5s"]).record, 5)
         XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "10s"]))
         XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1.5s"]))
+        // Too long for whole seconds and dates: refused, not a crash.
+        for huge in ["inf", "1e30", "1e300d"] {
+            XCTAssertNil(StatsQuery.parseDuration(huge))
+            for flag in ["--record", "--since", "--every"] { XCTAssertThrowsError(try StatsOptions.parse(["web", flag, huge])) }
+        }
         XCTAssertThrowsError(try StatsOptions.parse(["--record", "1s"]))
         XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1s", "--for", "2d"]))
         XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1s", "--since", "1h"]))
@@ -5459,6 +5571,8 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testPreparedStatsSeriesFilteringScalesAndEvents()
         suite.testDeckTabsCloseWhenResourcesAreGone()
         try suite.testLegacyHarborMigration()
-        print("PASS: 73 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, docker command translations (run, rm, logs, restart, inspect, prunes, volumes, networks, login, refusals) and docker ps / images / port listings and --format templates, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, arca stats --record, stats ticks and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (1 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 1 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration")
+        suite.testTerminalTextAndLogChanges()
+        try await suite.testRunnerResultLimitAndPolling()
+        print("PASS: 75 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, docker command translations (run, rm, logs, restart, inspect, prunes, volumes, networks, login, refusals) and docker ps / images / port listings and --format templates, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, arca stats --record, stats ticks and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (1 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 1 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration, terminal text cleaning / log tail and append detection / line filter, command result limit and polling")
     }
 }

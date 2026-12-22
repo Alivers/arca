@@ -205,6 +205,7 @@ private struct DeckDiskButton: View {
             Text(label)
                 .monospacedDigit()
                 .contentTransition(.numericText())
+                .sbAnimation(value: label)
         }
         .buttonStyle(SBButtonStyle(tone: active ? .primary : .normal, compact: true))
         .help("Open disk overview and safe cleanup (container system df)")
@@ -736,10 +737,15 @@ private struct DeckLogsAndExecSplit: View {
     @ViewState<String> private var logFilter = ""
     @ViewState<Bool> private var followLogs = false
     @ViewState<Int> private var reloadToken = 0
-    @ViewState<UUID> private var logSource = UUID()
+    /// The load that may write `logText`; a newer one makes late chunks of the previous target worthless.
+    @ViewState<UUID> private var logLoad = UUID()
+    @ViewState<SwitchboardResourceID?> private var logTarget: SwitchboardResourceID? = nil
+    @ViewState<Bool> private var logsLoading = false
+    @ViewState<LogFilterCache> private var filterCache = LogFilterCache()
 
     @ViewState<String> private var execDraft = ""
-    @ViewState<Bool> private var execBusy = false
+    /// The targets a command runs on right now, so a slow one doesn't block Exec on the others.
+    @ViewState<Set<SwitchboardResourceID>> private var execRunning: Set<SwitchboardResourceID> = []
     @FocusState private var filterFocused: Bool
     @FocusState private var execFocused: Bool
 
@@ -752,6 +758,32 @@ private struct DeckLogsAndExecSplit: View {
         let follow: Bool
         let reload: Int
         let engineRunning: Bool
+        /// Changes when the target starts, restarts or stops: its last lines are new then, and a followed log has ended.
+        let run: String
+    }
+
+    /// Keeps the filtered log between redraws, so typing a command doesn't filter a megabyte of text again.
+    private final class LogFilterCache {
+        struct Key: Equatable { var query: String; var text: String }
+        var memo = ValueMemo<Key, String>()
+    }
+
+    private var execBusy: Bool { execRunning.contains(target) }
+
+    private var runKey: String {
+        switch target {
+        case .container(let id):
+            guard let container = store.containers.first(where: { $0.id == id }) else { return "" }
+            return "\(container.running) \(container.details?.started?.timeIntervalSince1970 ?? 0)"
+        case .clusterNode(let cluster, let node):
+            return store.clusters.first { $0.name == cluster }?.nodes.first { $0.name == node }?.state ?? ""
+        case .machine(let name):
+            return store.machines.first { $0.name == name }?.state ?? ""
+        case .builder:
+            return store.builderStatus?.state ?? ""
+        default:
+            return ""
+        }
     }
 
     private var execStatus: SwitchboardExecStatus {
@@ -804,11 +836,7 @@ private struct DeckLogsAndExecSplit: View {
     }
 
     private var filteredLogText: String {
-        let q = logFilter.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return logText }
-        return logText.split(separator: "\n", omittingEmptySubsequences: false)
-            .filter { $0.localizedCaseInsensitiveContains(q) }
-            .joined(separator: "\n")
+        filterCache.memo.get(for: .init(query: logFilter, text: logText)) { TextSearch.lines(containing: logFilter, in: logText) }
     }
 
     private var execPresets: [String] {
@@ -826,6 +854,8 @@ private struct DeckLogsAndExecSplit: View {
 
     var body: some View {
         let entries = Array((store.execHistory[target] ?? []).suffix(6))
+        // Until the new target's load starts, `logText` still holds the previous one's lines.
+        let shownLog = logTarget == target ? filteredLogText : ""
 
         VStack(spacing: 0) {
             // Top bar for Logs or temporary Command Output
@@ -900,13 +930,13 @@ private struct DeckLogsAndExecSplit: View {
                         .help("Reload logs")
                         .accessibilityLabel("Reload logs")
                         .disabled(!store.engine.isRunning)
-                    Button { store.copy(filteredLogText); store.showToast("Copied logs") } label: {
+                    Button { store.copy(shownLog); store.showToast("Copied logs") } label: {
                         Image(systemName: "doc.on.doc").font(.system(size: 11))
                     }
                     .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                     .help("Copy logs")
                     .accessibilityLabel("Copy logs")
-                    .disabled(filteredLogText.isEmpty)
+                    .disabled(shownLog.isEmpty)
                 }
             }
             .padding(.horizontal, 12)
@@ -979,8 +1009,8 @@ private struct DeckLogsAndExecSplit: View {
                 }
             } else {
                 LogTextView(
-                    text: filteredLogText,
-                    source: "\(logSource.uuidString):\(logFilter)",
+                    text: shownLog,
+                    source: AnyHashable([AnyHashable(target), AnyHashable(logFilter)]),
                     followsEnd: true,
                     showLineChrome: true
                 )
@@ -991,8 +1021,8 @@ private struct DeckLogsAndExecSplit: View {
                         Text("Engine is stopped — start Apple Container to stream logs.")
                             .font(SBFont.secondary)
                             .foregroundStyle(Color.sbInk2)
-                    } else if filteredLogText.isEmpty {
-                        Text("No log output for \(store.displayName(for: target)).")
+                    } else if shownLog.isEmpty, !logsLoading, logTarget == target {
+                        Text(logText.isEmpty ? "No log output for \(store.displayName(for: target))." : "No lines match “\(logFilter)”.")
                             .font(SBFont.secondary)
                             .foregroundStyle(Color.sbInk2)
                     }
@@ -1078,7 +1108,7 @@ private struct DeckLogsAndExecSplit: View {
                 filterFocused = true
             }
         }
-        .task(id: LogKey(id: target, follow: followLogs, reload: reloadToken, engineRunning: store.engine.isRunning)) {
+        .task(id: LogKey(id: target, follow: followLogs, reload: reloadToken, engineRunning: store.engine.isRunning, run: runKey)) {
             await loadLogs()
         }
     }
@@ -1088,9 +1118,10 @@ private struct DeckLogsAndExecSplit: View {
         guard !trimmed.isEmpty, canExec, !execBusy else { return }
         execDraft = ""
         store.deckExecOutputTarget = target
-        execBusy = true
+        let target = self.target
+        execRunning.insert(target)
         Task {
-            defer { execBusy = false }
+            defer { execRunning.remove(target) }
             await store.runInlineExec(for: target, rawCommand: trimmed)
         }
     }
@@ -1109,27 +1140,50 @@ private struct DeckLogsAndExecSplit: View {
 
     private static let kept = 1_000_000
     private func loadLogs() async {
-        logText = ""; logSource = UUID()
+        let load = UUID()
+        logLoad = load
+        // The same target read again (restarted, reloaded, follow switched) keeps its lines until the new ones arrive.
+        if logTarget != target || !store.engine.isRunning { logText = "" }
+        logTarget = target
+        logsLoading = false
         guard store.engine.isRunning else { return }
         if SnapshotMode.isSampleMode {
             logText = SnapshotSampleData.logs(for: target)
             return
         }
-        guard let args = logCommandArgs else { return }
-        let (chunks, sink) = AsyncStream.makeStream(of: String.self)
-        let reader = Task {
-            for await chunk in chunks {
-                logText += chunk
-                if logText.utf16.count > Self.kept {
-                    logText = "[Earlier lines dropped]\n" + String(logText.suffix(Self.kept / 2))
-                }
+        guard let args = logCommandArgs else { logText = ""; return }
+        logsLoading = true
+        let (chunks, sink) = AsyncStream.makeStream(of: TerminalText.Chunk.self)
+        let reader = Task { () -> Bool in
+            var received = false, lineOpen = false
+            for await chunk in chunks where logLoad == load {
+                let text = TerminalText.joined(received ? logText : "", chunk, lineOpen: &lineOpen)
+                logText = TerminalText.tail(text, limit: Self.kept, keep: Self.kept / 2)
+                received = true
+                logsLoading = false
             }
+            return received
+        }
+        // A followed log that stays silent never "finishes" loading; say that it is empty after a moment.
+        let quiet = Task {
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled, logLoad == load { logsLoading = false }
         }
         let command = store.config.nativeCommand(args)
-        let limit: UInt64 = followLogs ? 256 * 1_048_576 : Runner.outputLimit
-        do { _ = try await Runner.run(command, timeout: followLogs ? 86_400 : 20, outputLimit: limit) { sink.yield($0) } }
-        catch { if !Task.isCancelled { sink.yield("\n" + error.localizedDescription + "\n") } }
-        sink.finish(); await reader.value
+        let limit: UInt64 = followLogs ? Store.streamedOutputLimit : Runner.outputLimit
+        do {
+            _ = try await Runner.run(command, timeout: followLogs ? 86_400 : 20, outputLimit: limit, resultLimit: 0) {
+                sink.yield(TerminalText.Chunk($0))
+            }
+        } catch {
+            if !Task.isCancelled { sink.yield(TerminalText.Chunk("\n" + error.localizedDescription + "\n")) }
+        }
+        sink.finish()
+        let received = await reader.value
+        quiet.cancel()
+        guard logLoad == load, !Task.isCancelled else { return }
+        if !received { logText = "" }
+        logsLoading = false
     }
 }
 
@@ -1230,7 +1284,8 @@ private struct DeckOverviewPane: View {
                             .overlay(alignment: .bottom) { Rectangle().fill(Color.sbHairline).frame(height: 1) }
                         }
                     } else {
-                        ForEach(middleRows(for: target), id: \.0) { row in
+                        // By position: a container can mount one volume twice, so keys repeat.
+                        ForEach(Array(middleRows(for: target).enumerated()), id: \.offset) { _, row in
                             overviewKVRow(key: row.0, value: row.1, valueColor: row.2)
                         }
                     }
@@ -1418,7 +1473,7 @@ private struct DeckOverviewPane: View {
                 .init(key: "runtime", value: "Apple Container"),
                 .init(key: "version", value: store.installedVersion ?? "—"),
                 .init(key: "state", value: store.engine.isRunning ? "running" : "stopped", valueColor: store.engine.isRunning ? .sbOk : .sbBad),
-                .init(key: "host", value: store.systemStatus?.hostOS ?? "macOS 27", valueColor: .sbInk2),
+                .init(key: "host", value: store.systemStatus?.hostOS ?? "macOS", valueColor: .sbInk2),
                 .init(key: "cli", value: store.config.container, valueColor: .sbInk2)
             ]
         case .builder:
@@ -1428,7 +1483,7 @@ private struct DeckOverviewPane: View {
                 .init(key: "name", value: b?.id ?? "buildkit"),
                 .init(key: "kind", value: "BLD (BuildKit)"),
                 .init(key: "state", value: bState, valueColor: b?.running == true ? .sbOk : .sbInk2),
-                .init(key: "resources", value: b.map { "\($0.cpus) CPU · \(SystemDiskUsage.formatCompact($0.memoryBytes))" } ?? "—"),
+                .init(key: "resources", value: b.map { "\($0.cpus) CPU · \($0.memoryLabel)" } ?? "—"),
                 .init(key: "image", value: b?.image ?? "—", valueColor: .sbInk2),
                 b?.running == true && b?.debug == true
                     ? .init(key: "debug", value: "on · pprof \(b?.ip ?? ""):10000 · BuildKit :10001 · no auth", valueColor: .sbWarn)
@@ -1969,7 +2024,7 @@ private struct DeckFilesPane: View {
                                     store.reveal(summary.volume.source)
                                 }
                             }
-                            ForEach(summary.mounts, id: \.containerID) { m in
+                            ForEach(Array(summary.mounts.enumerated()), id: \.offset) { _, m in
                                 fileRow(path: "\(m.containerName):\(m.destination)", detail: m.readOnly ? "read-only mount" : "read-write mount", actionLabel: "Browse") {
                                     store.focus(.container(m.containerID), subTab: .files, forceTrace: true)
                                 }
@@ -2065,6 +2120,8 @@ private struct DeckInspectPane: View {
     @Environment(Store.self) private var store
     let target: SwitchboardResourceID
     @ViewState<String> private var rawJSON = ""
+    /// The resource `rawJSON` belongs to.
+    @ViewState<SwitchboardResourceID?> private var rawJSONTarget: SwitchboardResourceID?
     @ViewState<Bool> private var agentBundle = false
     @ViewState<Int?> private var currentMatch: Int? = nil
     @ViewState<InspectDocumentCache> private var cache = InspectDocumentCache()
@@ -2081,7 +2138,7 @@ private struct DeckInspectPane: View {
         if agentBundle, case .container(let id) = target {
             return cache.agentJSON(for: id, topology: store.topology)
         }
-        return rawJSON
+        return rawJSONTarget == target ? rawJSON : ""
     }
 
     var body: some View {
@@ -2142,17 +2199,21 @@ private struct DeckInspectPane: View {
             }
         }
         .task(id: "\(target.id):\(store.changeCount)") {
-            rawJSON = ""
+            // The JSON shown stays while the same resource is read again after a job, so the text and the scroll
+            // position don't jump; `displayedJSON` already hides another resource's.
+            let target = target
             if SnapshotMode.isSampleMode {
-                rawJSON = SnapshotSampleData.inspectJSON(for: target)
+                rawJSON = SnapshotSampleData.inspectJSON(for: target); rawJSONTarget = target
                 return
             }
-            guard store.engine.isRunning else { rawJSON = "Engine is not running."; return }
+            guard store.engine.isRunning else { rawJSON = "Engine is not running."; rawJSONTarget = target; return }
             do {
                 let text = try await store.read(inspectCommandArgs(for: target), timeout: 15)
-                rawJSON = JSONText.pretty(text)
+                guard !Task.isCancelled else { return }
+                rawJSON = JSONText.pretty(text); rawJSONTarget = target
             } catch {
-                rawJSON = error.localizedDescription
+                guard !Task.isCancelled else { return }
+                rawJSON = error.localizedDescription; rawJSONTarget = target
             }
         }
     }
@@ -2427,13 +2488,20 @@ private struct CreateDeckContent: View {
     @Environment(Store.self) private var store
     @FocusState private var focusedField: Field?
 
+    /// The chosen network, or `default` once it has been deleted (nothing would show it as chosen any more).
+    private var draftNetwork: String {
+        let name = store.runDraftNetwork
+        guard store.engine.isRunning, !store.effectiveNetworks.contains(where: { $0.name == name }) else { return name }
+        return "default"
+    }
+
     private var runDraft: SwitchboardRunDraft {
         SwitchboardRunDraft(
             image: store.runDraftImage,
             name: store.runDraftName,
             hostPort: store.runDraftHostPort,
             containerPort: store.runDraftContainerPort,
-            network: store.runDraftNetwork,
+            network: draftNetwork,
             volume: store.runDraftVolume,
             cpus: store.runDraftCPUs,
             memory: store.runDraftMemory,
@@ -2675,12 +2743,29 @@ private struct CreateDeckContent: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Network").font(SBFont.secondary).foregroundStyle(Color.sbInk2)
                     HStack(spacing: 4) {
-                        ForEach(store.effectiveNetworks.prefix(4)) { net in
-                            SBPillButton(active: store.runDraftNetwork == net.name) {
+                        let networks = store.effectiveNetworks
+                        let chosen = draftNetwork
+                        // Four fit; with more, the chosen one always keeps a pill and the rest are in the menu.
+                        let pills = networks.count <= 4 ? networks
+                            : Array(networks.prefix(2)) + [networks.dropFirst(2).first { $0.name == chosen } ?? networks[2]]
+                        ForEach(pills) { net in
+                            SBPillButton(active: chosen == net.name) {
                                 store.runDraftNetwork = net.name
                             } label: {
                                 Text(net.name)
                             }
+                        }
+                        if pills.count < networks.count {
+                            Menu("+\(networks.count - pills.count) more") {
+                                ForEach(networks.filter { net in !pills.contains { $0.name == net.name } }) { net in
+                                    Button(net.name) { store.runDraftNetwork = net.name }
+                                }
+                            }
+                            .menuStyle(.button)
+                            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .accessibilityLabel("More networks")
                         }
                     }
                 }
@@ -2698,7 +2783,7 @@ private struct CreateDeckContent: View {
                     .focused($focusedField, equals: .pullRef)
                     .onSubmit { if validationProblem == nil { submit() } }
             }
-            Text("Pulls linux/arm64 into Apple Container using macOS Keychain credentials.")
+            Text("Pulls \(PullPolicy.appPlatform(defaults: CLIDefaults.load(), environment: ProcessInfo.processInfo.environment) ?? "every platform") into Apple Container using macOS Keychain credentials.")
                 .font(SBFont.secondary)
                 .foregroundStyle(Color.sbInk2)
                 .padding(.bottom, 5)
@@ -2782,7 +2867,7 @@ private struct CreateDeckContent: View {
         case .run:
             let cpus = store.runDraftCPUs.trimmingCharacters(in: .whitespaces)
             let mem = store.runDraftMemory.trimmingCharacters(in: .whitespaces)
-            return "Attaches to \(store.runDraftNetwork) · \(cpus.isEmpty ? "2" : cpus) CPU / \(mem.isEmpty ? "512m" : mem)"
+            return "Attaches to \(draftNetwork) · \(cpus.isEmpty ? "2" : cpus) CPU / \(mem.isEmpty ? "512m" : mem)"
         case .pull: return "Adds OCI image to Column 02"
         case .build:
             guard let options = buildDraft.buildOptions() else { return "Builds via BuildKit" }

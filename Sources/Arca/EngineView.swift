@@ -139,7 +139,7 @@ struct SetupGuide: View {
 
     @ViewBuilder private func progress(of job: Job?) -> some View {
         if let job {
-            Text(Self.lastLine(of: job.output) ?? "Working…")
+            Text(TextSearch.lastLine(of: job.output) ?? "Working…")
                 .font(SBFont.monoSmall).foregroundStyle(Color.sbInk2).lineLimit(2)
             HStack(spacing: 6) {
                 Button("Show output") { store.present(.output(job)) }
@@ -153,16 +153,12 @@ struct SetupGuide: View {
     @ViewBuilder private func failure(of job: Job?, prefix: String) -> some View {
         if let job, job.status == .failed {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(prefix + ": " + (Self.lastLine(of: job.output) ?? "see the output"))
+                Text(prefix + ": " + (TextSearch.lastLine(of: job.output) ?? "see the output"))
                     .font(SBFont.body).foregroundStyle(Color.sbBad).lineLimit(2)
                 Button("Show output") { store.present(.output(job)) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
             }
         }
-    }
-
-    private static func lastLine(of text: String) -> String? {
-        text.split(whereSeparator: \.isNewline).last { !$0.allSatisfy(\.isWhitespace) }.map(String.init)
     }
 }
 

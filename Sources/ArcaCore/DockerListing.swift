@@ -515,7 +515,7 @@ public enum DockerPort {
             return ports.map { "\($0.container)/\($0.transport) -> \($0.host)" }.joined(separator: "\n")
         }
         let pieces = privatePort.split(separator: "/", maxSplits: 1).map(String.init)
-        guard let port = Int(pieces[0]) else { throw ArcaError.message("\(privatePort) isn't a port such as 80 or 80/tcp.") }
+        guard let port = pieces.first.flatMap({ Int($0) }) else { throw ArcaError.message("\(privatePort) isn't a port such as 80 or 80/tcp.") }
         let proto = pieces.count > 1 ? pieces[1].lowercased() : "tcp"
         let found = ports.filter { $0.container == port && $0.transport == proto }
         guard !found.isEmpty else { throw ArcaError.message("No public port '\(port)/\(proto)' published for \(row.name)") }

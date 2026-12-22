@@ -84,7 +84,7 @@ struct StackRailSection: View {
                 }
             }
         }
-        .opacity(groupVis.opacity)
+        .sbDim(groupVis.opacity)
     }
 
     private var fileName: String {
@@ -123,11 +123,13 @@ private struct StackHeaderRow: View {
     let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var headerFocused: Bool
+    /// Keeps the hover-revealed buttons on screen while one of them has keyboard focus (see `ContainerRowCard`).
+    @FocusState private var actionFocus: Int?
 
     var body: some View {
         let traced = visualState.isTraced
         let headerBg: Color = traced ? .sbAccentSoft : (visualState.isSelected ? .sbSelected : .clear)
-        let showSecondary = hovering || headerFocused || visualState.isSelected
+        let showSecondary = hovering || headerFocused || actionFocus != nil || visualState.isSelected
 
         HStack(spacing: 6) {
             Button {
@@ -205,9 +207,11 @@ private struct StackHeaderRow: View {
                 HStack(spacing: 4) {
                     Button("Restart") { store.stackRestart(stack) }
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .focused($actionFocus, equals: 1)
                         .disabled(busy)
                     Button("Down") { store.confirmStackDown(stack) }
                         .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                        .focused($actionFocus, equals: 2)
                         .disabled(busy)
                 }
                 .fixedSize()
@@ -281,12 +285,13 @@ private struct StackServiceRow: View {
     let busy: Bool
     @ViewState<Bool> private var hovering = false
     @FocusState private var rowFocused: Bool
+    @FocusState private var actionFocus: Int?
 
     var body: some View {
         let row = service.container
         let faultCause = row.flatMap { SwitchboardFault.containerCauseText(state: $0.state) }
         let vis = visualState
-        let showSecondary = hovering || rowFocused || vis.isSelected
+        let showSecondary = hovering || rowFocused || actionFocus != nil || vis.isSelected
         let stateText: String = {
             guard let row else { return "not created" }
             if let faultCause { return faultCause }
@@ -305,7 +310,7 @@ private struct StackServiceRow: View {
                         .opacity(row == nil ? 0.4 : 1)
                     Text(service.name)
                         .font(SBFont.rowName)
-                        .foregroundStyle(row == nil ? Color.sbInk2 : Color.sbInk)
+                        .foregroundStyle(row == nil ? Color.sbInk2 : vis.highlight.nameInk)
                         .lineLimit(1)
                         .layoutPriority(2)
                     Text("\(service.name).\(stackName)")
@@ -353,9 +358,11 @@ private struct StackServiceRow: View {
                     HStack(spacing: 4) {
                         Button("Logs") { store.focus(.container(row.id), subTab: .logsExec, forceTrace: true) }
                             .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                            .focused($actionFocus, equals: 1)
                         if row.running {
                             Button("Shell") { store.openShell(row) }
                                 .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                                .focused($actionFocus, equals: 2)
                         }
                     }
                     .fixedSize()
@@ -371,7 +378,7 @@ private struct StackServiceRow: View {
         .sbRowTap {
             if let row { store.focus(.container(row.id)) } else { store.focus(.stack(stackName), subTab: .overview) }
         }
-        .opacity(vis.opacity)
+        .sbDim(vis.opacity)
         .onHover { hovering = $0 }
         .contextMenu {
             if let row {
@@ -386,8 +393,13 @@ private struct StackServiceRow: View {
                 Button("Logs + Exec") { store.focus(.container(row.id), subTab: .logsExec, forceTrace: true) }
                 Button("Overview") { store.focus(.container(row.id), subTab: .overview, forceTrace: true) }
                 Button("Stats") { store.focus(.container(row.id), subTab: .stats, forceTrace: true) }.disabled(!row.running)
+                Button("Files") { store.focus(.container(row.id), subTab: .files, forceTrace: true) }.disabled(!row.running)
                 Button("Inspect JSON") { store.focus(.container(row.id), subTab: .inspect, forceTrace: true) }
+                ForEach(row.portMappings.compactMap(\.url), id: \.self) { url in
+                    Button("Open \(url.host() ?? "localhost"):\(String(url.port ?? 0))") { store.openPort(url, for: .container(row.id)) }
+                }
                 Divider()
+                Button("Copy ID") { store.copy(row.id) }
             }
             Button("Stack topology") { store.focus(.stack(stackName), subTab: .overview, forceTrace: true) }
         }

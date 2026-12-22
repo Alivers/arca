@@ -169,7 +169,7 @@ struct ContainerMetricSample: Equatable {
 
     var compactLabel: String {
         let cpu = cpuPercent.map { "\(Int($0.rounded()))%" } ?? "—"
-        let mem = SystemDiskUsage.formatCompact(Int64(memoryBytes))
+        let mem = StatsHistory.formatBytesCompact(Double(memoryBytes))
         return "\(cpu) · \(mem)"
     }
 }
@@ -308,12 +308,17 @@ enum Preference {
     var status = Status.running
     var output = ""
     @ObservationIgnored var task: Task<Void, Never>?
+    @ObservationIgnored private var lineOpen = false
     init(title: String, subject: String?, cliPreview: String = "") {
         self.title = title; self.subject = subject; self.cliPreview = cliPreview
     }
     var isRunning: Bool { status == .running }
     func cancel() { task?.cancel() }
-    func note(_ line: String) { output += (output.isEmpty || output.hasSuffix("\n") ? "" : "\n") + line + "\n" }
+    /// Adds streamed output, keeping about the last megabyte of a long build.
+    func append(_ chunk: TerminalText.Chunk) {
+        output = TerminalText.tail(TerminalText.joined(output, chunk, lineOpen: &lineOpen), limit: 2_000_000, keep: 1_000_000)
+    }
+    func note(_ line: String) { lineOpen = false; output += (output.isEmpty || output.hasSuffix("\n") ? "" : "\n") + line + "\n" }
 }
 
 /// Thread-safe snapshot of `RuntimeConfig` read by off-main-actor `FallbackStatsSource` when falling back to CLI.
@@ -342,6 +347,7 @@ struct SlowRefreshScope: OptionSet {
     static let host     = SlowRefreshScope(rawValue: 1 << 1) // system status, registries, DNS, properties, builder
     static let machines = SlowRefreshScope(rawValue: 1 << 2) // machine list
     static let clusterNodes = SlowRefreshScope(rawValue: 1 << 3) // cluster list --nodes (per-node CPU and memory)
+    static let parts: [SlowRefreshScope] = [.df, .host, .machines, .clusterNodes]
     static let all: SlowRefreshScope = [.df, .host, .machines, .clusterNodes]
 }
 
@@ -496,7 +502,7 @@ struct SlowRefreshScope: OptionSet {
             if hostPopoverOpen && !oldValue {
                 legendPopoverOpen = false
                 settingsOpen = false
-                Task { await refreshSlow(.host) }
+                refreshSlowOnDemand(.host)
             }
         }
     }
@@ -611,7 +617,7 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var parsedCommandMemo = ValueMemo<ParsedCommandKey, SwitchboardCommandParser.Parsed?>()
     @ObservationIgnored private var diskOverviewCoreMemo = ValueMemo<DiskOverviewCoreKey, DiskOverview>()
     @ObservationIgnored private var effectiveNetworksMemo = ValueMemo<EffectiveNetworksKey, [NetworkRecord]>()
-    @ObservationIgnored private var containersByNetworkMemo = ValueMemo<[ContainerRow], [String: [ContainerRow]]>()
+    @ObservationIgnored private var containersByNetworkMemo = ValueMemo<ContainersByNetworkKey, [String: [ContainerRow]]>()
     @ObservationIgnored private var visualContextMemo = ValueMemo<VisualContextKey, SwitchboardVisualContext>()
     @ObservationIgnored private var imagesByCanonicalMemo = ValueMemo<[ImageRow], [String: ImageRow]>()
     @ObservationIgnored private var containerImageMetaMemo = ValueMemo<ContainerImageMetaKey, [String: ContainerImageMeta]>()
@@ -635,6 +641,10 @@ struct SlowRefreshScope: OptionSet {
         let clusters: [ClusterRecord]
         let containerError: String?
         let imageError: String?
+        let unhealthy: Set<String>
+    }
+    private struct ContainersByNetworkKey: Equatable {
+        let containers: [ContainerRow]
         let unhealthy: Set<String>
     }
     private struct TraceGraphKey: Equatable {
@@ -1142,8 +1152,11 @@ struct SlowRefreshScope: OptionSet {
     }
 
     private var containersByNetwork: [String: [ContainerRow]] {
-        let current = containers
-        return containersByNetworkMemo.get(for: current) {
+        let key = ContainersByNetworkKey(containers: containers, unhealthy: unhealthyContainerIDs)
+        return containersByNetworkMemo.get(for: key) {
+            let current = key.containers
+            // Failed and unhealthy containers first, as in the Issues filter and the menu bar.
+            let issues = Set(current.lazy.filter { SwitchboardFault.containerIssueText(state: $0.state, running: $0.running, unhealthy: key.unhealthy.contains($0.id)) != nil }.map(\.id))
             var grouped: [String: [ContainerRow]] = [:]
             for ctr in current {
                 let nets = ctr.details?.networks.map(\.name) ?? []
@@ -1158,8 +1171,7 @@ struct SlowRefreshScope: OptionSet {
             }
             for key in grouped.keys {
                 grouped[key]?.sort { lhs, rhs in
-                    let lf = SwitchboardFault.containerCauseText(state: lhs.state) != nil
-                    let rf = SwitchboardFault.containerCauseText(state: rhs.state) != nil
+                    let lf = issues.contains(lhs.id), rf = issues.contains(rhs.id)
                     if lf != rf { return lf }
                     if lhs.running != rhs.running { return lhs.running }
                     return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
@@ -1344,7 +1356,7 @@ struct SlowRefreshScope: OptionSet {
         legendPopoverOpen = false
         let onDemand = slowScope(for: target)
         if !onDemand.isEmpty {
-            Task { await refreshSlow(onDemand) }
+            refreshSlowOnDemand(onDemand)
         }
     }
 
@@ -1450,9 +1462,9 @@ struct SlowRefreshScope: OptionSet {
         case .containers:
             break
         case .storage:
-            Task { await refreshSlow(.df) }
+            refreshSlowOnDemand(.df)
         case .clusters:
-            Task { await refreshSlow([.machines, .clusterNodes]) }
+            refreshSlowOnDemand([.machines, .clusterNodes])
         }
     }
 
@@ -1466,7 +1478,7 @@ struct SlowRefreshScope: OptionSet {
         } else {
             deckMode = mode
             if deckHeight == .min { deckHeight = .std }
-            if mode == .disk { Task { await refreshSlow(.df) } }
+            if mode == .disk { refreshSlowOnDemand(.df) }
         }
         hostPopoverOpen = false
         legendPopoverOpen = false
@@ -2149,7 +2161,8 @@ struct SlowRefreshScope: OptionSet {
     }
 
     private func openContainerStatsFromNotification(containerID: String) {
-        sheet = nil
+        // A form with typed input stays open: the window comes forward on it and Stats waits behind.
+        if sheet?.dismissesOnBackdropTap == true { sheet = nil }
         confirmation = nil
         settingsOpen = false
         focus(.container(containerID), subTab: .stats, forceTrace: true)
@@ -2423,6 +2436,23 @@ struct SlowRefreshScope: OptionSet {
         return nil
     }
 
+    private struct SlowRead { var started: Date; var changeCount: Int }
+    /// When each slow scope was last read (or started being read), by its raw value.
+    @ObservationIgnored private var slowReads: [Int: SlowRead] = [:]
+
+    /// What opening a resource, column or popover asks for: reads only the parts that weren't read in the last few
+    /// seconds, so clicking through a list of volumes doesn't run `system df` for each one. A job that ended since then
+    /// makes every part due again.
+    func refreshSlowOnDemand(_ scope: SlowRefreshScope) {
+        var due: SlowRefreshScope = []
+        for part in SlowRefreshScope.parts where scope.contains(part) {
+            if let last = slowReads[part.rawValue], last.changeCount == changeCount, Date().timeIntervalSince(last.started) < 5 { continue }
+            due.insert(part)
+        }
+        guard !due.isEmpty else { return }
+        Task { await refreshSlow(due) }
+    }
+
     /// Slow 45 s / on-demand reads: `system df`, `system status`, registries, DNS, properties, builder, Linux machines,
     /// and `cluster list --nodes` for per-node CPU and memory (kept between reads; the 6 s pass reads only the JSON list).
     func refreshSlow(_ scope: SlowRefreshScope, snapshot: RuntimeConfig? = nil) async {
@@ -2435,6 +2465,7 @@ struct SlowRefreshScope: OptionSet {
         let readStatus = readHost || (readDF && (systemStatus?.appRoot.isEmpty ?? true))
         let readMachines = scope.contains(.machines)
         let readNodes = scope.contains(.clusterNodes)
+        for part in SlowRefreshScope.parts where scope.contains(part) { slowReads[part.rawValue] = SlowRead(started: Date(), changeCount: changeCount) }
         let probe = PerfProbe.begin()
         defer { PerfProbe.end("slow refresh", probe) }
 
@@ -2605,7 +2636,8 @@ struct SlowRefreshScope: OptionSet {
         if let subject, isBusy(subject) { return nil }
         let job = Job(title: title, subject: subject, cliPreview: cliPreview)
         jobs.insert(job, at: 0)
-        if jobs.count > 40 { jobs.removeLast(jobs.count - 40) }
+        // Finished jobs make room; a job that still runs stays listed, with its Cancel button.
+        while jobs.count > 40, let oldest = jobs.lastIndex(where: { !$0.isRunning }) { jobs.remove(at: oldest) }
         if showOutput { present(.output(job)) }
         job.task = Task { [self] in
             do {
@@ -2666,11 +2698,20 @@ struct SlowRefreshScope: OptionSet {
         }
     }
 
+    /// How much a streamed command may write before it is stopped, so a runaway one can't fill the disk.
+    static let streamedOutputLimit: UInt64 = 256 * 1_048_576
+
     func stream(_ command: Command, into job: Job, timeout: TimeInterval) async throws {
-        let (chunks, sink) = AsyncStream.makeStream(of: String.self)
-        let reader = Task { for await chunk in chunks { job.output += chunk } }
+        let (chunks, sink) = AsyncStream.makeStream(of: TerminalText.Chunk.self)
+        let reader = Task { for await chunk in chunks { job.append(chunk) } }
         let result: CommandResult
-        do { result = try await Runner.run(command, timeout: timeout) { sink.yield($0) } }
+        do {
+            // The output is read as it comes and the job keeps its tail, so a chatty build is not cut off at the
+            // Runner's default limit.
+            result = try await Runner.run(command, timeout: timeout, outputLimit: Self.streamedOutputLimit, resultLimit: 0) {
+                sink.yield(TerminalText.Chunk($0))
+            }
+        }
         catch { sink.finish(); await reader.value; throw error }
         sink.finish(); await reader.value
         guard result.status == 0 else { throw ArcaError.message("Exited with code \(result.status).") }
@@ -2727,7 +2768,7 @@ struct SlowRefreshScope: OptionSet {
               job.status == .failed || Date().timeIntervalSince(job.started) >= 5 else { return }
         let content = UNMutableNotificationContent()
         content.title = job.status == .failed ? "\(job.title) failed" : "\(job.title) finished"
-        content.body = job.output.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+        content.body = TextSearch.lastLine(of: job.output) ?? ""
         let request = UNNotificationRequest(identifier: job.id.uuidString, content: content, trigger: nil)
         Task {
             let center = UNUserNotificationCenter.current()
@@ -2766,7 +2807,7 @@ struct SlowRefreshScope: OptionSet {
 
         do {
             let res = try await Runner.run(command, timeout: 30)
-            let out = res.combined.trimmingCharacters(in: .whitespacesAndNewlines)
+            let out = TerminalText.clean(res.combined).trimmingCharacters(in: .whitespacesAndNewlines)
             appendExec(target: target, command: trimmed, output: out.isEmpty ? "(exit \(res.status), no output)" : out, status: res.status)
         } catch {
             appendExec(target: target, command: trimmed, output: error.localizedDescription, status: 1)
@@ -2790,7 +2831,7 @@ struct SlowRefreshScope: OptionSet {
         confirmation = nil
         sheet = route
         if case .engine = route {
-            Task { await refreshSlow([.host, .df]) }
+            refreshSlowOnDemand([.host, .df])
         }
     }
 
@@ -3198,7 +3239,7 @@ struct SlowRefreshScope: OptionSet {
                         self.openInTerminal(self.config.nativeCommand(args), title: preview)
                     }
                 } else {
-                    self.perform("container " + args.prefix(2).joined(separator: " "), command: self.config.nativeCommand(args), showOutput: true)
+                    self.perform("container " + args.prefix(2).joined(separator: " "), command: self.config.nativeCommand(args), showOutput: true, timeout: 3600)
                 }
             }
             if parsed.requiresConfirmation {

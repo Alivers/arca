@@ -989,7 +989,7 @@ private struct DiskItemRow: View {
         let rowTooltip: String = {
             let exact = item.bytes.map { " · \(DiskOverview.formatBytes($0)) (\(DiskOverview.formatExactBytes($0)))" } ?? ""
             if item.state == .dangling {
-                return "\(item.id)\(exact) · dangling — removed by 'Remove dangling + orphaned layers' (container image prune)"
+                return "\(item.id)\(exact) · untagged, removed by “Remove untagged + orphaned layers” (container image prune)"
             }
             return "\(item.id)\(exact) · \(item.state.label)"
         }()
@@ -1014,7 +1014,7 @@ private struct DiskItemRow: View {
             } else if item.state == .dangling {
                 rowContent(sizeText: sizeText)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(item.name), dangling, \(sizeText). Removed by Remove dangling and orphaned layers.")
+                    .accessibilityLabel("\(item.name), untagged, \(sizeText). Removed by Remove untagged and orphaned layers.")
             } else {
                 rowContent(sizeText: sizeText)
                     .accessibilityElement(children: .combine)
@@ -1070,7 +1070,7 @@ private struct DiskItemRow: View {
     private var stateBadge: some View {
         switch item.state {
         case .dangling:
-            SBTag(text: "dangling", fill: .sbAccentSoft, foreground: .sbAccent)
+            SBTag(text: "untagged", fill: .sbAccentSoft, foreground: .sbAccent)
                 .fixedSize()
         case .unused:
             SBTag(text: "unused", fill: .sbControlFill, foreground: .sbInk2)

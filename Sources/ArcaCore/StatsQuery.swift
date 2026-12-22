@@ -282,7 +282,7 @@ public struct StatsOptions: Equatable, Sendable {
         while i < arguments.count {
             let token = arguments[i]
             if !token.hasPrefix("-") || token == "-" {
-                options.containers.append(token)
+                if !options.containers.contains(token) { options.containers.append(token) }
                 i += 1
                 continue
             }
@@ -396,7 +396,7 @@ public struct UsageOptions: Equatable, Sendable {
         var i = 0
         while i < arguments.count {
             let token = arguments[i]
-            if !token.hasPrefix("-") { options.containers.append(token); i += 1; continue }
+            if !token.hasPrefix("-") { if !options.containers.contains(token) { options.containers.append(token) }; i += 1; continue }
             let (flag, inline) = RunFlags.split(token)
             func value() throws -> String {
                 if let inline { return inline }
@@ -447,14 +447,16 @@ public enum StatsQuery {
     /// `10s`, `90m`, `24h`, `7d`, `2w` (a bare number is seconds).
     public static func parseDuration(_ text: String) -> TimeInterval? {
         let trimmed = text.trimmingCharacters(in: .whitespaces).lowercased()
-        if let seconds = Double(trimmed), seconds > 0 { return seconds }
-        guard let unit = trimmed.last, let number = Double(trimmed.dropLast()), number > 0, number.isFinite else { return nil }
+        // Up to a hundred years; also keeps `inf` and `1e30` out of the whole seconds and dates made from this later.
+        func checked(_ seconds: TimeInterval) -> TimeInterval? { seconds > 0 && seconds <= 3_153_600_000 ? seconds : nil }
+        if let seconds = Double(trimmed) { return checked(seconds) }
+        guard let unit = trimmed.last, let number = Double(trimmed.dropLast()) else { return nil }
         switch unit {
-        case "s": return number
-        case "m": return number * 60
-        case "h": return number * 3600
-        case "d": return number * 86_400
-        case "w": return number * 604_800
+        case "s": return checked(number)
+        case "m": return checked(number * 60)
+        case "h": return checked(number * 3600)
+        case "d": return checked(number * 86_400)
+        case "w": return checked(number * 604_800)
         default: return nil
         }
     }
