@@ -10,33 +10,96 @@ struct MenuBarPanel: View {
     @ViewState<MenuBarLiveModel> private var live = MenuBarLiveModel()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            MenuBarHeader()
-            MenuBarRule()
-            if store.engine.isRunning {
-                MenuBarTotals(live: live)
-                if !store.activeAlerts.isEmpty {
+        // Only the middle scrolls: the engine, the totals and the footer stay in view however many containers there are.
+        CappedHeight(limit: live.maxHeight) {
+            VStack(alignment: .leading, spacing: 0) {
+                MenuBarHeader()
+                MenuBarRule()
+                if store.engine.isRunning {
+                    MenuBarTotals(live: live)
                     MenuBarRule()
-                    MenuBarAlerts()
+                    MenuBarScroll(openings: live.openings) {
+                        if !store.activeAlerts.isEmpty {
+                            MenuBarAlerts()
+                            MenuBarRule()
+                        }
+                        MenuBarContainers(live: live)
+                    }
+                    if store.diskUsage != nil {
+                        MenuBarRule()
+                        MenuBarDiskLine()
+                    }
+                } else {
+                    MenuBarEngineOff()
                 }
                 MenuBarRule()
-                MenuBarContainers(live: live)
-                if store.diskUsage != nil {
-                    MenuBarRule()
-                    MenuBarDiskLine()
-                }
-            } else {
-                MenuBarEngineOff()
+                MenuBarFooter()
             }
-            MenuBarRule()
-            MenuBarFooter()
         }
-        .frame(width: 348)
+        .frame(width: 380)
         // Opaque Crisp surface, like the Deck's chrome: the panel's own glass picked up the wallpaper behind the
         // header and totals and drifted off the palette.
         .background(Color.sbWell)
         .background(MenuBarWindowReader { window in live.attach(to: window, store: store) })
         .onAppear { store.onOpenMainWindow = { openWindow(id: "main") } }
+    }
+}
+
+/// As tall as its content asks for, up to `limit`; past it the content is given exactly `limit`, so the scroll view in
+/// it shrinks and everything else keeps its height.
+private struct CappedHeight: Layout {
+    let limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let ideal = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: ideal.width, height: min(ideal.height, limit))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+/// The panel's scrolling middle. Its edges fade where more rows wait, with a chevron at the bottom one, so a list that
+/// goes on never looks cut off; every opening starts at the top again.
+private struct MenuBarScroll<Content: View>: View {
+    let openings: Int
+    @ViewBuilder let content: Content
+    @ViewState<ScrollPosition> private var position = ScrollPosition(edge: .top)
+    @ViewState<Bool> private var moreAbove = false
+    @ViewState<Bool> private var moreBelow = false
+
+    private struct Hidden: Equatable { var above: Bool; var below: Bool }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) { content }
+        }
+        .scrollPosition($position)
+        .scrollBounceBehavior(.basedOnSize)
+        .onScrollGeometryChange(for: Hidden.self) { geometry in
+            Hidden(above: geometry.visibleRect.minY > 4, below: geometry.contentSize.height - geometry.visibleRect.maxY > 4)
+        } action: { _, hidden in
+            moreAbove = hidden.above
+            moreBelow = hidden.below
+        }
+        .overlay(alignment: .top) { edge(shown: moreAbove, from: .top) }
+        .overlay(alignment: .bottom) { edge(shown: moreBelow, from: .bottom) }
+        .onChange(of: openings) { position.scrollTo(edge: .top) }
+    }
+
+    private func edge(shown: Bool, from side: UnitPoint) -> some View {
+        LinearGradient(colors: [.sbWell, .sbWell.opacity(0)], startPoint: side, endPoint: side == .top ? .bottom : .top)
+            .frame(height: side == .top ? 14 : 30)
+            .overlay(alignment: .bottom) {
+                if side == .bottom {
+                    Image(systemName: "chevron.compact.down").foregroundStyle(Color.sbInk2).padding(.bottom, 2)
+                }
+            }
+            .opacity(shown ? 1 : 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
@@ -89,6 +152,10 @@ struct MenuBarLabel: View {
 @MainActor @Observable final class MenuBarLiveModel {
     private(set) var stats: [String: ContainerStats] = [:]
     private(set) var rates: [String: LiveNetworkRate] = [:]
+    /// The tallest the panel may get on the screen it opens on.
+    private(set) var maxHeight = MenuBarLiveModel.height(on: NSScreen.main)
+    /// Counts the panel's openings.
+    private(set) var openings = 0
     @ObservationIgnored private var counters: [String: (at: Date, rx: UInt64?, tx: UInt64?)] = [:]
     /// False until the first reading since the panel opened: a CPU value kept from an earlier opening could be hours old.
     @ObservationIgnored private var carriesCPU = false
@@ -112,8 +179,16 @@ struct MenuBarLabel: View {
         if window.isKeyWindow || window.isVisible { start(store) }
     }
 
+    private static func height(on screen: NSScreen?) -> CGFloat {
+        MenuBarList.panelHeight(visibleHeight: screen?.visibleFrame.height ?? 800)
+    }
+
     private func start(_ store: Store) {
+        // The panel can open on another display than last time, or the Dock may have moved.
+        let height = Self.height(on: window?.screen ?? NSScreen.main)
+        if maxHeight != height { maxHeight = height }
         guard loop == nil else { return }
+        openings += 1
         // Counters from an earlier opening would turn the time the panel was closed into one averaged rate.
         counters = [:]
         carriesCPU = false
@@ -339,6 +414,7 @@ private struct MenuBarTotals: View {
                 detail: totals.memoryLimitBytes > 0
                     ? "\(StatsHistory.formatBytesCompact(Double(totals.memoryLimitBytes))) given of \(StatsHistory.formatBytesCompact(Double(physicalMemory)))"
                     : "of \(StatsHistory.formatBytesCompact(Double(physicalMemory)))",
+                shortDetail: "of \(StatsHistory.formatBytesCompact(Double(physicalMemory)))",
                 fraction: Double(totals.memoryBytes) / Double(max(physicalMemory, 1))
             )
             tile(
@@ -353,11 +429,16 @@ private struct MenuBarTotals: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func tile(title: String, value: String, detail: String, fraction: Double?) -> some View {
+    /// `shortDetail` stands in where many containers make `detail` too long for the tile.
+    private func tile(title: String, value: String, detail: String, shortDetail: String? = nil, fraction: Double?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             SBSectionHeader(title)
-            Text(value).font(SBFont.metric).foregroundStyle(Color.sbInk).lineLimit(1)
-            Text(detail).font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1).minimumScaleFactor(0.85)
+            Text(value).font(SBFont.metric).foregroundStyle(Color.sbInk).lineLimit(1).minimumScaleFactor(0.75)
+            ViewThatFits(in: .horizontal) {
+                Text(detail)
+                if let shortDetail { Text(shortDetail) }
+            }
+            .font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1).minimumScaleFactor(0.85)
             if let fraction {
                 SBUsageBar(fraction: fraction).frame(height: 3).padding(.top, 2)
             }
@@ -370,11 +451,17 @@ private struct MenuBarTotals: View {
 
 private struct MenuBarAlerts: View {
     @Environment(Store.self) private var store
+    @ViewState<Bool> private var showAll = false
+    /// Alerts shown before the rest fold behind a "more" row, so they never push the containers out of view.
+    private let limit = 3
 
     var body: some View {
+        let alerts = store.activeAlerts
+        // Folding away a single alert would only swap its row for another.
+        let folds = alerts.count > limit + 1
         VStack(alignment: .leading, spacing: 2) {
             SBSectionHeader("Alerts").padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
-            ForEach(store.activeAlerts) { alert in
+            ForEach(folds && !showAll ? Array(alerts.prefix(limit)) : alerts) { alert in
                 MenuBarRow {
                     showMainWindow(store)
                     store.focus(.container(alert.containerID), subTab: .stats, forceTrace: true)
@@ -389,8 +476,16 @@ private struct MenuBarAlerts: View {
                 }
                 .help("Open Stats")
             }
+            if folds {
+                MenuBarRow(compact: true) { showAll.toggle() } content: { _ in
+                    MenuBarFoldChevron(open: showAll)
+                    Text(showAll ? "Show fewer alerts" : "\(alerts.count - limit) more alerts").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk2)
+                    Spacer()
+                }
+            }
         }
         .padding(.bottom, 8)
+        .sbAnimation(value: showAll)
     }
 }
 
@@ -400,60 +495,54 @@ private struct MenuBarContainers: View {
     @Environment(Store.self) private var store
     let live: MenuBarLiveModel
     @ViewState<Bool> private var showStopped = false
+    /// Stacks the user folded or unfolded; the others follow `MenuBarList.opensByDefault`.
+    @ViewState<[String: Bool]> private var openStacks = [:]
 
     var body: some View {
-        // Containers with an issue first, then running ones; stopped ones fold away below.
         // One that failed isn't running, but it is the row to see, so it never hides among the stopped ones.
         let issues = Set(store.containers.filter { store.containerIssueText($0) != nil }.map(\.id))
-        let shown = store.containers.filter { $0.running || issues.contains($0.id) }
-            .sorted { (issues.contains($0.id) ? 0 : 1, $0.name) < (issues.contains($1.id) ? 0 : 1, $1.name) }
-        let folded = store.containers.filter { !$0.running && !issues.contains($0.id) }
-        let visibleCount = shown.count + (showStopped ? folded.count : 0)
-        VStack(alignment: .leading, spacing: 2) {
+        let list = MenuBarList(containers: store.containers, issues: issues)
+        VStack(alignment: .leading, spacing: list.isCompact ? 0 : 2) {
             HStack {
                 SBSectionHeader("Containers")
                 Spacer()
                 Text(summary(issues: issues.count))
-                    .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                    .font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1)
             }
-            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
-            if visibleCount > 8 {
-                ScrollView { rows(shown: shown, folded: folded) }
-                    .frame(height: 8 * 40)
-                    .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-            } else {
-                rows(shown: shown, folded: folded)
-            }
-        }
-        .padding(.bottom, 8)
-        .sbAnimation(value: showStopped)
-    }
-
-    @ViewBuilder private func rows(shown: [ContainerRow], folded: [ContainerRow]) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if shown.isEmpty {
+            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 4)
+            if list.groups.isEmpty {
                 Text("No running containers").font(SBFont.body).foregroundStyle(Color.sbInk2)
                     .padding(.horizontal, 14).padding(.vertical, 4)
             }
-            ForEach(shown) { row in
-                MenuBarContainerRow(container: row, stats: live.stats[row.id], rate: live.rates[row.id])
+            ForEach(list.groups) { group in
+                switch group {
+                case .container(let row):
+                    MenuBarContainerRow(container: row, stats: live.stats[row.id], rate: live.rates[row.id], compact: list.isCompact)
+                case .stack(let stack):
+                    let open = openStacks[stack.name] ?? list.opensByDefault(stack)
+                    MenuBarStackRow(stack: stack, live: live, open: open) { openStacks[stack.name] = !open }
+                    if open {
+                        ForEach(stack.rows) { row in
+                            MenuBarContainerRow(container: row, stats: live.stats[row.id], rate: live.rates[row.id], compact: list.isCompact, inStack: true)
+                        }
+                    }
+                }
             }
-            if !folded.isEmpty {
-                MenuBarRow { showStopped.toggle() } content: { _ in
-                    Image(systemName: "chevron.right")
-                        .font(SBFont.secondaryMedium)
-                        .rotationEffect(.degrees(showStopped ? 90 : 0))
-                        .foregroundStyle(Color.sbInk2)
-                        .frame(width: 14)
-                    Text("Stopped (\(folded.count))").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk2)
+            if !list.stopped.isEmpty {
+                MenuBarRow(compact: list.isCompact) { showStopped.toggle() } content: { _ in
+                    MenuBarFoldChevron(open: showStopped)
+                    Text("Stopped (\(list.stopped.count))").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk2)
                     Spacer()
                 }
                 .accessibilityLabel(showStopped ? "Hide stopped containers" : "Show stopped containers")
                 if showStopped {
-                    ForEach(folded) { row in MenuBarContainerRow(container: row, stats: nil, rate: nil) }
+                    ForEach(list.stopped) { row in MenuBarContainerRow(container: row, stats: nil, rate: nil, compact: true) }
                 }
             }
         }
+        .padding(.bottom, 8)
+        .sbAnimation(value: showStopped)
+        .sbAnimation(value: openStacks)
     }
 
     private func summary(issues: Int) -> String {
@@ -466,55 +555,172 @@ private struct MenuBarContainers: View {
     }
 }
 
+private struct MenuBarFoldChevron: View {
+    let open: Bool
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(SBFont.secondaryMedium)
+            .rotationEffect(.degrees(open ? 90 : 0))
+            .foregroundStyle(Color.sbInk2)
+            .frame(width: 14)
+    }
+}
+
+/// The columns at a row's right end, the same in every row, so the numbers line up down the list and a row's name keeps
+/// its width when hovering swaps the port plug for the actions.
+private struct MenuBarTrailing<Accessory: View>: View {
+    var cpuPercent: Double?
+    var memoryBytes: UInt64?
+    var help = ""
+    @ViewBuilder let accessory: Accessory
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let memoryBytes {
+                Text(cpuPercent.map(StatsHistory.formatCPU) ?? "—").frame(width: 42, alignment: .trailing)
+                Text(StatsHistory.formatBytesCompact(Double(memoryBytes))).frame(width: 34, alignment: .trailing)
+            }
+            accessory.frame(width: 70, alignment: .trailing)
+        }
+        .font(SBFont.monoSmall)
+        .foregroundStyle(Color.sbInk2)
+        .lineLimit(1)
+        .help(help)
+    }
+}
+
+/// A compose stack's header: its light, how many services are up and what they use together. Clicking it shows or hides
+/// the services.
+private struct MenuBarStackRow: View {
+    @Environment(Store.self) private var store
+    let stack: MenuBarList.Stack
+    let live: MenuBarLiveModel
+    let open: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        let compose = store.composeStack(stack.name)
+        let stats = stack.rows.compactMap { live.stats[$0.id] }
+        let cpu = stats.compactMap(\.cpuPercent)
+        let busy = store.isBusy("stack " + stack.name)
+        MenuBarRow(compact: true, action: toggle) { hovering in
+            MenuBarFoldChevron(open: open)
+            SBStatusGlyph(status: compose.map(store.stackStatusKind) ?? (stack.hasIssue ? .bad : .ok), size: 8.5, decorative: true)
+            Text(stack.name).font(SBFont.bodySemibold).foregroundStyle(Color.sbInk)
+                .lineLimit(1).truncationMode(.middle)
+            Text(compose.map(store.stackCountText) ?? "\(stack.rows.count(where: \.running))/\(stack.rows.count) up")
+                .font(SBFont.secondary.monospacedDigit()).foregroundStyle(Color.sbInk2).lineLimit(1).fixedSize()
+            Spacer(minLength: 0)
+            MenuBarTrailing(
+                cpuPercent: cpu.isEmpty ? nil : cpu.reduce(0, +),
+                memoryBytes: stats.isEmpty ? nil : stats.reduce(0) { $0 + ($1.memoryUsageBytes ?? 0) },
+                help: stats.isEmpty ? "" : "CPU and memory of \(stack.name)'s containers together"
+            ) {
+                if busy {
+                    ProgressView().controlSize(.small)
+                } else if hovering {
+                    HStack(spacing: 0) {
+                        if let compose {
+                            MenuBarIconButton(symbol: "arrow.clockwise", title: "Restart stack", subject: stack.name) { store.stackRestart(compose) }
+                        }
+                        MenuBarIconButton(symbol: "macwindow", title: "Open in Arca", subject: stack.name) { openInArca() }
+                    }
+                }
+            }
+        }
+        .contextMenu {
+            Button("Open in Arca") { openInArca() }
+            Button("Logs") { showMainWindow(store); store.focus(.stack(stack.name), subTab: .logsExec) }
+            if let compose {
+                Divider()
+                Button("Restart stack") { store.stackRestart(compose) }.disabled(busy)
+            }
+        }
+        .accessibilityLabel("Stack \(stack.name), \(stack.rows.count(where: \.running)) of \(stack.rows.count) running")
+        .accessibilityHint(open ? "Hides its containers" : "Shows its containers")
+    }
+
+    private func openInArca() {
+        showMainWindow(store)
+        store.focus(.stack(stack.name))
+    }
+}
+
+private struct MenuBarIconButton: View {
+    let symbol: String
+    let title: String
+    let subject: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Image(systemName: symbol).frame(width: 13) }
+            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
+            .help(title)
+            .accessibilityLabel("\(title) \(subject)")
+    }
+}
+
 /// One container: its status light (green while running and healthy, yellow while its healthcheck is still starting,
 /// red with the cause when it has an issue), name and image or state, live CPU and memory, its port, and on hover the
-/// actions. Clicking it opens the container in Arca.
+/// actions. Clicking it opens the container in Arca. A `compact` row is one line without the image, which its tooltip
+/// has; an issue always keeps its second line, because the cause is what to read.
 private struct MenuBarContainerRow: View {
     @Environment(Store.self) private var store
     let container: ContainerRow
     let stats: ContainerStats?
     let rate: LiveNetworkRate?
+    let compact: Bool
+    var inStack = false
 
     var body: some View {
         let issue = store.containerIssueText(container)
         let busy = store.isBusy(container.id)
-        MenuBarRow {
+        let starting = container.running && store.composeHealth[container.id] == .starting
+        let oneLine = compact && issue == nil
+        MenuBarRow(compact: oneLine) {
             showMainWindow(store)
             store.focus(.container(container.id))
         } content: { hovering in
             SBStatusGlyph(status: status(issue: issue), size: 8.5, label: statusLabel(issue: issue))
                 .frame(width: 14)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(container.name).font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                .padding(.leading, inStack ? 18 : 0)
+            if oneLine {
+                Text(MenuBarList.title(of: container, inStack: inStack)).font(SBFont.bodyMedium)
+                    .foregroundStyle(container.running ? Color.sbInk : Color.sbInk2)
                     .lineLimit(1).truncationMode(.middle)
-                Text(secondLine(issue: issue)).font(SBFont.secondary)
-                    .foregroundStyle(issue != nil ? Color.sbBad : (store.composeHealth[container.id] == .starting ? Color.sbWarn : Color.sbInk2))
-                    .lineLimit(1).truncationMode(.middle)
-            }
-            Spacer(minLength: 6)
-            // The numbers stay while the pointer is on the row; the actions take the port plug's place.
-            if container.running, let stats {
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(stats.cpuPercent.map(StatsHistory.formatCPU) ?? "—")
-                    Text(StatsHistory.formatBytesCompact(Double(stats.memoryUsageBytes ?? 0)))
+                    .help("\(container.name)\n\(secondLine(issue: nil))")
+                if starting {
+                    Text("starting").font(SBFont.secondary).foregroundStyle(Color.sbWarn).fixedSize()
                 }
-                .font(SBFont.monoSmall)
-                .foregroundStyle(Color.sbInk2)
-                .help(usageHelp(stats))
+            } else {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(MenuBarList.title(of: container, inStack: inStack)).font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                        .lineLimit(1).truncationMode(.middle)
+                    Text(secondLine(issue: issue)).font(SBFont.secondary)
+                        .foregroundStyle(issue != nil ? Color.sbBad : (starting ? Color.sbWarn : Color.sbInk2))
+                        .lineLimit(1).truncationMode(.middle)
+                }
             }
-            if hovering || busy {
-                actions(busy: busy)
-            } else if container.running, let port = container.portMappings.first(where: { $0.url != nil }), let url = port.url {
-                Button(":\(String(port.hostPort)) ↗") { NSWorkspace.shared.open(url) }
-                    .buttonStyle(SBButtonStyle(tone: .plug, compact: true))
-                    .help("Open \(url.absoluteString)")
+            Spacer(minLength: 0)
+            // The numbers stay while the pointer is on the row; the actions take the port plug's place.
+            let shown = container.running ? stats : nil
+            MenuBarTrailing(cpuPercent: shown?.cpuPercent, memoryBytes: shown.map { $0.memoryUsageBytes ?? 0 }, help: shown.map(usageHelp) ?? "") {
+                if hovering || busy {
+                    actions(busy: busy)
+                } else if container.running, let port = container.portMappings.first(where: { $0.url != nil }), let url = port.url {
+                    Button(":\(String(port.hostPort)) ↗") { NSWorkspace.shared.open(url) }
+                        .buttonStyle(SBButtonStyle(tone: .plug, compact: true))
+                        .fixedSize()
+                        .help("Open \(url.absoluteString)")
+                }
             }
         }
         .contextMenu { menu }
     }
 
     @ViewBuilder private func actions(busy: Bool) -> some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 0) {
             if busy {
                 ProgressView().controlSize(.small)
             } else if container.running {
@@ -528,10 +734,7 @@ private struct MenuBarContainerRow: View {
     }
 
     private func iconButton(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).frame(width: 14) }
-            .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
-            .help(title)
-            .accessibilityLabel("\(title) \(container.name)")
+        MenuBarIconButton(symbol: symbol, title: title, subject: container.name, action: action)
     }
 
     @ViewBuilder private var menu: some View {
@@ -596,6 +799,7 @@ private struct MenuBarContainerRow: View {
 
 /// A full-width panel row with the hover fill; `content` learns whether the pointer is on it.
 private struct MenuBarRow<Content: View>: View {
+    var compact = false
     let action: () -> Void
     @ViewBuilder let content: (Bool) -> Content
     @ViewState<Bool> private var hovering = false
@@ -603,8 +807,8 @@ private struct MenuBarRow<Content: View>: View {
     var body: some View {
         HStack(spacing: 8) { content(hovering) }
             .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .padding(.vertical, compact ? 2 : 5)
+            .frame(maxWidth: .infinity, minHeight: compact ? 26 : 34, alignment: .leading)
             .background(hovering ? Color.sbHover : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .onTapGesture(perform: action)
@@ -627,10 +831,10 @@ private struct MenuBarDiskLine: View {
             store.openDiskDeck()
         } content: { _ in
             Image(systemName: "internaldrive").foregroundStyle(Color.sbInk2).frame(width: 14)
-            Text("Arca uses \(DiskOverview.formatBytes(overview.totalBytes))").font(SBFont.body).foregroundStyle(Color.sbInk)
+            Text("Arca uses \(DiskOverview.formatBytes(overview.totalBytes))").font(SBFont.body).foregroundStyle(Color.sbInk).lineLimit(1)
             if overview.reclaimableBytes > 0 {
                 Text("· \(DiskOverview.formatBytes(overview.reclaimableBytes)) reclaimable")
-                    .font(SBFont.body).foregroundStyle(Color.sbInk2)
+                    .font(SBFont.body).foregroundStyle(Color.sbInk2).lineLimit(1)
             }
             Spacer(minLength: 6)
             Image(systemName: "chevron.right").font(SBFont.secondary).foregroundStyle(Color.sbInk3)
