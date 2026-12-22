@@ -47,8 +47,12 @@ ARCA_SIGN_IDENTITY="$identity" ARCA_CONFIGURATION=release bash scripts/build-app
 
 echo "Checking the signature…"
 codesign --verify --deep --strict --verbose=2 "$app"
-codesign -dv "$app" 2>&1 | grep -q 'flags=.*runtime' || { echo "error: Arca.app lacks the hardened runtime" >&2; exit 1; }
-codesign -dv "$app/Contents/MacOS/arca-cli" 2>&1 | grep -q 'flags=.*runtime' || { echo "error: arca-cli lacks the hardened runtime" >&2; exit 1; }
+# Read codesign's output first: `grep -q` exits on the first match, and under pipefail the SIGPIPE codesign then
+# gets would fail the check.
+for code in "$app" "$app/Contents/MacOS/arca-cli"; do
+  details="$(codesign -dv "$code" 2>&1)"
+  [[ "$details" == *"flags="*"(runtime)"* ]] || { echo "error: $code lacks the hardened runtime" >&2; exit 1; }
+done
 [ "$(/usr/libexec/PlistBuddy -c 'Print :ArcaVersion' "$app/Contents/Info.plist")" = "$version" ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :ArcaDistribution' "$app/Contents/Info.plist")" = "release" ]
 
