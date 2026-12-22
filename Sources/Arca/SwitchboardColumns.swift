@@ -662,7 +662,6 @@ private struct ContainerRowCard: View {
                         .font(SBFont.monoSmall)
                         .foregroundStyle(Color.sbInk2)
                         .contentTransition(.numericText())
-                        .sbAnimation(value: metricText)
                         .lineLimit(1)
                         .fixedSize()
                 }
