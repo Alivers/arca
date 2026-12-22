@@ -1913,7 +1913,8 @@ struct SlowRefreshScope: OptionSet {
     /// The menu bar panel's reading of every running container, with its own `.menuBar` delta baseline (it borrows the
     /// history loop's when that one is newer, so the first reading after opening already has CPU). Nil when it fails.
     func readMenuBarStats(ids: [String]) async -> [ContainerStats]? {
-        guard !SnapshotMode.isSampleMode, engine.isRunning, !ids.isEmpty else { return nil }
+        if SnapshotMode.isSampleMode { return SnapshotSampleData.menuBarStats(ids: ids, metrics: liveMetrics) }
+        guard engine.isRunning, !ids.isEmpty else { return nil }
         return try? await statsSource.readStats(ids: ids, consumer: .menuBar)
     }
 

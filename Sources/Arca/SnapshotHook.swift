@@ -20,6 +20,9 @@ enum SnapshotMode {
     /// keeps it running (no captures, no exit), so real Liquid Glass can be inspected or screenshotted by hand.
     static let isLiveSample: Bool = isSampleMode && env["ARCA_SNAPSHOT_LIVE"] == "1"
 
+    /// `ARCA_SNAPSHOT_ONLY=menubar` limits sample mode to the menu bar panel captures.
+    static let onlyMenuBar: Bool = isSampleMode && env["ARCA_SNAPSHOT_ONLY"] == "menubar"
+
     /// The hook is capturing PNGs (and controls the appearance itself).
     static let isCapturing: Bool = outputDirectory != nil && !isLiveSample
 
@@ -417,6 +420,60 @@ enum SnapshotSampleData {
             composeRecents: compose.recents,
             composeHealth: ["shop-db": .healthy]
         )
+    }
+
+    /// The sample with `count` more containers, for the menu bar panel: three compose stacks, containers with long names
+    /// and wide ports, two unhealthy ones, a few stopped ones and more alerts than fit.
+    static func crowdedPayload(adding count: Int) -> SnapshotSamplePayload {
+        var sample = makePayload()
+        let now = Date()
+        let stacks: [(name: String, services: [String])] = [
+            ("analytics", ["clickhouse", "ingest", "kafka", "query-gateway", "scheduler", "superset", "zookeeper"]),
+            ("identity-platform", ["admin-console", "audit-log", "keycloak", "ldap-sync", "postgres"]),
+            ("monitoring", ["alertmanager", "grafana", "loki", "node-exporter", "prometheus", "tempo"])
+        ]
+        var made: [(name: String, stack: String?, service: String)] = stacks.flatMap { stack in
+            stack.services.map { ("\(stack.name)-\($0)", stack.name, $0) }
+        }
+        let loose = ["customer-notifications-dispatcher-staging", "feature-flags", "geo", "invoice-pdf-renderer", "mailpit", "minio",
+                     "payments-reconciliation-nightly-worker", "redis", "search-indexer", "thumbnailer", "webhooks"]
+        for index in 0..<max(0, count - made.count) {
+            let name = loose[index % loose.count] + (index < loose.count ? "" : "-\(index / loose.count + 1)")
+            made.append((name, nil, name))
+        }
+        for (index, entry) in made.prefix(count).enumerated() {
+            var details = ContainerDetails()
+            details.created = now.addingTimeInterval(-7200)
+            details.started = now.addingTimeInterval(-3600)
+            details.platform = "linux/arm64"
+            if let stack = entry.stack { details.labels = [ComposeLabels.project: stack, ComposeLabels.service: entry.service] }
+            let running = index % 7 != 5
+            let port = index % 3 == 0 ? PortMapping(hostAddress: "127.0.0.1", hostPort: index % 2 == 0 ? 18_080 + index : 3_000 + index, containerPort: 80) : nil
+            sample.containers.append(ContainerRow(
+                id: entry.name, name: entry.name, image: "ghcr.io/acme/\(entry.service):2026.12", state: running ? "running" : "stopped",
+                status: "1 CPU · 512 MB", ports: port.map { "\($0.hostPort)→80/tcp" } ?? "", portMappings: port.map { [$0] } ?? [], details: details))
+            guard running else { continue }
+            sample.liveMetrics[entry.name] = .init(cpuPercent: Double(index * 37 % 230) + 0.4, memoryBytes: UInt64(index * 97 % 1_900 + 40) * 1_048_576, history: [])
+            sample.liveNetworkRates[entry.name] = .init(rx: Double(index) * 910_000, tx: Double(index) * 340_000)
+        }
+        for id in ["analytics-kafka", "mailpit"] where sample.containers.contains(where: { $0.id == id }) { sample.composeHealth[id] = .unhealthy }
+        sample.composeHealth["analytics-ingest"] = .starting
+        for id in ["analytics-clickhouse", "monitoring-prometheus", "identity-platform-postgres", "postgres"] where sample.containers.contains(where: { $0.id == id }) {
+            sample.activeAlerts.append(ResourceAlert(containerID: id, containerName: id, rule: .cpuHigh, triggeredAt: now.addingTimeInterval(-400),
+                                                     title: "CPU high", detail: "CPU at 97% for 5 min"))
+        }
+        return sample
+    }
+
+    /// The panel's live stats in sample mode, from the sample's metrics with a 2 GB limit each.
+    static func menuBarStats(ids: [String], metrics: [String: ContainerMetricSample]) -> [ContainerStats] {
+        ids.compactMap { id in
+            guard let metric = metrics[id] else { return nil }
+            var json: [String: Any] = ["id": id, "memoryUsageBytes": metric.memoryBytes, "memoryLimitBytes": 2_147_483_648 as UInt64]
+            if let cpu = metric.cpuPercent { json["cpuUtilization"] = cpu / 100 }
+            guard let data = try? JSONSerialization.data(withJSONObject: json) else { return nil }
+            return try? JSONDecoder().decode(ContainerStats.self, from: data)
+        }
     }
 
     static let composePath = "/Users/dev/shop/compose.yaml"
@@ -872,6 +929,11 @@ private struct SnapshotHookModifier: ViewModifier {
         }
 
         let dirURL = ensureDirectory(directory)
+        if SnapshotMode.onlyMenuBar {
+            await captureMenuBarPanels(to: dirURL)
+            NSApp.terminate(nil)
+            return
+        }
 
         // State 1: Populated overview with header issues button, multi-network containers, degraded cluster, VMs, volumes, images.
         store.focus(.container("web-api"), subTab: .logsExec, noTrace: true)
@@ -1005,7 +1067,59 @@ private struct SnapshotHookModifier: ViewModifier {
             }
         }
 
+        // State 12: The menu bar panel with a few and with many containers.
+        await captureMenuBarPanels(to: dirURL)
+
         NSApp.terminate(nil)
+    }
+
+    /// Opens the real menu bar panel through its status item, so its window sizes itself as it does for the user, and
+    /// writes `menubar-sample-<containers>-{dark,light}.png` plus `menubar-sample.txt` with each panel's frame against
+    /// the screen's visible one.
+    @MainActor
+    private func captureMenuBarPanels(to dirURL: URL) async {
+        var report: [String] = []
+        for added in [0, 12, 24, 60] {
+            store.applySnapshotSample(added == 0 ? SnapshotSampleData.makePayload() : SnapshotSampleData.crowdedPayload(adding: added))
+            for (name, suffix) in [(NSAppearance.Name.darkAqua, "dark"), (NSAppearance.Name.aqua, "light")] {
+                let file = "menubar-sample-\(store.containers.count)-\(suffix).png"
+                NSApp.appearance = NSAppearance(named: name)
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let button = statusItemButton() else { report.append("\(file): no status item"); continue }
+                button.performClick(nil)
+                try? await Task.sleep(for: .milliseconds(1200))
+                if let window = menuBarPanelWindow(), let view = window.contentView?.superview ?? window.contentView {
+                    if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                        view.cacheDisplay(in: view.bounds, to: rep)
+                        if let png = rep.representation(using: .png, properties: [:]) { try? png.write(to: dirURL.appendingPathComponent(file)) }
+                    }
+                    let screen = window.screen?.visibleFrame ?? .zero
+                    let inside = window.frame.minY >= screen.minY && window.frame.maxY <= screen.maxY + 1
+                    report.append("\(file): panel \(window.frame), screen \(screen), \(inside ? "fits" : "PAST THE SCREEN")")
+                } else {
+                    report.append("\(file): the panel did not open")
+                }
+                button.performClick(nil)
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+        }
+        try? (report.joined(separator: "\n") + "\n").write(to: dirURL.appendingPathComponent("menubar-sample.txt"), atomically: true, encoding: .utf8)
+    }
+
+    @MainActor
+    private func statusItemButton() -> NSStatusBarButton? {
+        func find(in view: NSView?) -> NSStatusBarButton? {
+            guard let view else { return nil }
+            if let button = view as? NSStatusBarButton { return button }
+            for child in view.subviews { if let found = find(in: child) { return found } }
+            return nil
+        }
+        return NSApp.windows.lazy.filter { $0.className.contains("NSStatusBarWindow") }.compactMap { find(in: $0.contentView) }.first
+    }
+
+    @MainActor
+    private func menuBarPanelWindow() -> NSWindow? {
+        NSApp.windows.first { $0.isVisible && $0.className.contains("MenuBarExtraWindow") }
     }
 
     /// Captures the sheet attached to `window` (a confirmation), which `capture` would miss: sheets are their own windows.
