@@ -1085,10 +1085,8 @@ private struct SnapshotHookModifier: ViewModifier {
                 let file = "menubar-sample-\(store.containers.count)-\(suffix).png"
                 NSApp.appearance = NSAppearance(named: name)
                 try? await Task.sleep(for: .milliseconds(200))
-                guard let button = statusItemButton() else { report.append("\(file): no status item"); continue }
-                button.performClick(nil)
-                try? await Task.sleep(for: .milliseconds(1200))
-                if let window = menuBarPanelWindow(), let view = window.contentView?.superview ?? window.contentView {
+                guard let item = menuBarStatusItem() else { report.append("\(file): no status item"); continue }
+                if let window = await openMenuBarPanel(item), let view = window.contentView?.superview ?? window.contentView {
                     if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                         view.cacheDisplay(in: view.bounds, to: rep)
                         if let png = rep.representation(using: .png, properties: [:]) { try? png.write(to: dirURL.appendingPathComponent(file)) }
@@ -1099,22 +1097,41 @@ private struct SnapshotHookModifier: ViewModifier {
                 } else {
                     report.append("\(file): the panel did not open")
                 }
-                button.performClick(nil)
-                try? await Task.sleep(for: .milliseconds(400))
+                await closeMenuBarPanel(item)
             }
         }
         try? (report.joined(separator: "\n") + "\n").write(to: dirURL.appendingPathComponent("menubar-sample.txt"), atomically: true, encoding: .utf8)
     }
 
+    /// The menu bar extra's status item. SwiftUI keeps it to itself; its window knows it.
     @MainActor
-    private func statusItemButton() -> NSStatusBarButton? {
-        func find(in view: NSView?) -> NSStatusBarButton? {
-            guard let view else { return nil }
-            if let button = view as? NSStatusBarButton { return button }
-            for child in view.subviews { if let found = find(in: child) { return found } }
-            return nil
-        }
-        return NSApp.windows.lazy.filter { $0.className.contains("NSStatusBarWindow") }.compactMap { find(in: $0.contentView) }.first
+    private func menuBarStatusItem() -> NSStatusItem? {
+        NSApp.windows.lazy
+            .filter { $0.className.contains("NSStatusBarWindow") && $0.responds(to: NSSelectorFromString("statusItem")) }
+            .compactMap { $0.value(forKey: "statusItem") as? NSStatusItem }.first
+    }
+
+    /// Opens the panel as a click does. Its button has no action to send: since macOS 27 the menu bar starts an expanded
+    /// interface session on the item. Behind a locked screen the panel never becomes key, which is what starts its live
+    /// numbers, so the hook says so itself.
+    @MainActor
+    private func openMenuBarPanel(_ item: NSStatusItem) async -> NSWindow? {
+        let request = NSSelectorFromString("_requestExpandedInterfaceSession")
+        guard item.responds(to: request) else { return nil }
+        item.perform(request)
+        for _ in 0..<40 where menuBarPanelWindow() == nil { try? await Task.sleep(for: .milliseconds(50)) }
+        guard let window = menuBarPanelWindow() else { return nil }
+        if !window.isKeyWindow { NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window) }
+        try? await Task.sleep(for: .milliseconds(900))
+        return window
+    }
+
+    @MainActor
+    private func closeMenuBarPanel(_ item: NSStatusItem) async {
+        let window = menuBarPanelWindow()
+        item.expandedInterfaceSession?.cancel()
+        for _ in 0..<40 where menuBarPanelWindow() != nil { try? await Task.sleep(for: .milliseconds(50)) }
+        if let window { NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window) }
     }
 
     @MainActor

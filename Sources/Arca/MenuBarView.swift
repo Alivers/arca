@@ -77,6 +77,8 @@ private struct MenuBarScroll<Content: View>: View {
             VStack(alignment: .leading, spacing: 0) { content }
         }
         .scrollPosition($position)
+        // With scroll bars always shown, macOS takes their width from the rows only, off the header's and footer's edge.
+        .scrollIndicators(.never)
         .scrollBounceBehavior(.basedOnSize)
         .onScrollGeometryChange(for: Hidden.self) { geometry in
             Hidden(above: geometry.visibleRect.minY > 4, below: geometry.contentSize.height - geometry.visibleRect.maxY > 4)
@@ -90,8 +92,11 @@ private struct MenuBarScroll<Content: View>: View {
     }
 
     private func edge(shown: Bool, from side: UnitPoint) -> some View {
-        LinearGradient(colors: [.sbWell, .sbWell.opacity(0)], startPoint: side, endPoint: side == .top ? .bottom : .top)
-            .frame(height: side == .top ? 14 : 30)
+        // The bottom edge is solid behind the chevron, so it never sits on a half-faded row.
+        LinearGradient(stops: [.init(color: .sbWell, location: 0), .init(color: .sbWell, location: side == .top ? 0 : 0.4),
+                               .init(color: .sbWell.opacity(0), location: 1)],
+                       startPoint: side, endPoint: side == .top ? .bottom : .top)
+            .frame(height: side == .top ? 14 : 36)
             .overlay(alignment: .bottom) {
                 if side == .bottom {
                     Image(systemName: "chevron.compact.down").foregroundStyle(Color.sbInk2).padding(.bottom, 2)
@@ -180,7 +185,7 @@ struct MenuBarLabel: View {
     }
 
     private static func height(on screen: NSScreen?) -> CGFloat {
-        MenuBarList.panelHeight(visibleHeight: screen?.visibleFrame.height ?? 800)
+        MenuBarList.panelHeight(visibleHeight: Double(screen?.visibleFrame.height ?? 800))
     }
 
     private func start(_ store: Store) {
@@ -468,7 +473,9 @@ private struct MenuBarAlerts: View {
                 } content: { _ in
                     Image(systemName: alert.sfSymbol).foregroundStyle(Color.sbWarn).frame(width: 14)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("\(alert.containerName) · \(alert.title)").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk).lineLimit(1)
+                        // Real alert titles start with the container's name already.
+                        Text(alert.title.hasPrefix(alert.containerName) ? alert.title : "\(alert.containerName) · \(alert.title)")
+                            .font(SBFont.bodyMedium).foregroundStyle(Color.sbInk).lineLimit(1)
                         Text(alert.detail).font(SBFont.secondary).foregroundStyle(Color.sbInk2).lineLimit(1)
                     }
                     Spacer(minLength: 6)
@@ -581,7 +588,8 @@ private struct MenuBarTrailing<Accessory: View>: View {
                 Text(cpuPercent.map(StatsHistory.formatCPU) ?? "—").frame(width: 42, alignment: .trailing)
                 Text(StatsHistory.formatBytesCompact(Double(memoryBytes))).frame(width: 34, alignment: .trailing)
             }
-            accessory.frame(width: 70, alignment: .trailing)
+            // An overlay on a fixed space: a frame around an empty accessory takes no room, and the numbers would move over.
+            Color.clear.frame(width: 70, height: 1).overlay(alignment: .trailing) { accessory }
         }
         .font(SBFont.monoSmall)
         .foregroundStyle(Color.sbInk2)
@@ -607,8 +615,10 @@ private struct MenuBarStackRow: View {
         MenuBarRow(compact: true, action: toggle) { hovering in
             MenuBarFoldChevron(open: open)
             SBStatusGlyph(status: compose.map(store.stackStatusKind) ?? (stack.hasIssue ? .bad : .ok), size: 8.5, decorative: true)
+                .frame(width: 14)
             Text(stack.name).font(SBFont.bodySemibold).foregroundStyle(Color.sbInk)
                 .lineLimit(1).truncationMode(.middle)
+                .help(stack.name)
             Text(compose.map(store.stackCountText) ?? "\(stack.rows.count(where: \.running))/\(stack.rows.count) up")
                 .font(SBFont.secondary.monospacedDigit()).foregroundStyle(Color.sbInk2).lineLimit(1).fixedSize()
             Spacer(minLength: 0)
@@ -684,7 +694,7 @@ private struct MenuBarContainerRow: View {
         } content: { hovering in
             SBStatusGlyph(status: status(issue: issue), size: 8.5, label: statusLabel(issue: issue))
                 .frame(width: 14)
-                .padding(.leading, inStack ? 18 : 0)
+                .padding(.leading, inStack ? 22 : 0)
             if oneLine {
                 Text(MenuBarList.title(of: container, inStack: inStack)).font(SBFont.bodyMedium)
                     .foregroundStyle(container.running ? Color.sbInk : Color.sbInk2)
