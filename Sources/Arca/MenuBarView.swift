@@ -589,7 +589,7 @@ private struct MenuBarTrailing<Accessory: View>: View {
                 Text(StatsHistory.formatBytesCompact(Double(memoryBytes))).frame(width: 34, alignment: .trailing)
             }
             // An overlay on a fixed space: a frame around an empty accessory takes no room, and the numbers would move over.
-            Color.clear.frame(width: 70, height: 1).overlay(alignment: .trailing) { accessory }
+            Color.clear.frame(width: 70, height: 22).overlay(alignment: .trailing) { accessory }
         }
         .font(SBFont.monoSmall)
         .foregroundStyle(Color.sbInk2)
@@ -619,8 +619,6 @@ private struct MenuBarStackRow: View {
             Text(stack.name).font(SBFont.bodySemibold).foregroundStyle(Color.sbInk)
                 .lineLimit(1).truncationMode(.middle)
                 .help(stack.name)
-            Text(compose.map(store.stackCountText) ?? "\(stack.rows.count(where: \.running))/\(stack.rows.count) up")
-                .font(SBFont.secondary.monospacedDigit()).foregroundStyle(Color.sbInk2).lineLimit(1).fixedSize()
             Spacer(minLength: 0)
             MenuBarTrailing(
                 cpuPercent: cpu.isEmpty ? nil : cpu.reduce(0, +),
@@ -636,6 +634,10 @@ private struct MenuBarStackRow: View {
                         }
                         MenuBarIconButton(symbol: "macwindow", title: "Open in Arca", subject: stack.name) { openInArca() }
                     }
+                } else {
+                    // In the ports' column, so the name gets the width.
+                    Text(compose.map(store.stackCountText) ?? "\(stack.rows.count(where: \.running))/\(stack.rows.count) up")
+                        .font(SBFont.secondary.monospacedDigit())
                 }
             }
         }
