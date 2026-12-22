@@ -1241,6 +1241,56 @@ final class ArcaCoreTests {
         XCTAssertEqual(SwitchboardTraceBarLayout.visibleCount(itemWidths: [200, 200], availableWidth: 100, moreChipWidth: 66, spacing: 5), 0)
     }
 
+    func testMenuBarListGroupsAndFolds() {
+        func row(_ name: String, _ state: String = "running", stack: String? = nil, service: String? = nil) -> ContainerRow {
+            var details = ContainerDetails()
+            if let stack { details.labels = [ComposeLabels.project: stack, ComposeLabels.service: service ?? name] }
+            return ContainerRow(id: name, name: name, image: "", state: state, status: "", ports: "", details: details)
+        }
+        let few = MenuBarList(containers: [
+            row("web10"), row("web2"), row("old", "stopped"), row("broken", "unknown"),
+            row("shop-web", stack: "shop", service: "web"), row("shop-job", "stopped", stack: "shop", service: "job"),
+            row("shop-api", stack: "shop", service: "api"),
+            row("solo-app", stack: "solo", service: "app"),
+            row("off-a", "stopped", stack: "off", service: "a"), row("off-b", "stopped", stack: "off", service: "b")
+        ], issues: ["broken"])
+        // Issues first, then running containers in natural order, then stacks; a one-container stack is a plain row.
+        XCTAssertEqual(few.groups.map(\.id), ["container broken", "container solo-app", "container web2", "container web10", "stack shop"])
+        guard case .stack(let shop)? = few.groups.last else { fatalError("no stack") }
+        XCTAssertEqual(shop.rows.map(\.name), ["shop-api", "shop-web", "shop-job"])
+        XCTAssertEqual(few.stopped.map(\.name), ["off-a", "off-b", "old"])
+        XCTAssertEqual(few.rowCount, 8)
+        XCTAssertFalse(few.isCompact)
+        XCTAssertTrue(few.opensByDefault(shop))
+        XCTAssertEqual(MenuBarList.title(of: shop.rows[0], inStack: true), "api")
+        XCTAssertEqual(MenuBarList.title(of: shop.rows[0], inStack: false), "shop-api")
+
+        // A long list: single-line rows, healthy stacks folded, the stack with an issue open and ahead of running ones.
+        let many = MenuBarList(containers: (1...12).map { row("app\($0)") } + ["a", "b", "c"].flatMap { (stack: String) in
+            ["one", "two"].map { (service: String) in row("\(stack)-\(service)", stack: stack, service: service) }
+        }, issues: ["b-two"])
+        XCTAssertEqual(many.rowCount, 21)
+        XCTAssertTrue(many.isCompact)
+        XCTAssertEqual(many.groups.first?.id, "stack b")
+        let stacks = many.groups.compactMap { group -> MenuBarList.Stack? in if case .stack(let stack) = group { stack } else { nil } }
+        XCTAssertEqual(stacks.map(\.name), ["b", "a", "c"])
+        XCTAssertEqual(stacks[0].rows.map(\.name), ["b-two", "b-one"])
+        XCTAssertEqual(stacks.map(many.opensByDefault), [true, false, false])
+        // Restarted and healthy again: until the panel closes, the stack and the row stay where they were, without the issue.
+        let fixed = MenuBarList(containers: [row("db"), row("late")] + (1...12).map { row("app\($0)") } + ["one", "two", "three"].map { (service: String) in
+            row("b-\(service)", stack: "b", service: service)
+        }, issues: [], recent: ["b-two", "late"])
+        XCTAssertEqual(fixed.groups.prefix(2).map(\.id), ["container late", "stack b"])
+        guard case .stack(let kept) = fixed.groups[1] else { fatalError("no stack") }
+        XCTAssertTrue(fixed.opensByDefault(kept))
+        XCTAssertFalse(kept.hasIssue)
+
+        // Never past the screen's end, most of a large screen, nearly all of a small one.
+        XCTAssertEqual(MenuBarList.panelHeight(visibleHeight: 1_400), 1_120)
+        XCTAssertEqual(MenuBarList.panelHeight(visibleHeight: 700), 640)
+        XCTAssertEqual(MenuBarList.panelHeight(visibleHeight: 600), 584)
+    }
+
     func testTerminalTextAndLogChanges() {
         XCTAssertEqual(TerminalText.clean("plain\ttext\n"), "plain\ttext\n")
         XCTAssertEqual(TerminalText.clean("\u{1B}[1;31merror\u{1B}[0m: no\r\nnext\r\n"), "error: no\nnext\n")
@@ -5635,7 +5685,8 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testDeckTabsCloseWhenResourcesAreGone()
         try suite.testLegacyHarborMigration()
         suite.testTerminalTextAndLogChanges()
+        suite.testMenuBarListGroupsAndFolds()
         try await suite.testRunnerResultLimitAndPolling()
-        print("PASS: 76 checks — native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Arca update versions / releases / routes, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, docker command translations (run, rm, logs, restart, inspect, prunes, volumes, networks, login, refusals) and docker ps / images / port listings and --format templates, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, arca stats --record, stats ticks and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (1 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 1 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration, terminal text cleaning / log tail and append detection / line filter, command result limit and polling")
+        print("PASS: 77 checks — menu bar list grouping, native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Arca update versions / releases / routes, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, docker command translations (run, rm, logs, restart, inspect, prunes, volumes, networks, login, refusals) and docker ps / images / port listings and --format templates, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, arca stats --record, stats ticks and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (1 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 1 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time Harbor settings / stats folder / docker link migration, terminal text cleaning / log tail and append detection / line filter, command result limit and polling")
     }
 }
