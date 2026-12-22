@@ -848,13 +848,13 @@ public enum ComposeLoader {
     /// `512m`, `1g`, `1gb`, `2048` (bytes) → what `container --memory` takes.
     static func memorySize(_ text: String, _ at: String) throws -> String {
         let lowered = text.lowercased().replacingOccurrences(of: " ", with: "")
-        if let bytes = Int64(lowered) {
-            let mib = max(1, (bytes + 1_048_575) / 1_048_576)
-            return "\(mib)m"
+        if let bytes = Int64(lowered), bytes > 0 {
+            // Rounded up without adding first, which would overflow near `Int64.max`.
+            return "\(bytes / 1_048_576 + (bytes % 1_048_576 == 0 ? 0 : 1))m"
         }
         var trimmed = lowered
         if trimmed.hasSuffix("ib") { trimmed.removeLast(2) } else if trimmed.hasSuffix("b") { trimmed.removeLast() }
-        guard let unit = trimmed.last, "kmgt".contains(unit), Double(trimmed.dropLast()) != nil else {
+        guard let unit = trimmed.last, "kmgt".contains(unit), let size = Double(trimmed.dropLast()), size > 0, size.isFinite else {
             throw ArcaError.message("\(at): “\(text)” is not a memory size such as 512m or 2g.")
         }
         return trimmed

@@ -40,11 +40,19 @@ public enum TerminalText {
         out.reserveCapacity(bytes.count)
         var lineStart = 0
         var index = 0
+        // After a lone carriage return the line stays until something is written over it or it is erased, so one that only
+        // resets its colours or shows the cursor again (`100%\r ESC[0m`) keeps its text.
+        var redrawing = false
+        func redraw() {
+            if redrawing { out.removeSubrange(lineStart...); redrawing = false }
+        }
         while index < bytes.count {
             let byte = bytes[index]
             switch byte {
             case escape:
-                index = endOfEscape(bytes, from: index)
+                let end = endOfEscape(bytes, from: index)
+                if end - index > 2, bytes[index + 1] == UInt8(ascii: "["), bytes[end - 1] == UInt8(ascii: "K") { redraw() }
+                index = end
                 continue
             case carriageReturn:
                 var next = index + 1
@@ -52,12 +60,15 @@ public enum TerminalText {
                 if next == bytes.count || bytes[next] == lineFeed {
                     out.append(lineFeed)
                     lineStart = out.count
+                    redrawing = false
                     index = min(next + 1, bytes.count)
                 } else {
-                    out.removeSubrange(lineStart...)
+                    redrawing = true
                     index = next
                 }
                 continue
+            case backspace where redrawing:
+                break // Already at the start of the line.
             case backspace:
                 // Erase one character: its continuation bytes, then its first byte.
                 while out.count > lineStart, let last = out.last, last & 0xC0 == 0x80 { out.removeLast() }
@@ -65,8 +76,9 @@ public enum TerminalText {
             case lineFeed:
                 out.append(byte)
                 lineStart = out.count
+                redrawing = false
             default:
-                if !isControl(byte) { out.append(byte) }
+                if !isControl(byte) { redraw(); out.append(byte) }
             }
             index += 1
         }
