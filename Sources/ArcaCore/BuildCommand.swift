@@ -273,7 +273,9 @@ public struct BuildCommandLine: Equatable, Sendable {
         var fields: [(String, String)] = []
         for part in spec.split(separator: ",") {
             let pair = part.split(separator: "=", maxSplits: 1).map(String.init)
-            fields.append((pair[0], pair.count == 2 ? pair[1] : ""))
+            // A lone `=` (half-typed in ⌘K) has no name.
+            guard let name = pair.first else { throw ArcaError.message("Write --output as a folder or type=local,dest=folder.") }
+            fields.append((name, pair.count == 2 ? pair[1] : ""))
         }
         let type = fields.first { $0.0 == "type" }?.1 ?? "local"
         let dest = fields.first { $0.0 == "dest" }?.1

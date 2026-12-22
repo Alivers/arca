@@ -1792,10 +1792,22 @@ struct ContainerFilesView: View {
     @ViewState<String> private var path = "/"
     @ViewState<String> private var typedPath = "/"
     @ViewState<[ContainerFiles.Entry]> private var entries: [ContainerFiles.Entry] = []
+    /// The container and folder `entries` came from. While the next folder is read the rows shown are still this one's,
+    /// so everything they do uses this path, never the one being opened.
+    @ViewState<Listing?> private var listed: Listing?
     @ViewState<String?> private var failure: String?
     @ViewState<Bool> private var loading = false
     @ViewState<Set<String>> private var selection: Set<String> = []
     @ViewState<Bool> private var dropTargeted = false
+
+    private struct Listing: Equatable {
+        var container: String
+        var path: String
+    }
+
+    private var wanted: Listing { Listing(container: container.id, path: path) }
+    private var shownEntries: [ContainerFiles.Entry] { listed?.container == container.id ? entries : [] }
+    private var shownPath: String { listed?.path ?? path }
 
     var body: some View {
         if !container.running {
@@ -1835,10 +1847,10 @@ struct ContainerFilesView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if loading && entries.isEmpty {
+                } else if shownEntries.isEmpty, loading || listed != wanted {
                     ProgressView().frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12)
                     Spacer(minLength: 0)
-                } else if entries.isEmpty {
+                } else if shownEntries.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "folder")
                             .font(.system(size: 12))
@@ -1864,7 +1876,7 @@ struct ContainerFilesView: View {
                     } isTargeted: { dropTargeted = $0 }
                     Spacer(minLength: 0)
                 } else {
-                    SelectableRows(items: entries, selection: $selection, rowHeight: 26, onOpen: open, onDelete: nil) { entry in
+                    SelectableRows(items: shownEntries, selection: $selection, rowHeight: 26, onOpen: open, onDelete: nil) { entry in
                         HStack(spacing: 8) {
                             Image(systemName: entry.isDirectory ? "folder.fill" : "doc")
                                 .font(.system(size: 11.5))
@@ -1875,15 +1887,15 @@ struct ContainerFilesView: View {
                                 .lineLimit(1)
                             Spacer()
                             if !entry.isDirectory {
-                                Button("Download") { store.download(ContainerFiles.join(path, entry.name), from: container) }
+                                Button("Download") { store.download(ContainerFiles.join(shownPath, entry.name), from: container) }
                                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                             }
                         }
                     } menu: { chosen in
                         if let entry = chosen.first {
-                            if entry.isDirectory { Button("Open") { go(ContainerFiles.join(path, entry.name)) } }
-                            Button("Download…") { store.download(ContainerFiles.join(path, entry.name), from: container) }
-                            Button("Copy path") { store.copy(ContainerFiles.join(path, entry.name)) }
+                            if entry.isDirectory { Button("Open") { go(ContainerFiles.join(shownPath, entry.name)) } }
+                            Button("Download…") { store.download(ContainerFiles.join(shownPath, entry.name), from: container) }
+                            Button("Copy path") { store.copy(ContainerFiles.join(shownPath, entry.name)) }
                         }
                     }
                     .background(Color.sbWell, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
@@ -1906,18 +1918,22 @@ struct ContainerFilesView: View {
     }
 
     private func open(_ entry: ContainerFiles.Entry) {
-        if entry.isDirectory { go(ContainerFiles.join(path, entry.name)) }
-        else { store.download(ContainerFiles.join(path, entry.name), from: container) }
+        if entry.isDirectory { go(ContainerFiles.join(shownPath, entry.name)) }
+        else { store.download(ContainerFiles.join(shownPath, entry.name), from: container) }
     }
 
     private func load() async {
         guard !SnapshotMode.isSampleMode else { return }
-        loading = true; defer { loading = false }
+        let request = wanted
+        loading = true; defer { if request == wanted { loading = false } }
         do {
-            let output = try await store.read(ContainerFiles.listArguments(container: container.id, path: path), timeout: 15)
-            entries = ContainerFiles.parse(output); failure = nil
+            let output = try await store.read(ContainerFiles.listArguments(container: request.container, path: request.path), timeout: 15)
+            // Reload isn't cancelled by opening another folder, so check that this one is still wanted.
+            guard !Task.isCancelled, request == wanted else { return }
+            entries = ContainerFiles.parse(output); listed = request; failure = nil
         } catch {
-            if !Task.isCancelled { entries = []; failure = error.localizedDescription }
+            guard !Task.isCancelled, request == wanted else { return }
+            entries = []; listed = request; failure = error.localizedDescription
         }
     }
 

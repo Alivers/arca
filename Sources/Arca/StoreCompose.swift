@@ -413,7 +413,7 @@ extension Store {
                 guard let row = service.container else { continue }
                 group.addTask {
                     let result = try? await Runner.run(config.nativeCommand(["logs", "-n", String(lines), row.id]), timeout: 15)
-                    return (index, service.name, result?.combined ?? "")
+                    return (index, service.name, TerminalText.clean(result?.combined ?? ""))
                 }
             }
             var collected: [(Int, String, String)] = []

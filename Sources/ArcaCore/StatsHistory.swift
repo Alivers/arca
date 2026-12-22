@@ -514,7 +514,7 @@ public struct CLIStatsSource: StatsSource, Sendable {
             }
 
             // Last resort (e.g. a stopped cluster node not listed by `container list`): read per-ID concurrently and skip failing IDs.
-            let order = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+            let order = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
             var partial: [(Int, ContainerStats)] = []
             await withTaskGroup(of: (Int, ContainerStats?).self) { group in
                 for id in ids {

@@ -252,7 +252,7 @@ public struct RunOptions: Equatable, Sendable {
     public var problem: String? {
         if !ImageReference.isValid(trimmedImage) { return "Enter an image, for example nginx:alpine." }
         if !name.isEmpty && !ResourceName.isValid(name) { return "Names may only contain letters, digits, dots, hyphens and underscores." }
-        if let port = Self.entries(ports).first(where: { !matches($0, "^(\\S+:)?[0-9]{1,5}:[0-9]{1,5}(/(tcp|udp))?$") }) { return "“\(port)” is not a port mapping like 8080:80 or 127.0.0.1:8080:80." }
+        if let port = Self.entries(ports).first(where: { !Self.isPortMapping($0) }) { return "“\(port)” is not a port mapping like 8080:80 or 127.0.0.1:8080:80." }
         if Self.entries(environment).contains(where: { !matches($0, "^[^=\\s]+=") }) { return "Environment variables are written KEY=value." }
         if Self.entries(volumes).contains(where: { !$0.contains(":") }) { return "Volumes are written /host/path:/container/path or name:/path." }
         if !matches(memory, "^[1-9][0-9]*[kKmMgG]?$") { return "Memory is written like 512m or 2g." }
@@ -289,6 +289,17 @@ public struct RunOptions: Equatable, Sendable {
         for volume in Self.entries(volumes) { args += ["--volume", volume] }
         for label in Self.entries(labels) { args += ["--label", label] }
         return args + (try ArgumentTokenizer.split(extraOptions)) + [trimmedImage] + (try ArgumentTokenizer.split(command))
+    }
+    /// `[address:]host:container[/tcp|udp]`, where both ports may be ranges of the same length (`8000-8002:9000-9002`),
+    /// as 1.8.0's `--publish` reads it.
+    public static func isPortMapping(_ text: String) -> Bool {
+        guard text.range(of: "^(\\S+:)?[0-9]{1,5}(-[0-9]{1,5})?:[0-9]{1,5}(-[0-9]{1,5})?(/(tcp|udp))?$", options: .regularExpression) != nil else { return false }
+        let ports = text.split(separator: "/")[0].split(separator: ":").suffix(2).compactMap { side -> Int? in
+            let ends = side.split(separator: "-").compactMap { UInt16($0) }
+            guard let first = ends.first, let last = ends.last, ends.count == side.split(separator: "-").count, first >= 1, first <= last else { return nil }
+            return Int(last - first)
+        }
+        return ports.count == 2 && ports[0] == ports[1]
     }
     private var trimmedImage: String { image.trimmingCharacters(in: .whitespacesAndNewlines) }
     /// An exact DNS name or, with a leading dot, a whole subtree. No commas, which would end the `--network` property.
