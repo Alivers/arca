@@ -1153,11 +1153,12 @@ private struct DeckLogsAndExecSplit: View {
         }
         guard let args = logCommandArgs else { logText = ""; return }
         logsLoading = true
-        let (chunks, sink) = AsyncStream.makeStream(of: String.self)
+        let (chunks, sink) = AsyncStream.makeStream(of: TerminalText.Chunk.self)
         let reader = Task { () -> Bool in
-            var received = false
+            var received = false, lineOpen = false
             for await chunk in chunks where logLoad == load {
-                logText = TerminalText.tail((received ? logText : "") + chunk, limit: Self.kept, keep: Self.kept / 2)
+                let text = TerminalText.joined(received ? logText : "", chunk, lineOpen: &lineOpen)
+                logText = TerminalText.tail(text, limit: Self.kept, keep: Self.kept / 2)
                 received = true
                 logsLoading = false
             }
@@ -1172,10 +1173,10 @@ private struct DeckLogsAndExecSplit: View {
         let limit: UInt64 = followLogs ? Store.streamedOutputLimit : Runner.outputLimit
         do {
             _ = try await Runner.run(command, timeout: followLogs ? 86_400 : 20, outputLimit: limit, resultLimit: 0) {
-                sink.yield(TerminalText.clean($0))
+                sink.yield(TerminalText.Chunk($0))
             }
         } catch {
-            if !Task.isCancelled { sink.yield("\n" + error.localizedDescription + "\n") }
+            if !Task.isCancelled { sink.yield(TerminalText.Chunk("\n" + error.localizedDescription + "\n")) }
         }
         sink.finish()
         let received = await reader.value
