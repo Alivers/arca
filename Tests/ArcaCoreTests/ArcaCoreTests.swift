@@ -1214,6 +1214,14 @@ final class ArcaCoreTests {
         XCTAssertEqual(stacks.map(\.name), ["b", "a", "c"])
         XCTAssertEqual(stacks[0].rows.map(\.name), ["b-two", "b-one"])
         XCTAssertEqual(stacks.map(many.opensByDefault), [true, false, false])
+        // Restarted and healthy again: until the panel closes, the stack and the row stay where they were, without the issue.
+        let fixed = MenuBarList(containers: [row("db"), row("late")] + (1...12).map { row("app\($0)") } + ["one", "two", "three"].map { (service: String) in
+            row("b-\(service)", stack: "b", service: service)
+        }, issues: [], recent: ["b-two", "late"])
+        XCTAssertEqual(fixed.groups.prefix(2).map(\.id), ["container late", "stack b"])
+        guard case .stack(let kept) = fixed.groups[1] else { fatalError("no stack") }
+        XCTAssertTrue(fixed.opensByDefault(kept))
+        XCTAssertFalse(kept.hasIssue)
 
         // Never past the screen's end, most of a large screen, nearly all of a small one.
         XCTAssertEqual(MenuBarList.panelHeight(visibleHeight: 1_400), 1_120)

@@ -9,6 +9,8 @@ public struct MenuBarList: Equatable, Sendable {
         /// Issues first, then running, then stopped services, each by name.
         public var rows: [ContainerRow]
         public var hasIssue: Bool
+        /// Listed ahead of the running containers: it has an issue, or had one a moment ago (`recent`).
+        public var leads: Bool
         public var id: String { name }
     }
 
@@ -39,11 +41,13 @@ public struct MenuBarList: Equatable, Sendable {
     public var isCompact: Bool { rowCount > Self.compactAbove }
 
     /// Whether a stack shows its services until the user folds or unfolds it.
-    public func opensByDefault(_ stack: Stack) -> Bool { stack.hasIssue || rowCount <= Self.foldAbove }
+    public func opensByDefault(_ stack: Stack) -> Bool { stack.leads || rowCount <= Self.foldAbove }
 
-    /// `issues` are the ids of the containers that need attention.
-    public init(containers: [ContainerRow], issues: Set<String>) {
-        func rank(_ row: ContainerRow) -> Int { issues.contains(row.id) ? 0 : (row.running ? 1 : 2) }
+    /// `issues` are the ids of the containers that need attention. `recent` are those that did since the panel opened:
+    /// they keep their place, so a row or its stack doesn't move away or fold right after a Restart fixed it.
+    public init(containers: [ContainerRow], issues: Set<String>, recent: Set<String> = []) {
+        let leading = issues.union(recent)
+        func rank(_ row: ContainerRow) -> Int { leading.contains(row.id) ? 0 : (row.running ? 1 : 2) }
         func ordered(_ rows: [ContainerRow]) -> [ContainerRow] {
             rows.sorted { a, b in
                 if rank(a) != rank(b) { return rank(a) < rank(b) }
@@ -63,7 +67,8 @@ public struct MenuBarList: Equatable, Sendable {
         for (name, rows) in projects {
             // One container needs no group around it, and a stack with nothing up belongs under Stopped.
             if rows.count > 1, rows.contains(where: { rank($0) < 2 }) {
-                stacks.append(Stack(name: name, rows: ordered(rows), hasIssue: rows.contains { issues.contains($0.id) }))
+                stacks.append(Stack(name: name, rows: ordered(rows), hasIssue: rows.contains { issues.contains($0.id) },
+                                    leads: rows.contains { rank($0) == 0 }))
             } else {
                 loose += rows
             }
@@ -71,9 +76,9 @@ public struct MenuBarList: Equatable, Sendable {
         stacks.sort { Self.precedes($0.name, $1.name) }
         loose.sort { Self.precedes($0.name, $1.name) }
         groups = loose.filter { rank($0) == 0 }.map(Group.container)
-            + stacks.filter(\.hasIssue).map(Group.stack)
+            + stacks.filter(\.leads).map(Group.stack)
             + loose.filter { rank($0) == 1 }.map(Group.container)
-            + stacks.filter { !$0.hasIssue }.map(Group.stack)
+            + stacks.filter { !$0.leads }.map(Group.stack)
         stopped = loose.filter { rank($0) == 2 }
         rowCount = groups.reduce(0) { count, group in
             switch group {

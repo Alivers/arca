@@ -69,8 +69,12 @@ private struct MenuBarScroll<Content: View>: View {
     @ViewState<ScrollPosition> private var position = ScrollPosition(edge: .top)
     @ViewState<Bool> private var moreAbove = false
     @ViewState<Bool> private var moreBelow = false
+    @ViewState<NextPage> private var nextPage = NextPage()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct Hidden: Equatable { var above: Bool; var below: Bool }
+    /// Where the chevron scrolls to; a plain object, so scrolling doesn't redraw the panel.
+    @MainActor private final class NextPage { var y: CGFloat = 0 }
 
     var body: some View {
         ScrollView {
@@ -86,8 +90,17 @@ private struct MenuBarScroll<Content: View>: View {
             moreAbove = hidden.above
             moreBelow = hidden.below
         }
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            // One row of overlap, and the rows the bottom edge covers come fully into view.
+            geometry.visibleRect.minY + max(40, geometry.visibleRect.height - 62)
+        } action: { _, y in
+            nextPage.y = y
+        }
         .overlay(alignment: .top) { edge(shown: moreAbove, from: .top) }
         .overlay(alignment: .bottom) { edge(shown: moreBelow, from: .bottom) }
+        .overlay(alignment: .bottom) {
+            if moreBelow { chevron }
+        }
         .onChange(of: openings) { position.scrollTo(edge: .top) }
     }
 
@@ -97,13 +110,21 @@ private struct MenuBarScroll<Content: View>: View {
                                .init(color: .sbWell.opacity(0), location: 1)],
                        startPoint: side, endPoint: side == .top ? .bottom : .top)
             .frame(height: side == .top ? 14 : 36)
-            .overlay(alignment: .bottom) {
-                if side == .bottom {
-                    Image(systemName: "chevron.compact.down").foregroundStyle(Color.sbInk2).padding(.bottom, 2)
-                }
-            }
             .opacity(shown ? 1 : 0)
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    /// Scrolls on by a page. It takes the clicks of the solid strip it sits on, which would otherwise open the container
+    /// whose row is hidden under it.
+    private var chevron: some View {
+        Image(systemName: "chevron.compact.down")
+            .foregroundStyle(Color.sbInk2)
+            .padding(.bottom, 2)
+            .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14, alignment: .bottom)
+            .contentShape(.rect)
+            .onTapGesture { withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { position.scrollTo(y: nextPage.y) } }
+            .help("Scroll down")
             .accessibilityHidden(true)
     }
 }
@@ -504,11 +525,13 @@ private struct MenuBarContainers: View {
     @ViewState<Bool> private var showStopped = false
     /// Stacks the user folded or unfolded; the others follow `MenuBarList.opensByDefault`.
     @ViewState<[String: Bool]> private var openStacks = [:]
+    /// Containers that had an issue since the panel opened; they keep their place once it clears.
+    @ViewState<Set<String>> private var recentIssues = []
 
     var body: some View {
         // One that failed isn't running, but it is the row to see, so it never hides among the stopped ones.
         let issues = Set(store.containers.filter { store.containerIssueText($0) != nil }.map(\.id))
-        let list = MenuBarList(containers: store.containers, issues: issues)
+        let list = MenuBarList(containers: store.containers, issues: issues, recent: recentIssues)
         VStack(alignment: .leading, spacing: list.isCompact ? 0 : 2) {
             HStack {
                 SBSectionHeader("Containers")
@@ -550,6 +573,8 @@ private struct MenuBarContainers: View {
         .padding(.bottom, 8)
         .sbAnimation(value: showStopped)
         .sbAnimation(value: openStacks)
+        .onChange(of: issues, initial: true) { _, now in recentIssues.formUnion(now) }
+        .onChange(of: live.openings) { recentIssues = issues }
     }
 
     private func summary(issues: Int) -> String {
