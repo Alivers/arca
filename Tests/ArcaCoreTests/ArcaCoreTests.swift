@@ -1188,6 +1188,10 @@ final class ArcaCoreTests {
         XCTAssertEqual(TerminalText.clean("né\u{08}o"), "no")
         XCTAssertEqual(TerminalText.clean("cut \u{1B}["), "cut ")
         XCTAssertEqual(TerminalText.clean("last\r"), "last\n")
+        // Only text or an erase replaces a line after a carriage return, not a colour reset or a cursor switch.
+        XCTAssertEqual(TerminalText.clean("done\r\u{1B}[0m\u{1B}[?25h\nnext\n"), "done\nnext\n")
+        XCTAssertEqual(TerminalText.clean("50%\r\u{1B}[K\u{1B}[32m100%\u{1B}[0m\n"), "100%\n")
+        XCTAssertEqual(TerminalText.clean("gone\r\u{1B}[2K\nnext\n"), "\nnext\n")
 
         let lines = (1...100).map { "line \($0)" }.joined(separator: "\n") + "\n"
         XCTAssertEqual(TerminalText.tail(lines, limit: 10_000, keep: 100), lines)
@@ -1991,8 +1995,12 @@ final class ArcaCoreTests {
         func load(_ yaml: String) throws -> ComposeProject {
             try ComposeLoader.load(text: yaml, file: "/p/compose.yaml", directory: "/p", projectName: nil, environment: [:], dotEnv: nil)
         }
-        for value in ["cpus: inf", "cpus: 1e30", "stop_grace_period: inf", "stop_grace_period: nan", "stop_grace_period: 1e30"] {
+        for value in ["cpus: inf", "cpus: 1e30", "stop_grace_period: inf", "stop_grace_period: nan", "stop_grace_period: 1e30",
+                      "mem_limit: -5", "mem_limit: infg", "mem_limit: -2g"] {
             XCTAssertThrowsError(try load("services: {web: {image: nginx, \(value)}}"))
+        }
+        for (value, memory) in [("9223372036854775807", "8796093022208m"), ("1048576", "1m"), ("1048577", "2m"), ("1.5g", "1.5g")] {
+            XCTAssertEqual(try load("services: {web: {image: nginx, mem_limit: \(value)}}").services.first?.memory, memory)
         }
         XCTAssertEqual(try load("services: {web: {image: nginx, stop_grace_period: 1m30s}}").services.first?.stopGracePeriod, 90)
         let bomb = "a: &a [x,x,x,x,x,x,x,x,x,x]\n" + zip("bcdefghi", "abcdefgh").map { new, old in
@@ -2315,6 +2323,11 @@ final class ArcaCoreTests {
         XCTAssertEqual(try StatsOptions.parse(["web", "--record=5s"]).record, 5)
         XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "10s"]))
         XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1.5s"]))
+        // Too long for whole seconds and dates: refused, not a crash.
+        for huge in ["inf", "1e30", "1e300d"] {
+            XCTAssertNil(StatsQuery.parseDuration(huge))
+            for flag in ["--record", "--since", "--every"] { XCTAssertThrowsError(try StatsOptions.parse(["web", flag, huge])) }
+        }
         XCTAssertThrowsError(try StatsOptions.parse(["--record", "1s"]))
         XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1s", "--for", "2d"]))
         XCTAssertThrowsError(try StatsOptions.parse(["web", "--record", "1s", "--since", "1h"]))
