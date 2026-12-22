@@ -443,7 +443,7 @@ private struct SBDim: ViewModifier {
     let opacity: Double
 
     func body(content: Content) -> some View {
-        content.animation(reduceMotion ? nil : .easeOut(duration: 0.15)) { $0.opacity(opacity) }
+        content.animation(reduceMotion || opacity == 1 ? nil : .easeOut(duration: 0.15)) { $0.opacity(opacity) }
     }
 }
 
@@ -1094,7 +1094,8 @@ extension View {
     }
 
     /// Dims a row or group that isn't part of the current trace or ⌘K query, fading instead of snapping. Only the
-    /// opacity animates, so the selection fill and the row's text still change at once.
+    /// opacity animates, so the selection fill and the row's text still change at once, and rows come back to full
+    /// opacity at once: clearing a query would otherwise redraw every row for the length of the fade.
     func sbDim(_ opacity: Double) -> some View {
         modifier(SBDim(opacity: opacity))
     }

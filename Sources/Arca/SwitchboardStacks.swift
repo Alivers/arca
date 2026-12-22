@@ -350,7 +350,6 @@ private struct StackServiceRow: View {
                     .font(SBFont.monoSmall)
                     .foregroundStyle(Color.sbInk2)
                     .contentTransition(.numericText())
-                    .sbAnimation(value: metric.compactLabel)
                     .lineLimit(1)
                     .fixedSize()
             }
