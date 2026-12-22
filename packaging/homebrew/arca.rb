@@ -17,9 +17,9 @@ cask "arca" do
 
   zap trash: [
     "~/Library/Application Support/Arca",
-    "~/Library/Caches/dev.local.arca",
-    "~/Library/HTTPStorages/dev.local.arca",
-    "~/Library/Preferences/dev.local.arca.plist",
-    "~/Library/Saved Application State/dev.local.arca.savedState",
+    "~/Library/Caches/dev.aliver.arca",
+    "~/Library/HTTPStorages/dev.aliver.arca",
+    "~/Library/Preferences/dev.aliver.arca.plist",
+    "~/Library/Saved Application State/dev.aliver.arca.savedState",
   ]
 end

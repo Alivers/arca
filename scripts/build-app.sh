@@ -40,7 +40,7 @@ cp "$bin_dir/Arca" "$app/Contents/MacOS/Arca"
 # signed before the app. An older build's arca-docker is removed, so its links show as needing a reinstall.
 rm -f "$app/Contents/MacOS/arca-docker"
 cp "$bin_dir/arca-cli" "$app/Contents/MacOS/arca-cli"
-sign --identifier dev.local.arca.cli "$app/Contents/MacOS/arca-cli"
+sign --identifier dev.aliver.arca.cli "$app/Contents/MacOS/arca-cli"
 # The icon is the Icon Composer package Resources/AppIcon.icon (written by scripts/make-icon.py).
 # actool (Xcode) compiles it into Assets.car, which macOS draws with Liquid Glass in every
 # appearance. The committed AppIcon.icns (scripts/make-icon-fallback.sh) is a flat render of the same
@@ -82,7 +82,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>Arca</string>
-<key>CFBundleIdentifier</key><string>dev.local.arca</string>
+<key>CFBundleIdentifier</key><string>dev.aliver.arca</string>
 <key>CFBundleName</key><string>Arca</string>
 <key>CFBundleDisplayName</key><string>Arca</string>
 <key>CFBundleVersion</key><string>@BUILD@</string>

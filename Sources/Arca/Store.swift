@@ -740,7 +740,7 @@ struct SlowRefreshScope: OptionSet {
         if isCreateDeckActive != createActive { isCreateDeckActive = createActive }
     }
 
-    private static let statsLogger = Logger(subsystem: "dev.local.arca", category: "stats")
+    private static let statsLogger = Logger(subsystem: LegacyMigration.bundleIdentifier, category: "stats")
 
     init(statsSource customSource: (any StatsSource)? = nil) {
         let initialConfig = UserDefaults.standard.data(forKey: "runtime").flatMap { try? JSONDecoder().decode(RuntimeConfig.self, from: $0) } ?? RuntimeConfig()

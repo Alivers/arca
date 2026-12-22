@@ -13,7 +13,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 
     init() {
         // Before the store reads any setting or opens the stats database.
-        AppMigration.fromHarbor()
+        AppMigration.fromLegacyNames()
         _store = ViewState(wrappedValue: Store())
     }
 

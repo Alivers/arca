@@ -1,31 +1,39 @@
 import Foundation
 
-/// One-time carry-over from the app's old name (Harbor, bundle id `dev.local.harbor`), so a renamed install keeps
-/// its settings and statistics history. Both steps are idempotent and never overwrite anything Arca already has.
+/// One-time carry-over from the app's earlier identities, so an existing install keeps its settings and statistics
+/// history: the pre-release bundle identifier `dev.local.arca` and the old name Harbor (`dev.local.harbor`,
+/// `Application Support/Harbor`). Both steps are idempotent and never overwrite anything Arca already has.
 public enum LegacyMigration {
-    public static let legacyBundleIdentifier = "dev.local.harbor"
+    /// The bundle identifier since 1.0.0-rc.1.
+    public static let bundleIdentifier = "dev.aliver.arca"
+    /// Earlier bundle identifiers, newest first. Settings come from the newest one that has any: `dev.local.arca`
+    /// already holds whatever it took over from Harbor, and keys removed there since must stay removed.
+    public static let legacyBundleIdentifiers = ["dev.local.arca", "dev.local.harbor"]
     public static let legacyFolderName = "Harbor"
     /// The app's folder in `Application Support` (holds `stats.sqlite`).
     public static let currentFolderName = "Arca"
     public static let legacyDockerHelperName = "harbor-docker"
-    /// Set in the new defaults once the old domain has been copied, so later deletions there are not undone.
-    public static let defaultsMigratedKey = "migratedFromHarbor"
+    /// Set in the new defaults once an old domain has been copied, so later deletions there are not undone.
+    public static let defaultsMigratedKey = "migratedLegacyDefaults"
+    /// The marker `dev.local.arca` set after copying Harbor's settings; never copied.
+    public static let harborMigratedKey = "migratedFromHarbor"
 
-    /// Copies every key of the old defaults domain that the new one doesn't have yet. Runs once per install.
-    /// Returns the keys that were copied.
+    /// Copies every key of the newest old defaults domain that has any (`legacyDomains`, in the order of
+    /// `legacyBundleIdentifiers`) that the new one doesn't have yet. Runs once per install. Returns the keys copied.
     @discardableResult
     public static func migrateDefaults(into defaults: UserDefaults = .standard,
-                                       legacyDomain: [String: Any]? = UserDefaults.standard.persistentDomain(forName: legacyBundleIdentifier)) -> [String] {
+                                       legacyDomains: [[String: Any]?] = legacyBundleIdentifiers.map { UserDefaults.standard.persistentDomain(forName: $0) }) -> [String] {
         guard !defaults.bool(forKey: defaultsMigratedKey) else { return [] }
-        let copied = keysToCopy(legacy: legacyDomain ?? [:], hasValue: { defaults.object(forKey: $0) != nil })
-        for key in copied { defaults.set(legacyDomain?[key], forKey: key) }
+        let source = legacyDomains.lazy.compactMap { $0 }.first { !$0.isEmpty } ?? [:]
+        let copied = keysToCopy(legacy: source, hasValue: { defaults.object(forKey: $0) != nil })
+        for key in copied { defaults.set(source[key], forKey: key) }
         defaults.set(true, forKey: defaultsMigratedKey)
         return copied
     }
 
-    /// The old keys worth carrying: those the new domain lacks, minus the marker itself. Sorted for stable output.
+    /// The old keys worth carrying: those the new domain lacks, minus the markers. Sorted for stable output.
     public static func keysToCopy(legacy: [String: Any], hasValue: (String) -> Bool) -> [String] {
-        legacy.keys.filter { $0 != defaultsMigratedKey && !hasValue($0) }.sorted()
+        legacy.keys.filter { $0 != defaultsMigratedKey && $0 != harborMigratedKey && !hasValue($0) }.sorted()
     }
 
     /// Moves the old `Application Support/Harbor` contents (stats.sqlite with its -wal/-shm files) into the new folder,

@@ -268,19 +268,20 @@ struct TerminalLink {
     }
 }
 
-/// Carries an install of the app's old name (Harbor) over once: settings, stats history and the Terminal `docker` link.
+/// Carries an install under an earlier identity (`dev.local.arca`, or the old name Harbor) over once: settings, stats
+/// history and the Terminal `docker` link.
 /// Sample snapshots touch no user files, so they skip it all. The perf harness and live snapshots skip the settings
 /// and the `docker` link, but they open the real stats database, so its folder still moves first: otherwise they
 /// would create an empty Arca database and Harbor's history would never be picked up.
 enum AppMigration {
-    private static let logger = Logger(subsystem: "dev.local.arca", category: "migration")
+    private static let logger = Logger(subsystem: LegacyMigration.bundleIdentifier, category: "migration")
 
-    static func fromHarbor() {
+    static func fromLegacyNames() {
         guard !SnapshotMode.isSampleMode else { return }
         if (ProcessInfo.processInfo.environment["ARCA_STATS_DB"] ?? "").isEmpty { moveStatsFolder() }
         guard SnapshotMode.outputDirectory == nil, !PerfMode.isEnabled else { return }
         let copied = LegacyMigration.migrateDefaults()
-        if !copied.isEmpty { logger.notice("Copied \(copied.count) Harbor settings") }
+        if !copied.isEmpty { logger.notice("Copied \(copied.count) settings from an earlier Arca or Harbor") }
         TerminalLink.docker.relinkLegacy()
         // Agent and taken-over markers lost their UI long ago; agents are recognised by their labels only.
         for key in ["markedAgentIDs", "takenOverIDs", "takeoverSnapshots"] { UserDefaults.standard.removeObject(forKey: key) }

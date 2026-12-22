@@ -12,7 +12,7 @@ public final class XPCStatsSource: StatsSource, @unchecked Sendable {
     public let serviceName: String
     public let requestTimeout: TimeInterval
 
-    private let queue = DispatchQueue(label: "dev.local.arca.xpc-stats", qos: .utility)
+    private let queue = DispatchQueue(label: "dev.aliver.arca.xpc-stats", qos: .utility)
     private var connection: xpc_connection_t?
     /// Separate delta trackers per consumer so ~1.5 s Live reads never shorten the 1 s history loop's CPU window.
     private var deltaTrackers: [StatsConsumer: XPCStatsDeltaTracker] = [:]

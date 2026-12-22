@@ -2,7 +2,7 @@
 
 A pure native Swift + SwiftUI manager for Apple Container. No Electron, WebView, Docker CLI or compatibility shims.
 
-Arca was called Harbor until December 2026. On first launch it takes over Harbor's settings, statistics history (`~/Library/Application Support/Harbor` moves to `Arca`) and Terminal `docker` link; macOS asks once more for notification permission and for permission to control Terminal, because the bundle identifier changed (`dev.local.harbor` → `dev.local.arca`).
+Arca was called Harbor until December 2026. On first launch it takes over Harbor's settings, statistics history (`~/Library/Application Support/Harbor` moves to `Arca`) and Terminal `docker` link; macOS asks once more for notification permission and for permission to control Terminal, because the bundle identifier changed (`dev.local.harbor` → `dev.aliver.arca`). Pre-release builds from source used `dev.local.arca`; their settings carry over the same way.
 
 This is **1.0.0-rc.1**, the first release candidate for 1.0 (the version lives in `VERSION`). It requires **macOS 27** on Apple silicon and **Apple Container 1.8.0 or later**. The app calls the official `container` CLI directly and supports exclusively Apple Container's native capabilities.
 

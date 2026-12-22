@@ -123,7 +123,7 @@ public final class XPCExitWaiter: @unchecked Sendable {
     /// Grace window to keep a pending wait alive after `container list` reports stopped, in case the XPC reply arrives slightly later.
     private static let stoppedGraceSeconds: TimeInterval = 30
 
-    private let queue = DispatchQueue(label: "dev.local.arca.xpc-exit-wait", qos: .utility)
+    private let queue = DispatchQueue(label: "dev.aliver.arca.xpc-exit-wait", qos: .utility)
     private let onExit: @Sendable (ContainerExitResult) -> Void
     private var connection: xpc_connection_t?
     private var pending: [String: PendingWait] = [:]

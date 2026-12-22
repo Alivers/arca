@@ -13,7 +13,7 @@ enum AppInfo {
     static var parsedVersion: AppVersion? { AppVersion(version) }
     /// `release` for builds `scripts/release.sh` signed with a Developer ID; anything else is a source build.
     static var distribution: String? { info(AppUpdateRoute.distributionKey) }
-    static var bundleIdentifier: String { Bundle.main.bundleIdentifier ?? "dev.local.arca" }
+    static var bundleIdentifier: String { Bundle.main.bundleIdentifier ?? LegacyMigration.bundleIdentifier }
     /// The Developer ID team that signed the running app, nil when ad-hoc signed.
     static let teamIdentifier: String? = AppSignature.teamIdentifierOfRunningApp()
 

@@ -24,7 +24,7 @@ public final class StatsDatabase: @unchecked Sendable {
     public let flushInterval: TimeInterval
     public let maxBufferedSamples: Int
 
-    private let queue = DispatchQueue(label: "dev.local.arca.stats-db", qos: .utility)
+    private let queue = DispatchQueue(label: "dev.aliver.arca.stats-db", qos: .utility)
     private var db: OpaquePointer?
     private var buffer: [StatsSample] = []
     private var eventBuffer: [String: ResourceEvent] = [:]
