@@ -115,7 +115,7 @@ extension Store {
         alert.addButton(withTitle: Self.quitOnlyTitle)
         switch alert.runModal() {
         case .alertSecondButtonReturn: stopEverythingAndQuit()
-        case .alertThirdButtonReturn: NSApp.terminate(nil)
+        case .alertThirdButtonReturn: quitNow()
         default: stepBack()
         }
     }

@@ -167,6 +167,8 @@ struct ConfirmationSheet: View {
                     .foregroundStyle(Color.sbInk)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    // A long image reference shortens before the name does.
+                    .layoutPriority(1)
                     .help(item.name)
             }
             Spacer(minLength: 8)
@@ -175,7 +177,7 @@ struct ConfirmationSheet: View {
                     .font(SBFont.monoSmall)
                     .foregroundStyle(Color.sbInk2)
                     .lineLimit(1)
-                    .fixedSize()
+                    .truncationMode(.middle)
             }
         }
         .padding(.horizontal, 10)
