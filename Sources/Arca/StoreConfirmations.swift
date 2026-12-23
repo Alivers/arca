@@ -8,17 +8,19 @@ extension Store {
 
     private static func plural(_ count: Int, _ noun: String) -> String { "\(count) \(noun)\(count == 1 ? "" : "s")" }
 
-    /// Running containers that stop with the engine, as confirmation items.
+    /// Running containers that stop with the engine, as confirmation items. The builder is apart, because the messages
+    /// count the user's containers and it does start again on its own.
     private var runningContainerItems: [ConfirmGroup] {
-        let running = containers.filter(\.running)
-        guard !running.isEmpty else { return [] }
-        return [ConfirmGroup("Running containers that stop", running.map { .container($0.name, $0.image) })]
+        let running = userContainers.filter(\.running)
+        let builder = builderContainer.flatMap { $0.running ? $0 : nil }
+        return (running.isEmpty ? [] : [ConfirmGroup("Running containers that stop", running.map { .container($0.name, $0.image) })])
+            + (builder.map { [ConfirmGroup("Builder that stops", [.builder($0.name, "starts with the next build")])] } ?? [])
     }
 
     // MARK: Engine
 
     func confirmRestartEngine() {
-        let count = containers.filter(\.running).count
+        let count = runningContainersCount
         confirm(
             title: "Restart Apple Container?",
             message: count == 0 ? "" : "\(Self.plural(count, "running container")) stop and don't start again on their own.",
@@ -29,7 +31,7 @@ extension Store {
     }
 
     func confirmStopEngine() {
-        let count = containers.filter(\.running).count
+        let count = runningContainersCount
         confirm(
             title: "Stop Apple Container?",
             message: count == 0 ? "" : "\(Self.plural(count, "running container")) stop with it.",
@@ -70,7 +72,7 @@ extension Store {
     }
 
     func confirmUpdateEngine(_ update: InstallerPackage) {
-        let count = containers.filter(\.running).count
+        let count = runningContainersCount
         let message = engine.isRunning
             ? (count == 0 ? "The engine stops for the update and starts again." : "\(Self.plural(count, "running container")) stop and don't start again on their own.")
             : "The engine stays stopped afterwards."
@@ -85,10 +87,13 @@ extension Store {
     // MARK: Containers, Networks, Clusters, Machines
 
     func confirmDelete(_ container: ContainerRow) {
+        let state = container.running ? "running" : container.state
+        let item: ConfirmItem = container.isBuilder ? .builder(container.name, state) : .container(container.name, state)
+        let lost = container.isBuilder ? "The build cache is deleted with it, so the next build starts from scratch." : "Changes made inside it are lost."
         confirm(
             title: "Delete container?",
-            message: container.running ? "It's stopped first. Changes made inside it are lost." : "Changes made inside it are lost.",
-            items: [.container(container.name, container.running ? "running" : container.state)],
+            message: container.running ? "It's stopped first. \(lost)" : lost,
+            items: [item],
             commands: (container.running ? [Self.cli(["stop", container.id])] : []) + [Self.cli(["delete", container.id])],
             confirmTitle: "Delete"
         ) { self.delete(container) }
