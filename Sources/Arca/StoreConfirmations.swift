@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import ArcaCore
 
 /// Every confirmation the Switchboard asks, built in one place so they read the same: a short title naming the
@@ -65,7 +65,7 @@ extension Store {
             groups: quitGroups,
             commands: [Self.cli(["system", "stop"])],
             confirmTitle: Self.quitConfirmTitle,
-            alternate: .init(title: Self.quitOnlyTitle) { NSApp.terminate(nil) }
+            alternate: .init(title: Self.quitOnlyTitle) { self.quitNow() }
         ) { self.stopEverythingAndQuit() }
     }
 

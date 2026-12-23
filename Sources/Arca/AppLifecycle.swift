@@ -57,8 +57,12 @@ extension Store {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
-        NSApp.activate()
+        comeToFront()
     }
+
+    /// `NSApp.activate()` only asks: from the menu bar, where Arca isn't the app in front, macOS 27 can leave the window
+    /// behind the other app's. Everything that comes here answers something the user just did in Arca.
+    private func comeToFront() { NSApp.activate(ignoringOtherApps: true) }
 
     func mainWindowClosed() {
         updateDockIcon()
@@ -100,7 +104,7 @@ extension Store {
     }
 
     private func askToQuitInAlert() {
-        NSApp.activate()
+        comeToFront()
         let alert = NSAlert()
         alert.messageText = Self.quitTitle
         let names = quitGroups.flatMap(\.items).map(\.name)
@@ -136,7 +140,14 @@ extension Store {
                     return
                 }
             }
-            NSApp.terminate(nil)
+            quitNow()
         }
+    }
+
+    /// Exits after the user chose to. AppKit refuses to terminate while a sheet is attached, and the question's own sheet
+    /// is still closing at this point; another one (a failed stop's output) may be open under it.
+    func quitNow() {
+        for window in NSApp.windows { window.preventsApplicationTerminationWhenModal = false }
+        NSApp.terminate(nil)
     }
 }
