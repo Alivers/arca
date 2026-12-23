@@ -494,7 +494,7 @@ private struct ChangeList: View {
             ForEach(Array(update.changes.prefix(shown).enumerated()), id: \.offset) { _, change in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("•").foregroundStyle(Color.sbInk3).accessibilityHidden(true)
-                    Text(change).foregroundStyle(Color.sbInk).lineLimit(1).truncationMode(.tail).help(change)
+                    Text(change).foregroundStyle(Color.sbInk).lineLimit(2).fixedSize(horizontal: false, vertical: true).help(change)
                 }
                 .font(SBFont.body)
             }
