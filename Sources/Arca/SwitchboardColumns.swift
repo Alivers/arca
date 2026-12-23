@@ -383,10 +383,14 @@ private struct BuilderRow: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            if hovering || rowFocused || actionFocus != nil || vis.isSelected || busy {
+            let showsActions = hovering || rowFocused || actionFocus != nil || vis.isSelected || busy
+            // Like a faulted container row, a faulted builder keeps its Logs at rest.
+            if showsActions || issue != nil {
                 Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
                     .focused($actionFocus, equals: 1)
+            }
+            if showsActions {
                 Button(busy ? "…" : (container.running ? "Stop" : "Start")) {
                     container.running ? store.stop(container) : store.start(container)
                 }
