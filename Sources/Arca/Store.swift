@@ -24,7 +24,7 @@ struct NativeRequest: Identifiable {
 enum SheetRoute: Identifiable {
     case run(RunOptions), pull, operation(NativeRequest), output(Job)
     case build(BuildOptions), tag(ImageRow), createNetwork, createVolume
-    case commit(ContainerRow), createCluster, catalog, engine
+    case commit(ContainerRow), createCluster, catalog, engine, updates
 
     var id: String {
         switch self {
@@ -40,13 +40,14 @@ enum SheetRoute: Identifiable {
         case .createCluster: "cluster"
         case .catalog: "catalog"
         case .engine: "engine"
+        case .updates: "updates"
         }
     }
 
     /// Form sheets with user input disable interactive dismissal so Escape or outside clicks never discard edits.
     var dismissesOnBackdropTap: Bool {
         switch self {
-        case .output, .catalog, .engine: true
+        case .output, .catalog, .engine, .updates: true
         case .run, .pull, .operation, .build, .tag, .createNetwork, .createVolume, .commit, .createCluster: false
         }
     }
@@ -250,6 +251,10 @@ enum Preference {
     static let startEngineAtLaunch = "startEngineAtLaunch"
     static let lastUpdateCheck = "lastUpdateCheck"
     static let latestRelease = "latestRelease"
+    /// The Apple Container version Homebrew offered at the last check.
+    static let homebrewOffer = "homebrewOffer"
+    /// JSON `SourceUpdate`: what `main` had that this build lacks at the last check.
+    static let arcaUpdate = "arcaUpdate"
     static let lastVisit = "lastVisitDate"
     static let buildFolder = "buildFolder"
     static let recentBuilds = "recentBuilds"
@@ -408,6 +413,26 @@ struct SlowRefreshScope: OptionSet {
     var unsupportedVersion: String? { installedVersion.flatMap { ReleaseVersion.isSupported($0) ? nil : $0 } }
     var latestRelease: InstallerPackage? = UserDefaults.standard.data(forKey: Preference.latestRelease)
         .flatMap { try? JSONDecoder().decode(InstallerPackage.self, from: $0) }
+
+    // MARK: Updates (`AppUpdates.swift`)
+    /// Mirrors `Preference.updateCheck`, so the update dot follows the switch at once.
+    var updateCheckEnabled = Preference.enabled(Preference.updateCheck)
+    var homebrewOffer: String? = UserDefaults.standard.string(forKey: Preference.homebrewOffer)
+    /// The commit this copy was built from; nil for a build that doesn't say.
+    var arcaBuild = SourceBuild { Bundle.main.object(forInfoDictionaryKey: $0) }
+    var arcaUpdate: SourceUpdate? = UserDefaults.standard.data(forKey: Preference.arcaUpdate)
+        .flatMap { try? JSONDecoder().decode(SourceUpdate.self, from: $0) }
+    /// Why Arca can't update the folder it was built in; nil when it can.
+    var arcaUpdateProblem: String?
+    var checkingUpdates = false
+    /// What went wrong at the last check, for the Updates sheet.
+    var engineCheckError: String?
+    var arcaCheckError: String?
+    /// The last check that got every answer.
+    var lastUpdateCheck = UserDefaults.standard.object(forKey: Preference.lastUpdateCheck) as? Date ?? .distantPast
+    @ObservationIgnored var lastUpdateAttempt = Date.distantPast
+    /// `[build] image` as the running engine reads it: the BuildKit image new builders get.
+    var configuredBuilderImage: String?
 
     // MARK: Jobs, Changes & Notifications
     private(set) var jobs: [Job] = []
@@ -596,7 +621,6 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored var versionPath = ""
     /// The Switchboard window (set by `RootView`); Find only acts while it or one of its sheets is key.
     @ObservationIgnored weak var mainWindow: NSWindow?
-    @ObservationIgnored var lastUpdateCheck = UserDefaults.standard.object(forKey: Preference.lastUpdateCheck) as? Date ?? .distantPast
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var toastToken = 0
     @ObservationIgnored private let statsDatabase: StatsDatabase?
@@ -844,6 +868,8 @@ struct SlowRefreshScope: OptionSet {
         guard SnapshotMode.isSampleMode else { return }
         engine = .running
         installedVersion = sample.installedVersion
+        // Not what this Mac's own checks found.
+        latestRelease = nil; homebrewOffer = nil; arcaUpdate = nil; arcaBuild = nil; configuredBuilderImage = nil
         systemStatus = sample.systemStatus
         containers = sample.containers
         images = sample.images
@@ -1591,10 +1617,12 @@ struct SlowRefreshScope: OptionSet {
             let forceInitial = !initialRefreshCompleted
             if forceInitial || NSApplication.shared.isActive {
                 await refresh(includeSlowDue: true)
-                if !PerfMode.isEnabled { Task { await checkForUpdate() } }
+                Task { await checkForUpdates() }
             } else if Date().timeIntervalSince(lastBackgroundRead) >= 30 {
                 lastBackgroundRead = Date()
                 await refresh(backgroundOnly: true)
+                // Also with the window closed: the menu bar panel shows what it finds.
+                Task { await checkForUpdates() }
             }
             try? await Task.sleep(for: .seconds(6))
         }
@@ -2556,6 +2584,8 @@ struct SlowRefreshScope: OptionSet {
             if dnsDefaults != parsed { dnsDefaults = parsed }
             let debug = BuilderDebugDefault.inUse(properties: propJSON)
             if builderDebugDefault != debug { builderDebugDefault = debug }
+            let image = BuilderImage.configured(properties: propJSON)
+            if configuredBuilderImage != image { configuredBuilderImage = image }
             let resources = ContainerResourceDefaults.inUse(properties: propJSON)
             if containerResourceDefaults != resources { containerResourceDefaults = resources }
         }
@@ -2870,6 +2900,7 @@ struct SlowRefreshScope: OptionSet {
         if case .engine = route {
             refreshSlowOnDemand([.host, .df])
         }
+        if case .updates = route { refreshSlowOnDemand(.host) }
     }
 
     func dismissSheet() {

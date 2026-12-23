@@ -16,6 +16,18 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 let container = environment["ARCA_CONTAINER"].flatMap { $0.isEmpty ? nil : $0 } ?? RuntimeConfig.find("container")
 let dockerMode = invokedAs == "docker" || DockerCommand.legacyHelperNames.contains(invokedAs)
 
+/// Arca's in-app update: after the app has replaced its own bundle, it starts this helper from the new bundle and
+/// quits. The helper waits for that process to exit (at most a minute), then opens the app again with `open`.
+/// Not a user command: the name starts with `__` and `usage` doesn't list it.
+if arguments.first == ArcaCLI.relaunchCommand, !dockerMode {
+    guard arguments.count == 3, let pid = pid_t(arguments[1]), pid > 1, arguments[2].hasSuffix(".app") else { exit(64) }
+    var waited = 0
+    while waited < 600, kill(pid, 0) == 0 || errno == EPERM { usleep(100_000); waited += 1 }
+    let cArgs = ["/usr/bin/open", arguments[2]].map { strdup($0) } + [nil]
+    execv("/usr/bin/open", cArgs)
+    exit(127)
+}
+
 func say(_ message: String) {
     FileHandle.standardError.write(Data(((dockerMode ? "docker (Arca): " : "arca: ") + message + "\n").utf8))
 }
@@ -698,7 +710,8 @@ case .text(let text):
 case .version:
     let info = Bundle.main.infoDictionary
     let version = (info?["CFBundleShortVersionString"] as? String) ?? "development build"
-    print("arca \(version) (Arca)")
+    let commit = SourceBuild { info?[$0] }.map { ", commit \($0.shortCommit)" + ($0.modified ? " with local changes" : "") } ?? ""
+    print("arca \(version) (Arca\(commit))")
     exit(run(container, ["container", "--version"]))
 case .container(let args):
     if globals.dryRun {

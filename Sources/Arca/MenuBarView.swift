@@ -33,6 +33,10 @@ struct MenuBarPanel: View {
                 } else {
                     MenuBarEngineOff()
                 }
+                if let summary = store.updateSummary {
+                    MenuBarRule()
+                    MenuBarUpdateLine(summary: summary)
+                }
                 MenuBarRule()
                 MenuBarFooter()
             }
@@ -934,6 +938,26 @@ private struct MenuBarDiskLine: View {
             Image(systemName: "chevron.right").font(SBFont.secondary).foregroundStyle(Color.sbInk3)
         }
         .help("Open Disk in Arca")
+        .padding(.vertical, 4)
+    }
+}
+
+/// Shown only while there is an update; opens the Updates sheet.
+private struct MenuBarUpdateLine: View {
+    @Environment(Store.self) private var store
+    let summary: String
+
+    var body: some View {
+        MenuBarRow {
+            showMainWindow(store)
+            store.present(.updates)
+        } content: { _ in
+            Image(systemName: "arrow.down.circle").foregroundStyle(Color.sbAccent).frame(width: 14)
+            Text(summary).font(SBFont.bodyMedium).foregroundStyle(Color.sbInk).lineLimit(1)
+            Spacer(minLength: 6)
+            Image(systemName: "chevron.right").font(SBFont.secondary).foregroundStyle(Color.sbInk3)
+        }
+        .help("Open Updates in Arca")
         .padding(.vertical, 4)
     }
 }

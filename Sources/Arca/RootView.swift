@@ -340,6 +340,7 @@ private extension SheetRoute {
         case .createCluster: "Create Kubernetes cluster"
         case .catalog: "All native commands"
         case .engine: "Apple Container engine"
+        case .updates: "Updates"
         }
     }
     var subtitle: String? {
@@ -350,6 +351,7 @@ private extension SheetRoute {
         case .commit(let c): c.name
         case .catalog: "\(NativeOperation.all.count) verified Apple Container CLI operations"
         case .engine: "Engine, updates, DNS defaults and system commands"
+        case .updates: nil
         case .output: nil
         }
     }
@@ -367,13 +369,14 @@ private extension SheetRoute {
         case .createCluster: "hexagon"
         case .catalog: "terminal"
         case .engine: "cpu"
+        case .updates: "arrow.triangle.2.circlepath"
         }
     }
     var preferredWidth: CGFloat {
         switch self {
         case .pull, .tag, .commit: 520
         case .createNetwork, .createVolume: 540
-        case .run, .build, .createCluster: 620
+        case .run, .build, .createCluster, .updates: 620
         case .engine: 720
         case .operation, .catalog: 760
         case .output: 820
@@ -384,6 +387,7 @@ private extension SheetRoute {
         case .pull, .tag, .commit: 310
         case .createNetwork, .createVolume: 440
         case .output: 540
+        case .updates: 500
         case .engine, .catalog: 640
         case .run, .build, .createCluster, .operation: 680
         }
@@ -406,6 +410,7 @@ private struct SheetView: View {
         case .createCluster: CreateClusterSheet()
         case .catalog: CatalogModalView()
         case .engine: EngineModalView()
+        case .updates: UpdatesView()
         }
     }
 }
