@@ -307,7 +307,7 @@ private struct NetworksContainersColumn: View {
         if store.containerFilter == .all { return all }
         let filtered = all.filter { !filteredContainers(on: $0.name).isEmpty }
         // Keep the groups when nothing matches anywhere, so the column never goes blank.
-        return filtered.isEmpty && visibleStacks.isEmpty ? all : filtered
+        return filtered.isEmpty && visibleStacks.isEmpty && visibleBuilder == nil ? all : filtered
     }
 
     private var visibleStacks: [ComposeStack] {

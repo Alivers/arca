@@ -87,10 +87,13 @@ extension Store {
     // MARK: Containers, Networks, Clusters, Machines
 
     func confirmDelete(_ container: ContainerRow) {
+        let state = container.running ? "running" : container.state
+        let item: ConfirmItem = container.isBuilder ? .builder(container.name, state) : .container(container.name, state)
+        let lost = container.isBuilder ? "The build cache is deleted with it, so the next build starts from scratch." : "Changes made inside it are lost."
         confirm(
             title: "Delete container?",
-            message: container.running ? "It's stopped first. Changes made inside it are lost." : "Changes made inside it are lost.",
-            items: [.container(container.name, container.running ? "running" : container.state)],
+            message: container.running ? "It's stopped first. \(lost)" : lost,
+            items: [item],
             commands: (container.running ? [Self.cli(["stop", container.id])] : []) + [Self.cli(["delete", container.id])],
             confirmTitle: "Delete"
         ) { self.delete(container) }
