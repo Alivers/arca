@@ -1302,7 +1302,7 @@ struct SlowRefreshScope: OptionSet {
         case .dns: .dns
         case .registry: .registry
         case .network: .network
-        case .container: .container
+        case .container(let id): builderContainer?.id == id ? .builder : .container
         case .cluster: .cluster
         case .clusterNode: .node
         case .machine: .machine

@@ -355,7 +355,8 @@ private struct BuilderRow: View {
         HStack(spacing: 6) {
             Button { store.focus(id) } label: {
                 HStack(spacing: 6) {
-                    SBIcon(kind: .builder, size: 12, color: .sbInk2)
+                    // The icon's frame is 14 pt wide; with 2 pt less, the light and the name line up with the container rows.
+                    SBIcon(kind: .builder, size: 12, color: .sbInk2).padding(.trailing, -2)
                     SBStatusGlyph(status: containerStatusKind(container, engineRunning: store.engine.isRunning), size: 8.5)
                     Text(container.name)
                         .font(SBFont.rowName)

@@ -325,7 +325,7 @@ enum SnapshotSampleData {
         var builderDetails = details(
             nets: [.init(name: "default", address: "192.168.64.2", gateway: "192.168.64.1", macAddress: "fe:14:47:51:23:02", hostname: "buildkit", mtu: 1500)],
             cpus: 2,
-            memoryLimitBytes: builder.memoryBytes
+            memoryLimitBytes: UInt64(builder.memoryBytes)
         )
         builderDetails.labels = ["com.apple.container.plugin": "builder", "com.apple.container.resource.role": "builder"]
         containers.append(ContainerRow(
