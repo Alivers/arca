@@ -96,10 +96,11 @@ extension Store {
         guard asksBeforeQuitting else { quitNow(); return }
         // The Dock can ask again while the alert is up.
         askingToQuit = true
-        guard !NSApp.isActive else { askToQuit(); return }
+        // Arca also counts as active while only the menu bar panel is open.
+        guard !NSApp.isActive || mainWindow?.isVisible != true else { askToQuit(); return }
         onCloseMenuBarPanel?()
         Task {
-            // In the background only the container list is read, so clusters and machines started since are missing.
+            // Without the window only the container list is read, so clusters and machines started since are missing.
             await readWhatStopsWithEngine()
             askToQuit()
         }
