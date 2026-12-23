@@ -218,9 +218,21 @@ extension Store {
     /// Reopening ends running jobs and drops typed input, so it waits for both.
     private func waitUntilIdle(_ job: Job) async throws {
         var told = false
-        while jobs.contains(where: { $0.isRunning && $0.id != job.id }) || confirmation != nil || sheet?.dismissesOnBackdropTap == false {
+        while jobs.contains(where: { $0.isRunning && $0.id != job.id }) || confirmation != nil
+            || sheet?.dismissesOnBackdropTap == false || hasOpenDraft {
             if !told { job.note("Built. Arca reopens once running jobs have finished and open forms are closed."); told = true }
             try await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    /// The Deck's New panel is open with something typed in the form it shows; its drafts aren't saved. (The build
+    /// folder is, and Run's other fields start with a value.)
+    private var hasOpenDraft: Bool {
+        guard deckMode == .create else { return false }
+        return switch createSubMode {
+        case .run: [runDraftImage, runDraftName, runDraftHostPort, runDraftContainerPort, runDraftVolume, runDraftEnv].contains { !$0.isEmpty }
+        case .pull: !pullDraftRef.isEmpty
+        case .build: !buildDraftCommand.isEmpty
         }
     }
 
@@ -324,9 +336,11 @@ struct UpdatesView: View {
             .padding(.horizontal, 16).padding(.vertical, 10)
             .background(Color.sbWell)
         }
-        .task {
-            // Coming back from an update's output doesn't ask GitHub again.
-            if Date().timeIntervalSince(store.lastUpdateCheck) > 60 { await store.checkForUpdates(manual: true) }
+        .onAppear {
+            // Coming back from an update's output doesn't ask GitHub again. Its own task, not `.task`: closing the sheet
+            // would cancel the check, leave "cancelled" as its answer and hold the daily check back for an hour.
+            guard Date().timeIntervalSince(store.lastUpdateCheck) > 60 else { return }
+            Task { await store.checkForUpdates(manual: true) }
         }
     }
 
