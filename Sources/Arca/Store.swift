@@ -249,6 +249,8 @@ enum Preference {
     static let collapseClustersAtLaunch = "collapseClustersAtLaunch"
     /// Start a stopped engine once, when Arca opens (on by default).
     static let startEngineAtLaunch = "startEngineAtLaunch"
+    /// Set by an Arca update while the engine is stopped: a launch before this date leaves it stopped.
+    static let keepEngineStoppedUntil = "keepEngineStoppedUntil"
     static let lastUpdateCheck = "lastUpdateCheck"
     static let latestRelease = "latestRelease"
     /// The Apple Container version Homebrew offered at the last check.
@@ -427,6 +429,8 @@ struct SlowRefreshScope: OptionSet {
     var checkingUpdates = false
     /// What went wrong at the last check, for the Updates sheet.
     var engineCheckError: String?
+    /// Homebrew installed this Apple Container and didn't say which version it offers.
+    var homebrewSilent = false
     var arcaCheckError: String?
     /// The last check that got every answer.
     var lastUpdateCheck = UserDefaults.standard.object(forKey: Preference.lastUpdateCheck) as? Date ?? .distantPast
@@ -1726,6 +1730,10 @@ struct SlowRefreshScope: OptionSet {
     /// Whether opening Arca should start the engine: the setting is on and the engine really is stopped. A container list
     /// that failed for another reason, such as a slow engine, starts nothing. The snapshot and perf hooks never start it.
     private func startsEngineAtLaunch(_ snapshot: RuntimeConfig) async -> Bool {
+        // Reopened by its own update: the engine stays as it was.
+        let keepStopped = UserDefaults.standard.object(forKey: Preference.keepEngineStoppedUntil) as? Date
+        UserDefaults.standard.removeObject(forKey: Preference.keepEngineStoppedUntil)
+        if let keepStopped, Date() < keepStopped { return false }
         guard Preference.enabled(Preference.startEngineAtLaunch), SnapshotMode.outputDirectory == nil, !PerfMode.isEnabled,
               // Exits with 1 when the engine is stopped, and still prints the JSON.
               let result = try? await Runner.run(snapshot.nativeCommand(["system", "status", "--format", "json"]), timeout: 15),

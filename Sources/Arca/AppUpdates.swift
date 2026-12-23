@@ -102,7 +102,9 @@ extension Store {
                 homebrewOffer = offer
                 UserDefaults.standard.set(offer, forKey: Preference.homebrewOffer)
             }
-            return !managed || offer != nil
+            homebrewSilent = managed && offer == nil
+            // With nothing newer released, what Homebrew offers doesn't matter.
+            return !homebrewSilent || engineUpdateState == .upToDate
         } catch {
             _ = await formula
             engineCheckError = error.localizedDescription
@@ -195,8 +197,10 @@ extension Store {
             try? FileManager.default.removeItem(at: staged)
             var environment = SourceCheckout.gitEnvironment(RuntimeConfig.toolEnvironment)
             environment["ARCA_APP_PATH"] = staged.path
-            try await stream(Command("/bin/bash", [build.folder + "/scripts/build-app.sh"], directory: build.folder, environment: environment),
-                             into: job, timeout: 3600)
+            var script = Command("/bin/bash", [build.folder + "/scripts/build-app.sh"], directory: build.folder, environment: environment)
+            // Cancel must end swift build too, or it keeps compiling and holds the lock on .build.
+            script.stopsChildren = true
+            try await stream(script, into: job, timeout: 3600)
             let info = NSDictionary(contentsOf: staged.appendingPathComponent("Contents/Info.plist"))
             guard SourceBuild(info: { info?[$0] })?.commit == latest else {
                 throw ArcaError.message("The build isn't \(latest.prefix(7)). The running Arca was not replaced.")
@@ -252,6 +256,10 @@ extension Store {
         helper.executableURL = app.appendingPathComponent("Contents/MacOS/\(DockerCommand.helperName)")
         helper.arguments = [ArcaCLI.relaunchCommand, String(ProcessInfo.processInfo.processIdentifier), app.path]
         try helper.run()
+        // Reopening is a launch, which would start an engine that was stopped on purpose.
+        if case .stopped = engine {
+            UserDefaults.standard.set(Date().addingTimeInterval(180), forKey: Preference.keepEngineStoppedUntil)
+        }
         Task { @MainActor in
             // Long enough for the job to end as succeeded.
             try? await Task.sleep(for: .milliseconds(500))
@@ -422,7 +430,12 @@ struct UpdatesView: View {
 
     private func engineStatus(_ update: InstallerPackage?) -> String {
         if store.engine == .missingCLI { return "Not installed" }
-        if let update { return "\(update.version) is available. " + store.engineUpdatePlan(update).text }
+        if let update {
+            if store.homebrewSilent {
+                return "\(update.version) is out, but Homebrew didn't answer, so it may not have it yet. Update asks it again before anything stops."
+            }
+            return "\(update.version) is available. " + store.engineUpdatePlan(update).text
+        }
         if let error = store.engineCheckError { return error }
         switch store.engineUpdateState {
         case .waitingForHomebrew(let version, let homebrew):

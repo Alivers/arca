@@ -10,6 +10,8 @@ public struct Command: Sendable {
     public var arguments: [String]
     public var directory: String?
     public var environment: [String: String]
+    /// Stopping the command also stops what it started, for scripts whose children would otherwise carry on alone.
+    public var stopsChildren = false
     public init(_ executable: String, _ arguments: [String], directory: String? = nil,
                 environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.executable = executable; self.arguments = arguments
@@ -53,7 +55,7 @@ public enum Runner {
     public static let outputLimit: UInt64 = 2 * 1024 * 1024
 
     // Separate temporary files drain both streams without pipe-buffer deadlocks.
-    // Commands run off the main thread; timeout/cancellation terminates this process only, and so does
+    // Commands run off the main thread; timeout/cancellation terminates this process only (unless `stopsChildren`), and so does
     // output beyond `outputLimit`, so a chatty command cannot fill the disk before it exits.
     // `onOutput` receives new complete lines about every 250 ms while the command runs, then the unterminated rest.
     // A stream the caller consumes as it arrives (followed logs, job output) can pass a larger `outputLimit`, and a
@@ -78,7 +80,16 @@ public enum Runner {
             process.standardOutput = out.writer; process.standardError = err.writer
             if let directory = command.directory { process.currentDirectoryURL = URL(fileURLWithPath: directory) }
             try process.run()
+            // Foundation starts every command as the leader of its own process group, which its children stay in.
+            let group = process.processIdentifier
+            let stopsGroup = command.stopsChildren && getpgid(group) == group
             func stop(_ reason: String) throws -> Never {
+                if stopsGroup {
+                    kill(-group, SIGTERM)
+                    // The children may need a moment to end their own; the group exists until the last one is gone.
+                    for _ in 0..<100 where kill(-group, 0) == 0 { usleep(50_000) }
+                    kill(-group, SIGKILL)
+                }
                 process.terminate()
                 for _ in 0..<10 where process.isRunning { usleep(50_000) }
                 if process.isRunning { kill(process.processIdentifier, SIGKILL) }
