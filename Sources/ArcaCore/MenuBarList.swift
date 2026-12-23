@@ -30,6 +30,9 @@ public struct MenuBarList: Equatable, Sendable {
     public private(set) var groups: [Group] = []
     /// Containers that are simply stopped, including those of stacks with nothing running.
     public private(set) var stopped: [ContainerRow] = []
+    /// The running builder, on one line under everything else. A stopped one isn't listed: the next build starts it. One
+    /// with an issue is in `groups` like any container.
+    public private(set) var builder: ContainerRow?
     /// Rows above the Stopped fold with every stack open, stack headers included.
     public private(set) var rowCount = 0
 
@@ -57,7 +60,9 @@ public struct MenuBarList: Equatable, Sendable {
         var loose: [ContainerRow] = []
         var projects: [String: [ContainerRow]] = [:]
         for row in containers {
-            if let project = ComposeStacks.project(of: row.details?.labels) {
+            if row.isBuilder, !leading.contains(row.id) {
+                if row.running { builder = row }
+            } else if let project = ComposeStacks.project(of: row.details?.labels) {
                 projects[project, default: []].append(row)
             } else {
                 loose.append(row)

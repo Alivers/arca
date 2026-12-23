@@ -1119,7 +1119,10 @@ struct SlowRefreshScope: OptionSet {
 
     var totalClusterNodes: Int { clusters.reduce(0) { $0 + $1.nodes.count } }
     var runningClusterNodes: Int { clusters.reduce(0) { $0 + $1.runningNodes } }
-    var runningContainersCount: Int { containers.filter(\.running).count }
+    /// The user's own containers. The builder isn't one: `container build` starts it, and it has its own line.
+    var userContainers: [ContainerRow] { containers.filter { !$0.isBuilder } }
+    var builderContainer: ContainerRow? { containers.first(where: \.isBuilder) }
+    var runningContainersCount: Int { containers.count { $0.running && !$0.isBuilder } }
     var runningMachinesCount: Int { machines.filter(\.running).count }
 
     /// All network groups in Column 01: configured networks plus any network referenced by containers.
@@ -1303,7 +1306,7 @@ struct SlowRefreshScope: OptionSet {
         case .dns: .dns
         case .registry: .registry
         case .network: .network
-        case .container: .container
+        case .container(let id): builderContainer?.id == id ? .builder : .container
         case .cluster: .cluster
         case .clusterNode: .node
         case .machine: .machine
@@ -1798,11 +1801,11 @@ struct SlowRefreshScope: OptionSet {
         if let faulted = containers.first(where: { SwitchboardFault.isFaultedState($0.state) }) {
             tabs.append(.container(faulted.id))
         }
-        for c in containers.filter(\.running).prefix(3) {
+        for c in userContainers.filter(\.running).prefix(3) {
             let id = SwitchboardResourceID.container(c.id)
             if !tabs.contains(id) { tabs.append(id) }
         }
-        if tabs.isEmpty, let first = containers.first {
+        if tabs.isEmpty, let first = userContainers.first {
             tabs.append(.container(first.id))
         }
         for clu in clusters where clu.state == .degraded {

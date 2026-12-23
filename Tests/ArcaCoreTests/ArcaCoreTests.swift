@@ -1227,6 +1227,25 @@ final class ArcaCoreTests {
         XCTAssertTrue(fixed.opensByDefault(kept))
         XCTAssertFalse(kept.hasIssue)
 
+        // The builder isn't one of the user's containers: one line when it runs, none when stopped, a normal row with an issue.
+        func builder(_ state: String) -> ContainerRow {
+            var details = ContainerDetails()
+            details.labels = ["com.apple.container.resource.role": "builder"]
+            return ContainerRow(id: "buildkit", name: "buildkit", image: "", state: state, status: "", ports: "", details: details)
+        }
+        XCTAssertTrue(builder("running").isBuilder)
+        XCTAssertFalse(row("buildkit").isBuilder)
+        let building = MenuBarList(containers: [row("web"), builder("running")], issues: [])
+        XCTAssertEqual(building.builder?.id, "buildkit")
+        XCTAssertEqual(building.groups.map(\.id), ["container web"])
+        XCTAssertEqual(building.rowCount, 1)
+        let idle = MenuBarList(containers: [row("web"), builder("stopped")], issues: [])
+        XCTAssertNil(idle.builder)
+        XCTAssertTrue(idle.stopped.isEmpty)
+        let broken = MenuBarList(containers: [row("web"), builder("unknown")], issues: ["buildkit"])
+        XCTAssertNil(broken.builder)
+        XCTAssertEqual(broken.groups.map(\.id), ["container buildkit", "container web"])
+
         // Never past the screen's end, most of a large screen, nearly all of a small one.
         XCTAssertEqual(MenuBarList.panelHeight(visibleHeight: 1_400), 1_120)
         XCTAssertEqual(MenuBarList.panelHeight(visibleHeight: 700), 640)
