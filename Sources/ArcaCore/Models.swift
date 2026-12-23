@@ -39,6 +39,9 @@ public struct ContainerRow: Identifiable, Hashable, Sendable {
         self.id = id; self.name = name; self.image = image; self.state = state; self.status = status; self.ports = ports; self.portMappings = portMappings; self.details = details
     }
     public var running: Bool { state.lowercased() == "running" }
+    /// The BuildKit container `container build` starts by itself (`buildkit`), told by the role label the engine gives it.
+    /// It serves builds and isn't one of the user's containers, so lists show it on a line of its own and don't count it.
+    public var isBuilder: Bool { details?.labels["com.apple.container.resource.role"] == "builder" }
 }
 /// One `container list --label` filter (1.8.0): `key` keeps containers that carry the label, `key=value` those whose
 /// value is exactly `value` (split at the first `=`, as `ContainerList.parseLabelFilter` does). Several filters must all match.

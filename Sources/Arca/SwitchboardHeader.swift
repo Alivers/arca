@@ -1354,7 +1354,7 @@ enum CommandDropdownSearch {
 
     @MainActor
     static func starters(for store: Store) -> [(phrase: String, cli: String)] {
-        let firstCtr = store.containers.first?.name ?? "web"
+        let firstCtr = store.userContainers.first?.name ?? "web"
         return [
             ("run nginx on 8080:80", "container run --detach --name nginx-8080 --publish 8080:80 nginx"),
             ("logs \(firstCtr)", "container logs -f \(firstCtr)"),
@@ -1459,7 +1459,7 @@ enum CommandDropdownSearch {
                 let bad = store.containerIssueText(c) != nil
                 hits.append(ResourceHit(
                     id: .container(c.id),
-                    icon: .container,
+                    icon: c.isBuilder ? .builder : .container,
                     name: c.name,
                     meta: store.liveMetrics[c.id]?.compactLabel ?? c.state,
                     isBad: bad,

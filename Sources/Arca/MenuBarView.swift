@@ -439,7 +439,7 @@ private struct MenuBarHeader: View {
     NSApp.activate()
     let alert = NSAlert()
     alert.messageText = "Stop Apple Container?"
-    let running = store.containers.filter(\.running).map(\.name)
+    let running = store.containers.filter(\.running).map { $0.isBuilder ? "\($0.name) (builder)" : $0.name }
     alert.informativeText = running.isEmpty ? "No containers are running."
         : "These stop with it:\n" + running.prefix(8).joined(separator: "\n") + (running.count > 8 ? "\nand \(running.count - 8) more" : "")
     // Cancel first: it is the default (Return), and the neutral Stop button is never red, like the window's confirms.
@@ -626,6 +626,9 @@ private struct MenuBarContainers: View {
                     ForEach(list.stopped) { row in MenuBarContainerRow(container: row, stats: nil, rate: nil, compact: true) }
                 }
             }
+            if let builder = list.builder {
+                MenuBarContainerRow(container: builder, stats: live.stats[builder.id], rate: live.rates[builder.id], compact: true)
+            }
         }
         .padding(.bottom, 8)
         .sbAnimation(value: showStopped)
@@ -635,8 +638,8 @@ private struct MenuBarContainers: View {
     }
 
     private func summary(issues: Int) -> String {
-        let running = store.containers.count(where: \.running)
-        let stopped = store.containers.count - running
+        let running = store.runningContainersCount
+        let stopped = store.userContainers.count - running
         var parts = ["\(running) running"]
         if issues > 0 { parts.append(issues == 1 ? "1 issue" : "\(issues) issues") }
         if stopped > 0 { parts.append("\(stopped) stopped") }
@@ -788,6 +791,10 @@ private struct MenuBarContainerRow: View {
                     .foregroundStyle(container.running ? Color.sbInk : Color.sbInk2)
                     .lineLimit(1).truncationMode(.middle)
                     .help("\(container.name)\n\(secondLine(issue: nil))")
+                if container.isBuilder {
+                    Text("builder").font(SBFont.secondary).foregroundStyle(Color.sbInk2).fixedSize()
+                        .help("Runs container build. Not counted among your containers.")
+                }
                 if starting {
                     Text("starting").font(SBFont.secondary).foregroundStyle(Color.sbWarn).fixedSize()
                 }
