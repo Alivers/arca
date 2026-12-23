@@ -83,6 +83,7 @@ public enum Runner {
             // Foundation starts every command as the leader of its own process group, which most children stay in.
             let group = process.processIdentifier
             let stopsGroup = command.stopsChildren && getpgid(group) == group
+            let aftermath = stopsGroup ? "" : " The backend task may still be running; refresh to check its state."
             func stop(_ reason: String) throws -> Never {
                 if stopsGroup {
                     // swift build gives each compiler a group of its own, so those are found by parent, and before their
@@ -109,8 +110,8 @@ public enum Runner {
             let deadline = started.addingTimeInterval(timeout)
             var nextPublish = Date()
             while process.isRunning {
-                if Task.isCancelled { try stop("Operation canceled. The backend task may still be running; refresh to check its state.") }
-                if Date() > deadline { try stop("Command timed out (\(Int(timeout))s). The backend task may still be running; refresh to check its state.") }
+                if Task.isCancelled { try stop("Operation canceled.\(aftermath)") }
+                if Date() > deadline { try stop("Command timed out (\(Int(timeout))s).\(aftermath)") }
                 if try max(out.size(), err.size()) > outputLimit { try stop(tooLarge) }
                 if Date() >= nextPublish { try publish(final: false); nextPublish = Date().addingTimeInterval(0.25) }
                 try? await Task.sleep(for: pollInterval(elapsed: Date().timeIntervalSince(started), streaming: onOutput != nil))
