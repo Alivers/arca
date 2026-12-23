@@ -7,6 +7,7 @@ public struct InstallerPackage: Equatable, Codable, Sendable {
     public var version: String
     public var url: URL
     public var size: Int64
+    public init(version: String, url: URL, size: Int64) { self.version = version; self.url = url; self.size = size }
     /// Safe to use as a local file name: the last path component of an official download URL.
     public var fileName: String { url.lastPathComponent }
 

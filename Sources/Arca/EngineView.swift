@@ -572,19 +572,7 @@ private struct UpdateCard: View {
         .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.sbAccentLine, lineWidth: 1) }
     }
 
-    private var plan: (text: String, inPlace: Bool) {
-        let path = store.config.container
-        if let installed = store.installedVersion, ReleaseVersion.isMajorUpgrade(update.version, from: installed) {
-            return ("A new major version may need its own upgrade steps; review the release notes first.", false)
-        }
-        if ReleaseVersion.managedByHomebrew(path) {
-            return ("Arca updates it with Homebrew (brew upgrade container) once Homebrew offers it.", true)
-        }
-        guard ReleaseVersion.installedByPackage(path) else {
-            return ("Apple's installer replaces \(ReleaseVersion.packagePath), not \(path); update that copy yourself.", false)
-        }
-        return ("Arca downloads Apple's signed installer; macOS Installer asks for your password, Arca never sees it.", true)
-    }
+    private var plan: Store.EngineUpdatePlan { store.engineUpdatePlan(update) }
 }
 
 /// Settings content (appearance, menu bar extra, notifications, update checks, stats history, alerts, Terminal, and
@@ -634,7 +622,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             SBFormSection(
                 title: "General",
-                footer: "Closing the window keeps Arca running: in the menu bar, or in the background with its Dock icon when it isn't shown there. ⌘Q quits, and can stop every container and the engine with it. The daily release check queries GitHub; nothing installs until you choose Update."
+                footer: "Closing the window keeps Arca running: in the menu bar, or in the background with its Dock icon when it isn't shown there. ⌘Q quits, and can stop every container and the engine with it. The daily check asks GitHub, and Homebrew when Apple Container came from it; nothing installs until you choose Update."
             ) {
                 HStack {
                     Text("Appearance").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
@@ -697,11 +685,17 @@ struct SettingsView: View {
                 }
                 Rectangle().fill(Color.sbHairline).frame(height: 1)
                 HStack {
-                    Text("Check for new Apple Container releases").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Check for updates every day").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                        Text("Arca and Apple Container")
+                            .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                    }
                     Spacer()
-                    Toggle("", isOn: $checkUpdates)
+                    Button("Check now") { store.closeSettings(); store.present(.updates) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    Toggle("Check for updates every day", isOn: $checkUpdates)
                         .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                        .onChange(of: checkUpdates) { _, enabled in store.updateCheckChanged(enabled) }
+                        .onChange(of: checkUpdates) { _, enabled in store.updateCheckEnabled = enabled }
                 }
             }
 
