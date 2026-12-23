@@ -246,6 +246,8 @@ enum Preference {
     static let notifications = "notifyWhenInactive"
     static let updateCheck = "checkForUpdates"
     static let collapseClustersAtLaunch = "collapseClustersAtLaunch"
+    /// Start a stopped engine once, when Arca opens (on by default).
+    static let startEngineAtLaunch = "startEngineAtLaunch"
     static let lastUpdateCheck = "lastUpdateCheck"
     static let latestRelease = "latestRelease"
     static let lastVisit = "lastVisitDate"
@@ -589,6 +591,8 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var skippedAuxiliaryInBackground = false
     @ObservationIgnored private var refreshQueued = false
     @ObservationIgnored private var seededInitialSelection = false
+    /// Until the first engine read of this launch; an engine that stops later is never started on its own.
+    @ObservationIgnored private var isFirstEngineRead = true
     @ObservationIgnored var versionPath = ""
     /// The Switchboard window (set by `RootView`); Find only acts while it or one of its sheets is key.
     @ObservationIgnored weak var mainWindow: NSWindow?
@@ -1619,6 +1623,8 @@ struct SlowRefreshScope: OptionSet {
     }
 
     private func readNativeState(tier: SwitchboardPollTier, includeSlowDue: Bool) async {
+        let isFirstRead = isFirstEngineRead
+        isFirstEngineRead = false
         if !FileManager.default.isExecutableFile(atPath: config.container), let found = RuntimeConfig.locate("container") { adoptCLI(found) }
         let snapshot = config
         guard FileManager.default.isExecutableFile(atPath: snapshot.container) else {
@@ -1632,7 +1638,10 @@ struct SlowRefreshScope: OptionSet {
             output = try await Runner.checked(list, timeout: 10)
         } catch {
             guard engine.isRunning, !Task.isCancelled else {
+                // Decided before the stopped state shows, so the window goes straight to "starting".
+                let starts = isFirstRead ? await startsEngineAtLaunch(snapshot) : false
                 apply(.stopped(error.localizedDescription), snapshot)
+                if starts, config == snapshot { startEngine() }
                 return
             }
             try? await Task.sleep(for: .seconds(1))
@@ -1681,6 +1690,16 @@ struct SlowRefreshScope: OptionSet {
         if !dueScope.isEmpty {
             await refreshSlow(dueScope, snapshot: snapshot)
         }
+    }
+
+    /// Whether opening Arca should start the engine: the setting is on and the engine really is stopped. A container list
+    /// that failed for another reason, such as a slow engine, starts nothing. The snapshot and perf hooks never start it.
+    private func startsEngineAtLaunch(_ snapshot: RuntimeConfig) async -> Bool {
+        guard Preference.enabled(Preference.startEngineAtLaunch), SnapshotMode.outputDirectory == nil, !PerfMode.isEnabled,
+              // Exits with 1 when the engine is stopped, and still prints the JSON.
+              let result = try? await Runner.run(snapshot.nativeCommand(["system", "status", "--format", "json"]), timeout: 15),
+              let status = try? SystemStatusInfo.parse(result.output) else { return false }
+        return status.isStopped && !Task.isCancelled
     }
 
     private func apply(_ state: EngineState, _ snapshot: RuntimeConfig, containers rows: [ContainerRow] = [],
