@@ -1106,6 +1106,8 @@ private struct SnapshotHookModifier: ViewModifier {
         var report: [String] = []
         for added in [0, 12, 24, 60] {
             store.applySnapshotSample(added == 0 ? SnapshotSampleData.makePayload() : SnapshotSampleData.crowdedPayload(adding: added))
+            // One size with the update line.
+            if added == 12 { store.applySnapshotUpdates(pending: true) }
             for (name, suffix) in [(NSAppearance.Name.darkAqua, "dark"), (NSAppearance.Name.aqua, "light")] {
                 let file = "menubar-sample-\(store.userContainers.count)-\(suffix).png"
                 NSApp.appearance = NSAppearance(named: name)

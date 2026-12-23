@@ -281,7 +281,7 @@ extension Store {
             "Keep the BuildKit builder out of the container lists (#47)",
             "Start a stopped engine when Arca opens, with a switch in Settings (#46)"] : [], diverged: false)
         latestRelease = InstallerPackage(version: pending ? "1.8.1" : "1.8.0", url: InstallerPackage.releasesPage, size: 0)
-        configuredBuilderImage = pending ? image + "0.13.3" : builderStatus?.image
+        configuredBuilderImage = pending ? image + "0.14.0" : builderStatus?.image
         lastUpdateCheck = Date()
     }
 }
