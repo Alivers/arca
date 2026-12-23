@@ -611,6 +611,8 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored var onCloseMenuBarPanel: (@MainActor () -> Void)?
     /// Set once the user chose to stop everything and quit, until Arca exits or the engine fails to stop.
     @ObservationIgnored var stoppingToQuit = false
+    /// Set while the quit question is being prepared or its alert is up.
+    @ObservationIgnored var askingToQuit = false
 
     // Memoization caches for derived Switchboard state (all inputs are read before lookup so Observation tracks them).
     @ObservationIgnored private var volumeSummariesMemo = ValueMemo<VolumeSummariesKey, [SwitchboardVolumeSummary]>()
@@ -2453,6 +2455,20 @@ struct SlowRefreshScope: OptionSet {
         }
         guard !due.isEmpty else { return }
         Task { await refreshSlow(due) }
+    }
+
+    /// Containers, clusters and Linux machines as they are now, for the quit question while Arca is in the background.
+    /// A read that fails or takes over 3 s keeps the last known list.
+    func readWhatStopsWithEngine() async {
+        guard !SnapshotMode.isSampleMode else { return }
+        let snapshot = config
+        async let list: Void = refresh(backgroundOnly: true)
+        async let clusterJSON = try? read(["cluster", "list", "--format", "json"], timeout: 3)
+        async let machineJSON = try? read(["machine", "list", "--format", "json"], timeout: 3)
+        let (_, cluJSON, vmJSON) = await (list, clusterJSON, machineJSON)
+        guard config == snapshot, engine.isRunning else { return }
+        if let cluJSON, let parsed = try? NativeParser.clusters(cluJSON), clusters != parsed { clusters = parsed }
+        if let vmJSON, let parsed = try? MachineRecord.parseJSON(vmJSON), machines != parsed { machines = parsed }
     }
 
     /// Slow 45 s / on-demand reads: `system df`, `system status`, registries, DNS, properties, builder, Linux machines,

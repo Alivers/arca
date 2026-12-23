@@ -92,7 +92,21 @@ extension Store {
     /// ⌘Q and every Quit button: asks whether to stop the containers and the engine too, on the window when it is on
     /// screen and in an alert otherwise. With the engine stopped there is nothing to ask.
     func requestQuit() {
-        guard !stoppingToQuit else { return }
+        guard !stoppingToQuit, !askingToQuit else { return }
+        guard asksBeforeQuitting else { quitNow(); return }
+        // The Dock can ask again while the alert is up.
+        askingToQuit = true
+        guard !NSApp.isActive else { askToQuit(); return }
+        onCloseMenuBarPanel?()
+        Task {
+            // In the background only the container list is read, so clusters and machines started since are missing.
+            await readWhatStopsWithEngine()
+            askToQuit()
+        }
+    }
+
+    private func askToQuit() {
+        defer { askingToQuit = false }
         guard asksBeforeQuitting else { quitNow(); return }
         if mainWindow?.isVisible == true {
             closeSettings()
