@@ -663,6 +663,10 @@ final class ArcaCoreTests {
         let statusJSON = #"{"client":{"version":"1.7.1"},"host":{"architecture":"arm64","cpus":14,"operatingSystem":"Version 27.2.1"},"paths":{"appRoot":"/app","installRoot":"/opt/homebrew/"},"resources":{"containersRunning":1,"containersTotal":2,"images":4},"server":{"version":"1.7.1"},"status":"running"}"#
         let status = try SystemStatusInfo.parse(statusJSON)
         XCTAssertEqual(status.serverVersion, "1.7.1"); XCTAssertEqual(status.hostCPUs, 14)
+        // What decides the engine start at launch: only an engine that isn't loaded counts as stopped (1.8.0 output).
+        XCTAssertFalse(status.isStopped)
+        XCTAssertTrue(try SystemStatusInfo.parse(#"{"status":"unregistered"}"#).isStopped)
+        XCTAssertFalse(try SystemStatusInfo.parse(#"{"status":"not running"}"#).isStopped)
 
         let netJSON = #"[{"configuration":{"labels":{"com.apple.container.resource.role":"builtin"},"mode":"nat","name":"default"},"id":"default","status":{"ipv4Gateway":"192.168.64.1","ipv4Subnet":"192.168.64.0/24"}}]"#
         let nets = try NetworkRecord.parseJSON(netJSON)

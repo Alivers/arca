@@ -598,6 +598,7 @@ struct SettingsView: View {
     @AppStorage(Preference.notifications) private var notify = true
     @AppStorage(Preference.updateCheck) private var checkUpdates = true
     @AppStorage(Preference.collapseClustersAtLaunch) private var collapseClustersAtLaunch = false
+    @AppStorage(Preference.startEngineAtLaunch) private var startEngineAtLaunch = true
 
     var body: some View {
         let edited = Binding(get: { draft ?? store.config }, set: { draft = $0 })
@@ -639,6 +640,17 @@ struct SettingsView: View {
                     Text("Appearance").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
                     Spacer()
                     AppearanceSegmentedControl(compact: false)
+                }
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Start the engine when Arca opens").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                        Text("Containers stay stopped until you start them")
+                            .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                    }
+                    Spacer()
+                    Toggle("Start the engine when Arca opens", isOn: $startEngineAtLaunch)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
                 }
                 Rectangle().fill(Color.sbHairline).frame(height: 1)
                 HStack {

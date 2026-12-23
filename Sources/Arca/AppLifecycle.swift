@@ -86,11 +86,12 @@ extension Store {
 
     // MARK: Quit
 
-    /// Whether quitting has something to stop, and so something to ask.
-    var asksBeforeQuitting: Bool { engine.isRunning && !PerfMode.isEnabled }
+    /// Whether quitting has something to stop, and so something to ask. An engine that is still starting, as when Arca
+    /// has just opened, counts: exiting then would leave it running, or cut its first kernel download off.
+    var asksBeforeQuitting: Bool { (engine.isRunning || isBusy("engine")) && !PerfMode.isEnabled }
 
     /// ⌘Q and every Quit button: asks whether to stop the containers and the engine too, on the window when it is on
-    /// screen and in an alert otherwise. With the engine stopped there is nothing to ask.
+    /// screen and in an alert otherwise. With the engine stopped and nothing starting it there is nothing to ask.
     func requestQuit() {
         guard !stoppingToQuit, !askingToQuit else { return }
         guard asksBeforeQuitting else { quitNow(); return }
@@ -149,9 +150,14 @@ extension Store {
         stoppingToQuit = true
         showToast("Stopping containers and the engine, then quitting")
         Task {
-            // An engine start, stop or restart already under way finishes first.
-            while let job = jobs.first(where: { $0.subject == "engine" && $0.isRunning }), let task = job.task { await task.value }
-            if engine.isRunning, let job = stopEngine() {
+            // An engine start, stop or restart already under way finishes first. `engine` can still show the state from
+            // before it when another read was under way; stopping an engine that is already stopped does nothing.
+            var waited = false
+            while let job = jobs.first(where: { $0.subject == "engine" && $0.isRunning }), let task = job.task {
+                await task.value
+                waited = true
+            }
+            if engine.isRunning || waited, let job = stopEngine() {
                 await job.task?.value
                 guard job.status == .succeeded else {
                     stoppingToQuit = false

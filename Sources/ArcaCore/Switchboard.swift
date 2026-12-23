@@ -90,6 +90,10 @@ public struct SystemStatusInfo: Equatable, Sendable {
         self.containersRunning = containersRunning; self.containersTotal = containersTotal; self.imagesTotal = imagesTotal
     }
 
+    /// The engine's service is not loaded, as after `container system stop` or a restart of the Mac. `not running` is
+    /// another case: loaded but not answering, which `container system start` does not repair.
+    public var isStopped: Bool { status == "unregistered" }
+
     public static func parse(_ json: String) throws -> SystemStatusInfo {
         guard let root = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
             throw ArcaError.message("Unrecognized system status JSON.")
