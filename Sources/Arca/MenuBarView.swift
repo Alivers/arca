@@ -7,6 +7,7 @@ import ArcaCore
 struct MenuBarPanel: View {
     @Environment(Store.self) private var store
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
     @ViewState<MenuBarLiveModel> private var live = MenuBarLiveModel()
 
     var body: some View {
@@ -41,7 +42,10 @@ struct MenuBarPanel: View {
         // header and totals and drifted off the palette.
         .background(Color.sbWell)
         .background(MenuBarWindowReader { window in live.attach(to: window, store: store) })
-        .onAppear { store.onOpenMainWindow = { openWindow(id: "main") } }
+        .onAppear {
+            store.onOpenMainWindow = { openWindow(id: "main") }
+            store.onCloseMenuBarPanel = { dismiss() }
+        }
     }
 }
 
@@ -375,8 +379,7 @@ private struct MenuBarRule: View {
 /// under its backdrop; the gear reopens it right after).
 @MainActor private func showMainWindow(_ store: Store) {
     store.closeSettings()
-    store.onOpenMainWindow?()
-    NSApplication.shared.activate()
+    store.showMainWindow()
 }
 
 // MARK: - Header
@@ -953,7 +956,7 @@ private struct MenuBarFooter: View {
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                 .help("Settings")
                 .accessibilityLabel("Settings")
-            Button { NSApplication.shared.terminate(nil) } label: { Image(systemName: "power") }
+            Button { store.requestQuit() } label: { Image(systemName: "power") }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                 .help("Quit Arca")
                 .accessibilityLabel("Quit Arca")

@@ -25,9 +25,9 @@ struct ConfirmationSheetModifier: ViewModifier {
                 onCancel: {
                     if store.confirmation?.id == request.id { store.dismissConfirmation() }
                 },
-                onConfirm: {
+                onConfirm: { action in
                     if store.confirmation?.id == request.id { store.dismissConfirmation() }
-                    request.action()
+                    action()
                 }
             )
         }
@@ -40,7 +40,8 @@ struct ConfirmationSheetModifier: ViewModifier {
 struct ConfirmationSheet: View {
     let request: ConfirmationRequest
     let onCancel: () -> Void
-    let onConfirm: () -> Void
+    /// Closes the sheet and runs the chosen action (the request's own or its alternate).
+    let onConfirm: (@MainActor () -> Void) -> Void
 
     /// Rows shown before the list scrolls.
     private static let visibleRows = 8
@@ -211,16 +212,20 @@ struct ConfirmationSheet: View {
 
     private var buttons: some View {
         HStack(spacing: 8) {
+            if let alternate = request.alternate {
+                Button { onConfirm(alternate.action) } label: { Text(alternate.title).frame(maxWidth: .infinity) }
+                    .buttonStyle(.bordered)
+            }
             if request.destructive {
                 Button(action: onCancel) { Text("Cancel").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                Button(action: onConfirm) { Text(request.confirmTitle).frame(maxWidth: .infinity) }
+                Button { onConfirm(request.action) } label: { Text(request.confirmTitle).frame(maxWidth: .infinity) }
                     .buttonStyle(.bordered)
             } else {
                 Button(action: onCancel) { Text("Cancel").frame(maxWidth: .infinity) }
                     .buttonStyle(.bordered)
-                Button(action: onConfirm) { Text(request.confirmTitle).frame(maxWidth: .infinity) }
+                Button { onConfirm(request.action) } label: { Text(request.confirmTitle).frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }

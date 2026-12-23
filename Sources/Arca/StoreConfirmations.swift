@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import ArcaCore
 
 /// Every confirmation the Switchboard asks, built in one place so they read the same: a short title naming the
@@ -37,6 +37,36 @@ extension Store {
             commands: [Self.cli(["system", "stop"])],
             confirmTitle: "Stop engine"
         ) { self.stopEngine() }
+    }
+
+    static let quitTitle = "Quit Arca completely?"
+    static let quitConfirmTitle = "Stop all and quit"
+    static let quitOnlyTitle = "Quit only Arca"
+
+    /// Everything `container system stop` stops. Cluster nodes and Linux machines are containers `container list` hides.
+    var quitGroups: [ConfirmGroup] {
+        let running = clusters.filter { $0.state != .stopped }
+        let vms = machines.filter(\.running)
+        return runningContainerItems
+            + (running.isEmpty ? [] : [ConfirmGroup("Clusters that stop", running.map { .cluster($0.name) })])
+            + (vms.isEmpty ? [] : [ConfirmGroup("Linux machines that stop", vms.map { .machine($0.name) })])
+    }
+
+    var quitMessage: String {
+        quitGroups.isEmpty ? "Apple Container stops too. Nothing is running in it."
+            : "These stop, then Apple Container. Closing the window keeps Arca running."
+    }
+
+    /// ⌘Q with the window on screen (`requestQuit`).
+    func confirmQuit() {
+        confirm(
+            title: Self.quitTitle,
+            message: quitMessage,
+            groups: quitGroups,
+            commands: [Self.cli(["system", "stop"])],
+            confirmTitle: Self.quitConfirmTitle,
+            alternate: .init(title: Self.quitOnlyTitle) { NSApp.terminate(nil) }
+        ) { self.stopEverythingAndQuit() }
     }
 
     func confirmUpdateEngine(_ update: InstallerPackage) {

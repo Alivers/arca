@@ -633,7 +633,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             SBFormSection(
                 title: "General",
-                footer: "The menu bar extra shows the engine and running containers while the window is closed. The daily release check queries GitHub; nothing installs until you choose Update."
+                footer: "Closing the window keeps Arca running: in the menu bar, or in the background with its Dock icon when it isn't shown there. ⌘Q quits, and can stop every container and the engine with it. The daily release check queries GitHub; nothing installs until you choose Update."
             ) {
                 HStack {
                     Text("Appearance").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
@@ -656,7 +656,6 @@ struct SettingsView: View {
                     Spacer()
                     Toggle("", isOn: $showMenuBarExtra)
                         .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                        .onChange(of: showMenuBarExtra) { _, _ in store.updateBackgroundStatsActivity() }
                 }
                 Rectangle().fill(Color.sbHairline).frame(height: 1)
                 HStack {

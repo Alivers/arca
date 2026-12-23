@@ -6,6 +6,7 @@ import ArcaCore
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 @main struct ArcaApp: App {
+    @NSApplicationDelegateAdaptor(AppLifecycle.self) private var lifecycle: AppLifecycle
     @ViewState<Store> private var store: Store
     @AppStorage(Preference.menuBarExtra) private var showMenuBarExtra = true
     @AppStorage(Preference.menuBarColourIcon) private var colourMenuBarIcon = true
@@ -14,7 +15,9 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     init() {
         // Before the store reads any setting or opens the stats database.
         AppMigration.fromHarbor()
-        _store = ViewState(wrappedValue: Store())
+        let store = Store()
+        _store = ViewState(wrappedValue: store)
+        lifecycle.store = store
     }
 
     var body: some Scene {
@@ -26,6 +29,8 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         }
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .defaultSize(width: 1440, height: 900)
+        // Quitting from the menu bar with the window closed must not make the next launch start without a window.
+        .defaultLaunchBehavior(.presented)
         .commands { ArcaCommands(store: store) }
 
         MenuBarExtra(isInserted: $showMenuBarExtra) {
@@ -34,18 +39,19 @@ typealias ViewState<Value> = SwiftUI.State<Value>
             MenuBarLabel(store: store, colour: colourMenuBarIcon, showsUsage: menuBarShowsUsage)
         }
         .menuBarExtraStyle(.window)
+        // The icon can also be dragged out of the menu bar; without it a closed window needs the Dock icon.
+        .onChange(of: showMenuBarExtra) { store.updateDockIcon() }
     }
 }
 
 struct ArcaCommands: Commands {
-    @Environment(\.openWindow) private var openWindow
     @AppStorage(Preference.appearance) private var appearanceRaw = AppAppearance.system.rawValue
     let store: Store
 
     /// Opens the main window for a command that continues there, closing Settings so the result isn't hidden under
     /// its backdrop (⌘K's list, the Deck, a sheet). Settings… reopens it right after.
     private func ensureMainWindow() {
-        openWindow(id: "main")
+        store.showMainWindow()
         store.closeSettings()
     }
 
@@ -53,6 +59,9 @@ struct ArcaCommands: Commands {
         CommandGroup(replacing: .appSettings) {
             // Settings is a floating panel inside the main window (`SettingsOverlayLayer`), not a separate window.
             Button("Settings…") { ensureMainWindow(); store.openSettings() }.keyboardShortcut(",")
+        }
+        CommandGroup(replacing: .appTermination) {
+            Button("Quit Arca") { store.requestQuit() }.keyboardShortcut("q")
         }
         CommandGroup(replacing: .newItem) {
             Button("New container or image") { ensureMainWindow(); store.openCreate(mode: .run) }.keyboardShortcut("n")
