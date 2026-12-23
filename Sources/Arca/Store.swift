@@ -802,12 +802,14 @@ struct SlowRefreshScope: OptionSet {
         if SnapshotMode.isSampleMode {
             applySnapshotSample(SnapshotSampleData.makePayload())
         } else {
-            let router = AlertNotificationRouter { [weak self] containerID in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.openContainerStatsFromNotification(containerID: containerID)
+            let router = AlertNotificationRouter(
+                onOpenContainerStats: { [weak self] containerID in
+                    Task { @MainActor [weak self] in self?.openContainerStatsFromNotification(containerID: containerID) }
+                },
+                onOpenArca: { [weak self] in
+                    Task { @MainActor [weak self] in self?.showMainWindow() }
                 }
-            }
+            )
             if !PerfMode.isEnabled { router.installIfBundled() }
             notificationRouter = router
 

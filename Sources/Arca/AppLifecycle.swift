@@ -31,8 +31,9 @@ import ArcaCore
     /// Only the Dock's Quit asks here. Logging out, `NSApp.terminate` after an update or a finished stop, and scripts
     /// quit Arca alone and leave the engine as it is.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let store, !store.stoppingToQuit, isQuitFromDock, store.asksBeforeQuitting else { return .terminateNow }
-        // After this event is answered: the question can be a modal alert.
+        guard let store, isQuitFromDock, store.asksBeforeQuitting else { return .terminateNow }
+        // After this event is answered: the question can be a modal alert. While a stop chosen earlier still runs, `requestQuit`
+        // does nothing: exiting now would cut `container system stop` off halfway, and Arca exits by itself after it.
         DispatchQueue.main.async { store.requestQuit() }
         return .terminateCancel
     }
@@ -92,11 +93,12 @@ extension Store {
     /// screen and in an alert otherwise. With the engine stopped there is nothing to ask.
     func requestQuit() {
         guard !stoppingToQuit else { return }
-        guard asksBeforeQuitting else { NSApp.terminate(nil); return }
+        guard asksBeforeQuitting else { quitNow(); return }
         if mainWindow?.isVisible == true {
             closeSettings()
             showMainWindow()
-            confirmQuit()
+            // ⌘Q again while the question is up keeps that sheet.
+            if confirmation?.title != Self.quitTitle { confirmQuit() }
         } else {
             onCloseMenuBarPanel?()
             askToQuitInAlert()
@@ -114,7 +116,10 @@ extension Store {
         alert.addButton(withTitle: Self.quitConfirmTitle)
         alert.addButton(withTitle: Self.quitOnlyTitle)
         switch alert.runModal() {
-        case .alertSecondButtonReturn: stopEverythingAndQuit()
+        case .alertSecondButtonReturn:
+            stopEverythingAndQuit()
+            // The stop can take a while and has no window to show; the keyboard goes back to the app in front before.
+            stepBack()
         case .alertThirdButtonReturn: quitNow()
         default: stepBack()
         }
@@ -125,7 +130,7 @@ extension Store {
     func stopEverythingAndQuit() {
         guard !stoppingToQuit else { return }
         // Sample data has no engine of its own to stop.
-        guard !SnapshotMode.isSampleMode else { NSApp.terminate(nil); return }
+        guard !SnapshotMode.isSampleMode else { quitNow(); return }
         stoppingToQuit = true
         showToast("Stopping containers and the engine, then quitting")
         Task {
@@ -144,8 +149,8 @@ extension Store {
         }
     }
 
-    /// Exits after the user chose to. AppKit refuses to terminate while a sheet is attached, and the question's own sheet
-    /// is still closing at this point; another one (a failed stop's output) may be open under it.
+    /// Exits after the user chose to. AppKit refuses to terminate while a sheet is attached: the question's own sheet can
+    /// still be closing at this point, and another one (a failed stop's output, a form) may be open.
     func quitNow() {
         for window in NSApp.windows { window.preventsApplicationTerminationWhenModal = false }
         NSApp.terminate(nil)

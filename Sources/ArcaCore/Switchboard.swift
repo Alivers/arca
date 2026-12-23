@@ -1984,7 +1984,7 @@ public struct SwitchboardDaemonState: Equatable, Sendable {
 
 /// Polling tier defining the exact read-only `container` CLI commands executed per refresh mode.
 public enum SwitchboardPollTier: Equatable, Sendable {
-    /// Window inactive with menu bar extra enabled (every 30 s): engine reachability and container list only.
+    /// Arca in the background, with or without the menu bar icon (every 30 s): engine reachability and container list only.
     case backgroundMenuBar
     /// Window active (every 6 s): fast runtime resources shown across Switchboard columns (excluding stats).
     case activeFast

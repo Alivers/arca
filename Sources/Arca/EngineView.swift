@@ -279,7 +279,7 @@ struct EngineModalView: View {
                     BuilderDebugCard()
                 }
 
-                SBFormSection(title: "System operations", footer: "Quitting Arca leaves the Apple Container engine and running containers untouched.") {
+                SBFormSection(title: "System operations", footer: "⌘Q asks whether to stop the engine and every container too, or to quit only Arca.") {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                         ForEach(NativeOperation.operations(in: "System")) { OperationTile(operation: $0) }
                     }
@@ -821,7 +821,7 @@ private struct StatsHistorySection: View {
     private var footer: String {
         let every = StatsHistory.configuredInterval(intervalSeconds)
         let pace = every == 1 ? "every second" : "every \(every) seconds"
-        return "Sampled \(pace) while Arca is running (including in menu-bar background mode). Keeps those samples and "
+        return "Sampled \(pace) while Arca is running (also in the background). Keeps those samples and "
             + "1-minute buckets for 24 hours (1-second samples take about 5 MB a day per running container), then "
             + "5-minute buckets until they are deleted. arca stats CONTAINER --record 1s samples a container more "
             + "often for a while. The arca stats and arca usage commands read the history in Terminal."
@@ -946,7 +946,7 @@ private struct AlertsSettingsSection: View {
     var body: some View {
         SBFormSection(
             title: "Alerts",
-            footer: "Alerts only evaluate while Arca is running (foreground or menu-bar background mode, like stats history). Sustained alerts clear 10 points below threshold, with a 30-minute notification cooldown."
+            footer: "Alerts only evaluate while Arca is running (also in the background; CPU and memory alerts there need stats history). Sustained alerts clear 10 points below threshold, with a 30-minute notification cooldown."
         ) {
             HStack {
                 Text("Enable resource alerts").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
