@@ -80,15 +80,18 @@ public enum Runner {
             process.standardOutput = out.writer; process.standardError = err.writer
             if let directory = command.directory { process.currentDirectoryURL = URL(fileURLWithPath: directory) }
             try process.run()
-            // Foundation starts every command as the leader of its own process group, which its children stay in.
+            // Foundation starts every command as the leader of its own process group, which most children stay in.
             let group = process.processIdentifier
             let stopsGroup = command.stopsChildren && getpgid(group) == group
             func stop(_ reason: String) throws -> Never {
                 if stopsGroup {
-                    kill(-group, SIGTERM)
-                    // The children may need a moment to end their own; the group exists until the last one is gone.
-                    for _ in 0..<100 where kill(-group, 0) == 0 { usleep(50_000) }
-                    kill(-group, SIGKILL)
+                    // swift build gives each compiler a group of its own, so those are found by parent, and before their
+                    // parent ends: afterwards nothing tells whose they were.
+                    let targets = [-group] + descendants(of: group).filter { getpgid($0) != group }
+                    for target in targets { kill(target, SIGTERM) }
+                    // They may need a moment; a group exists until its last process is gone.
+                    for _ in 0..<100 where targets.contains(where: { kill($0, 0) == 0 }) { usleep(50_000) }
+                    for target in targets { kill(target, SIGKILL) }
                 }
                 process.terminate()
                 for _ in 0..<10 where process.isRunning { usleep(50_000) }
@@ -130,6 +133,21 @@ public enum Runner {
         if elapsed < 0.25 { return .milliseconds(5) }
         if elapsed < 2 { return .milliseconds(20) }
         return .milliseconds(streaming ? 100 : 50)
+    }
+    /// Every process below `root`, whatever its process group. Empty on Linux, where only the checks run.
+    static func descendants(of root: pid_t) -> [pid_t] {
+        #if canImport(Darwin)
+        var found: [pid_t] = [], next = [root]
+        while let parent = next.popLast() {
+            var children = [pid_t](repeating: 0, count: 1024)
+            let count = Int(proc_listchildpids(parent, &children, Int32(children.count * MemoryLayout<pid_t>.stride)))
+            let new = children.prefix(max(0, count)).filter { $0 > 0 && !found.contains($0) }
+            found += new; next += new
+        }
+        return found
+        #else
+        return []
+        #endif
     }
     static func tooLargeMessage(_ limit: UInt64) -> String {
         let size = limit >= 1_048_576 ? "\(limit / 1_048_576) MB" : "\(limit / 1024) KB"

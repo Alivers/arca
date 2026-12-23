@@ -639,24 +639,33 @@ final class ArcaCoreTests {
         catch { XCTAssertTrue(error.localizedDescription.contains("canceled")) }
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
 
-        // A script's own child ends with it when the command asks for that.
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("arca-child-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: file) }
-        var script = Command("/bin/bash", ["-c", "sleep 20 & echo $! > \"$1\"; wait", "bash", file.path])
-        script.stopsChildren = true
-        let build = Task { [script] in try await Runner.checked(script) }
-        var child: pid_t?
-        for _ in 0..<100 where child == nil {
-            try await Task.sleep(for: .milliseconds(20))
-            child = (try? String(contentsOf: file, encoding: .utf8)).flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        // A script's own child ends with it when the command asks for that, also one in a process group of its own
+        // (`set -m`), as swift build starts its compilers.
+        #if canImport(Darwin)
+        let setups = ["", "set -m; "]
+        #else
+        let setups = [""]
+        #endif
+        for setup in setups {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("arca-child-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            var script = Command("/bin/bash", ["-c", setup + "sleep 20 & echo $! > \"$1\"; wait", "bash", file.path])
+            script.stopsChildren = true
+            let build = Task { [script] in try await Runner.checked(script) }
+            var child: pid_t?
+            for _ in 0..<100 where child == nil {
+                try await Task.sleep(for: .milliseconds(20))
+                child = (try? String(contentsOf: file, encoding: .utf8)).flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            }
+            let pid = try XCTUnwrap(child)
+            XCTAssertEqual(kill(pid, 0), 0)
+            if !setup.isEmpty { XCTAssertEqual(getpgid(pid), pid) }
+            build.cancel()
+            _ = try? await build.value
+            // Gone, or on Linux without an init process a zombie nobody reaps.
+            let state = (try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8)) ?? ""
+            XCTAssertTrue(kill(pid, 0) != 0 || state.contains(") Z "))
         }
-        let pid = try XCTUnwrap(child)
-        XCTAssertEqual(kill(pid, 0), 0)
-        build.cancel()
-        _ = try? await build.value
-        // Gone, or on Linux without an init process a zombie nobody reaps.
-        let state = (try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8)) ?? ""
-        XCTAssertTrue(kill(pid, 0) != 0 || state.contains(") Z "))
     }
     func testTopologyAgentContextJSON() {
         var pgDetails = ContainerDetails()
