@@ -48,7 +48,7 @@ extension Store {
         }
     }
     /// The signed package of the newest release on GitHub.
-    private static func latestPackage() async throws -> InstallerPackage {
+    static func latestPackage() async throws -> InstallerPackage {
         var request = URLRequest(url: InstallerPackage.latestRelease)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -88,30 +88,8 @@ extension Store {
         job.note("Apple Container is running.")
     }
 
-    // MARK: Updates
+    // MARK: Updating the engine (the check is in `AppUpdates.swift`)
 
-    /// A newer release than the installed CLI, if the last check found one.
-    var availableUpdate: InstallerPackage? {
-        guard Preference.enabled(Preference.updateCheck), let latest = latestRelease, let installed = installedVersion,
-              ReleaseVersion.isNewer(latest.version, than: installed) else { return nil }
-        return latest
-    }
-    /// Asks GitHub for the latest release at most once a day, and only while the check is on. Failures are quiet:
-    /// the next day's check tries again.
-    func checkForUpdate() async {
-        guard Preference.enabled(Preference.updateCheck), Date().timeIntervalSince(lastUpdateCheck) >= 86_400 else { return }
-        lastUpdateCheck = Date()
-        UserDefaults.standard.set(lastUpdateCheck, forKey: Preference.lastUpdateCheck)
-        guard let package = try? await Self.latestPackage(), latestRelease != package else { return }
-        latestRelease = package
-        UserDefaults.standard.set(try? JSONEncoder().encode(package), forKey: Preference.latestRelease)
-    }
-    /// Turning the check off hides what it found at once; turning it on checks at the next poll.
-    func updateCheckChanged(_ enabled: Bool) {
-        lastUpdateCheck = .distantPast
-        UserDefaults.standard.removeObject(forKey: Preference.lastUpdateCheck)
-        if !enabled { latestRelease = nil; UserDefaults.standard.removeObject(forKey: Preference.latestRelease) }
-    }
     /// Stops the engine, installs the new release the way the CLI was installed (Homebrew or Apple's package), and
     /// starts the engine again. Containers stop with the engine; the caller confirms that first. Nothing is stopped
     /// when the update cannot replace the CLI Arca uses.
@@ -178,7 +156,7 @@ extension Store {
         throw ArcaError.message("Installer has not finished after half an hour. Finish it, then refresh.")
     }
 
-    private static func expectSuccess(_ response: URLResponse, from source: String) throws {
+    static func expectSuccess(_ response: URLResponse, from source: String) throws {
         guard let status = (response as? HTTPURLResponse)?.statusCode, status != 200 else { return }
         throw ArcaError.message("\(source) answered HTTP \(status). Try again later, or open the releases page.")
     }

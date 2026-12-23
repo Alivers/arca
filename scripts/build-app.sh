@@ -3,13 +3,18 @@ set -euo pipefail
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 build_dir="${ARCA_BUILD_DIR:-$project_dir/.build}"
 configuration="${ARCA_CONFIGURATION:-release}"
+# Which commit this build is, for Arca > Check for Updates; read before building, so a commit made meanwhile isn't claimed.
+commit="$(git -C "$project_dir" rev-parse HEAD 2>/dev/null || true)"
+modified=false
+if [ -n "$commit" ] && [ -n "$(git -C "$project_dir" status --porcelain --untracked-files=no 2>/dev/null)" ]; then modified=true; fi
 export CLANG_MODULE_CACHE_PATH="$build_dir/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$build_dir/module-cache"
 for product in Arca arca-cli; do
   swift build --product "$product" --package-path "$project_dir" --scratch-path "$build_dir" --cache-path "$build_dir/cache" --config-path "$build_dir/config" --security-path "$build_dir/security" --disable-sandbox -c "$configuration"
 done
 bin_dir="$(swift build --package-path "$project_dir" --scratch-path "$build_dir" --disable-sandbox -c "$configuration" --show-bin-path)"
-app="$project_dir/Arca.app"
+# ARCA_APP_PATH: where the bundle goes. An in-app update builds beside the running app and swaps it in when done.
+app="${ARCA_APP_PATH:-$project_dir/Arca.app}"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin_dir/Arca" "$app/Contents/MacOS/Arca"
 # The `arca` command and the optional Terminal `docker` (Settings → Terminal links both to it); nested code is
@@ -70,6 +75,11 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>NSAppleEventsUsageDescription</key><string>Arca opens an interactive container shell in Terminal when you choose Terminal.</string>
 </dict></plist>
 PLIST
+if [ -n "$commit" ]; then
+  plutil -insert ArcaCommit -string "$commit" "$app/Contents/Info.plist"
+  plutil -insert ArcaSourceFolder -string "$project_dir" "$app/Contents/Info.plist"
+  plutil -insert ArcaSourceModified -bool "$modified" "$app/Contents/Info.plist"
+fi
 if [ -n "$icon_car" ]; then /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$app/Contents/Info.plist"; fi
 codesign --force --sign - "$app"
 # A rebuilt bundle keeps its folder date, so Finder and the Dock may keep showing a cached old icon.

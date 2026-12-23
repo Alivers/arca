@@ -6,6 +6,8 @@ import Foundation
 /// `container` command it prints before running.
 public enum ArcaCLI {
     public static let name = "arca"
+    /// The hidden helper the app starts from its new bundle after an in-app update (`arca-cli __relaunch <pid> <app>`).
+    public static let relaunchCommand = "__relaunch"
 
     /// What one invocation does.
     public enum Route: Equatable, Sendable {
