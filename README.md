@@ -74,7 +74,7 @@ Open `Arca.app` (macOS 27, Apple silicon). If the CLI is missing or the engine i
 
 Arguments in the command panel are examples (row actions prefill the resource you picked); check names and paths before running. Single and double quotes are supported; there is no shell expansion, piping or redirection.
 
-All Switchboard columns read state directly from `container`. Quitting the app does not stop Apple Container or any containers. The Terminal entry runs `container exec -it … /bin/sh` in the system Terminal, which needs `/bin/sh` in the image; first use may trigger a macOS automation permission prompt.
+All Switchboard columns read state directly from `container`. Closing the window keeps Arca running in the menu bar, or in the background behind its Dock icon when the menu bar icon is off. `⌘Q` asks first: stop every container and Apple Container and quit, or quit only Arca and leave them running. The Terminal entry runs `container exec -it … /bin/sh` in the system Terminal, which needs `/bin/sh` in the image; first use may trigger a macOS automation permission prompt.
 
 DNS create/delete runs `sudo container system dns …` in Terminal, where the system asks for the administrator password. The app never reads or stores passwords.
 
@@ -126,7 +126,7 @@ SwiftUI Switchboard → ArcaCore → Foundation.Process → official container C
 - The main views parse the official JSON; unsupported JSON shapes produce an explicit error instead of fake empty resources.
 - Commands run in the background; stdout and stderr are written to separate temporary files to avoid pipe blocking.
 - User-triggered commands run as background jobs, concurrently except on the same resource. Output streams in line by line and stays in the Activity list.
-- Views observe only the state they read (`@Observable`), the 6-second refresh skips unchanged data, and output views append text instead of redrawing it. In the background Arca reads state every 30 seconds only while the menu bar extra is shown, and not at all otherwise.
+- Views observe only the state they read (`@Observable`), the 6-second refresh skips unchanged data, and output views append text instead of redrawing it. In the background Arca reads state every 30 seconds (the engine and the container list).
 - The file browser lists folders with the container's own `ls` and copies with `container copy`. Images without `ls` (distroless, scratch) cannot be browsed, though a known path can still be downloaded.
 - The only request Arca makes on its own is the daily release check, a read of `api.github.com/repos/apple/container/releases/latest`; Settings turns it off. Installers are only ever taken from apple/container's own release downloads.
 - Timeouts and cancellation are supported; canceling the CLI does not guarantee that work already submitted to the engine is undone, so refresh to check state.

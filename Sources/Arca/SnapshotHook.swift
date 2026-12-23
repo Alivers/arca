@@ -1055,6 +1055,7 @@ private struct SnapshotHookModifier: ViewModifier {
             ("delete-container", { if let c = self.store.containers.first(where: { $0.name == "postgres" }) { self.store.confirmDelete(c) } }),
             ("delete-volume", { self.store.confirmDeleteVolume("pgdata") }),
             ("stop-engine", { self.store.confirmStopEngine() }),
+            ("quit", { self.store.confirmQuit() }),
             ("stack-down", { if let stack = self.store.composeStack("shop") { self.store.confirmStackDown(stack) } })
         ]
         for (name, show) in confirmations {

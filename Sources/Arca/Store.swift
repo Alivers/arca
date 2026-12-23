@@ -64,7 +64,14 @@ struct ConfirmationRequest: Identifiable {
     let commands: [String]
     let confirmTitle: String
     let destructive: Bool
+    /// A second, milder way to go on, shown before Cancel.
+    var alternate: Alternate? = nil
     let action: @MainActor () -> Void
+
+    struct Alternate {
+        let title: String
+        let action: @MainActor () -> Void
+    }
 }
 
 /// A titled run of affected items in a confirmation (the title is left out when the dialog has one group).
@@ -522,13 +529,9 @@ struct SlowRefreshScope: OptionSet {
     /// Shows Settings in the main window (opening the window first if it is closed), closing the toolbar popovers
     /// and the ⌘K list so only one floating surface is up.
     func openSettings() {
-        onOpenMainWindow?()
-        if let window = mainWindow {
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
-            // Keys must not keep going to a field under the backdrop (the toolbar search, the Deck's Exec line).
-            window.makeFirstResponder(nil)
-        }
+        showMainWindow()
+        // Keys must not keep going to a field under the backdrop (the toolbar search, the Deck's Exec line).
+        mainWindow?.makeFirstResponder(nil)
         hostPopoverOpen = false
         legendPopoverOpen = false
         commandStartersOpen = false
@@ -605,6 +608,11 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var xpcExitWaiter: XPCExitWaiter?
     @ObservationIgnored private var notificationRouter: AlertNotificationRouter?
     @ObservationIgnored var onOpenMainWindow: (@MainActor () -> Void)?
+    @ObservationIgnored var onCloseMenuBarPanel: (@MainActor () -> Void)?
+    /// Set once the user chose to stop everything and quit, until Arca exits or the engine fails to stop.
+    @ObservationIgnored var stoppingToQuit = false
+    /// Set while the quit question is being prepared or its alert is up.
+    @ObservationIgnored var askingToQuit = false
 
     // Memoization caches for derived Switchboard state (all inputs are read before lookup so Observation tracks them).
     @ObservationIgnored private var volumeSummariesMemo = ValueMemo<VolumeSummariesKey, [SwitchboardVolumeSummary]>()
@@ -796,12 +804,14 @@ struct SlowRefreshScope: OptionSet {
         if SnapshotMode.isSampleMode {
             applySnapshotSample(SnapshotSampleData.makePayload())
         } else {
-            let router = AlertNotificationRouter { [weak self] containerID in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.openContainerStatsFromNotification(containerID: containerID)
+            let router = AlertNotificationRouter(
+                onOpenContainerStats: { [weak self] containerID in
+                    Task { @MainActor [weak self] in self?.openContainerStatsFromNotification(containerID: containerID) }
+                },
+                onOpenArca: { [weak self] in
+                    Task { @MainActor [weak self] in self?.showMainWindow() }
                 }
-            }
+            )
             if !PerfMode.isEnabled { router.installIfBundled() }
             notificationRouter = router
 
@@ -1578,7 +1588,7 @@ struct SlowRefreshScope: OptionSet {
             if forceInitial || NSApplication.shared.isActive {
                 await refresh(includeSlowDue: true)
                 if !PerfMode.isEnabled { Task { await checkForUpdate() } }
-            } else if Preference.enabled(Preference.menuBarExtra), Date().timeIntervalSince(lastBackgroundRead) >= 30 {
+            } else if Date().timeIntervalSince(lastBackgroundRead) >= 30 {
                 lastBackgroundRead = Date()
                 await refresh(backgroundOnly: true)
             }
@@ -1864,7 +1874,6 @@ struct SlowRefreshScope: OptionSet {
         let sampling = StatsHistory.shouldSample(
             engineRunning: engine.isRunning,
             isActive: isActive,
-            menuBarExtraEnabled: Preference.enabled(Preference.menuBarExtra),
             retention: statsRetention
         ) && !StatsHistory.targetIDs(containers: containers, clusters: clusters, includeClusterNodes: isActive).isEmpty
         return StatsHistory.sampleInterval(
@@ -1880,7 +1889,6 @@ struct SlowRefreshScope: OptionSet {
         guard StatsHistory.shouldSample(
             engineRunning: engine.isRunning,
             isActive: isActive,
-            menuBarExtraEnabled: Preference.enabled(Preference.menuBarExtra),
             retention: statsRetention
         ) else { return }
 
@@ -1921,22 +1929,22 @@ struct SlowRefreshScope: OptionSet {
         return try? await statsSource.readStats(ids: ids, consumer: .menuBar)
     }
 
-    /// Prevents App Nap from coalescing the 1 s background stats timer while Arca is inactive with the menu bar extra
-    /// shown, retention enabled, and at least one container running; allows idle system and display sleep.
+    /// Prevents App Nap from coalescing the 1 s background stats timer while Arca is inactive with
+    /// retention enabled and at least one container running; allows idle system and display sleep.
     func updateBackgroundStatsActivity(isActive: Bool? = nil) {
         guard !SnapshotMode.isSampleMode else { return }
         let appActive = isActive ?? NSApplication.shared.isActive
         let shouldHold = !appActive
             && engine.isRunning
             && statsRetention.isEnabled
-            && ((Preference.enabled(Preference.menuBarExtra) && containers.contains(where: \.running))
+            && (containers.contains(where: \.running)
                 || !StatsRecordings.intervals(statsRecordings, now: Date(), below: Preference.statsSampleInterval).isEmpty)
 
         if shouldHold {
             if backgroundStatsActivity == nil {
                 backgroundStatsActivity = ProcessInfo.processInfo.beginActivity(
                     options: [.userInitiatedAllowingIdleSystemSleep],
-                    reason: "Sample container stats history every second in menu-bar background mode"
+                    reason: "Sample container stats history every second in the background"
                 )
             }
         } else {
@@ -2167,12 +2175,7 @@ struct SlowRefreshScope: OptionSet {
         confirmation = nil
         settingsOpen = false
         focus(.container(containerID), subTab: .stats, forceTrace: true)
-        onOpenMainWindow?()
-        if let window = mainWindow {
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
-        }
-        NSApplication.shared.activate()
+        showMainWindow()
     }
 
     // MARK: Persistent Stats Events & Per-Network Traffic Queries
@@ -2452,6 +2455,20 @@ struct SlowRefreshScope: OptionSet {
         }
         guard !due.isEmpty else { return }
         Task { await refreshSlow(due) }
+    }
+
+    /// Containers, clusters and Linux machines as they are now, for the quit question while Arca is in the background.
+    /// A read that fails or takes over 3 s keeps the last known list.
+    func readWhatStopsWithEngine() async {
+        guard !SnapshotMode.isSampleMode else { return }
+        let snapshot = config
+        async let list: Void = refresh(backgroundOnly: true)
+        async let clusterJSON = try? read(["cluster", "list", "--format", "json"], timeout: 3)
+        async let machineJSON = try? read(["machine", "list", "--format", "json"], timeout: 3)
+        let (_, cluJSON, vmJSON) = await (list, clusterJSON, machineJSON)
+        guard config == snapshot, engine.isRunning else { return }
+        if let cluJSON, let parsed = try? NativeParser.clusters(cluJSON), clusters != parsed { clusters = parsed }
+        if let vmJSON, let parsed = try? MachineRecord.parseJSON(vmJSON), machines != parsed { machines = parsed }
     }
 
     /// Slow 45 s / on-demand reads: `system df`, `system status`, registries, DNS, properties, builder, Linux machines,
@@ -2841,14 +2858,15 @@ struct SlowRefreshScope: OptionSet {
     }
 
     func confirm(title: String, message: String = "", items: [ConfirmItem] = [], groups: [ConfirmGroup] = [],
-                 commands: [String] = [], confirmTitle: String, destructive: Bool = true, action: @escaping @MainActor () -> Void) {
+                 commands: [String] = [], confirmTitle: String, destructive: Bool = true,
+                 alternate: ConfirmationRequest.Alternate? = nil, action: @escaping @MainActor () -> Void) {
         hostPopoverOpen = false
         legendPopoverOpen = false
         commandStartersOpen = false
         commandSelectedIndex = nil
         let allGroups = (items.isEmpty ? [] : [ConfirmGroup(nil, items)]) + groups.filter { !$0.items.isEmpty }
         confirmation = ConfirmationRequest(title: title, message: message, groups: allGroups, commands: commands,
-                                           confirmTitle: confirmTitle, destructive: destructive, action: action)
+                                           confirmTitle: confirmTitle, destructive: destructive, alternate: alternate, action: action)
     }
 
     func dismissConfirmation() {
@@ -2865,9 +2883,10 @@ struct SlowRefreshScope: OptionSet {
     func startEngine() {
         perform("Start engine", command: config.nativeCommand(["system", "start", "--enable-kernel-install"]), subject: "engine", timeout: 600, target: .engine)
     }
-    func stopEngine() {
+    @discardableResult
+    func stopEngine() -> Job? {
         alertEngine.markArcaIssuedStops(containerIDs: containers.map(\.id))
-        perform("Stop engine", command: config.nativeCommand(["system", "stop"]), subject: "engine", timeout: 300, target: .engine)
+        return perform("Stop engine", command: config.nativeCommand(["system", "stop"]), subject: "engine", timeout: 300, target: .engine)
     }
     func restartEngine() {
         alertEngine.markArcaIssuedStops(containerIDs: containers.map(\.id))
