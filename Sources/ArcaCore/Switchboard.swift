@@ -867,16 +867,14 @@ public struct SwitchboardImageCatalog: Equatable, Sendable {
         for img in images {
             let matching = containers.filter { ImageReference.sameImage($0.image, img.reference) }
             let builderCtrs = matching.filter { ctr in
-                ctr.details?.labels["com.apple.container.resource.role"] == "builder"
-                    || (builder.map { ctr.id == $0.id } ?? false)
+                ctr.isBuilder || (builder.map { ctr.id == $0.id } ?? false)
             }
             let isBuilderImg = (builder.map { !$0.image.isEmpty && ImageReference.sameImage($0.image, img.reference) } ?? false)
                 || !builderCtrs.isEmpty
             let isBuilderRunning = (builder?.running ?? false) || builderCtrs.contains(where: \.running)
             let userContainers = matching
                 .filter { ctr in
-                    !(isBuilderImg && (ctr.details?.labels["com.apple.container.resource.role"] == "builder"
-                        || (builder.map { ctr.id == $0.id } ?? false)))
+                    !(isBuilderImg && (ctr.isBuilder || (builder.map { ctr.id == $0.id } ?? false)))
                 }
                 .map { ContainerUser(name: $0.name, state: $0.state) }
             let isClusterImg = !clusters.isEmpty && img.repository.lowercased().contains("kindest/node")

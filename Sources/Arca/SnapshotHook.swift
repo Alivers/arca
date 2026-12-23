@@ -321,12 +321,24 @@ enum SnapshotSampleData {
         )
         let hostDisk = HostDiskCapacity(availableBytes: 182_000_000_000, totalBytes: 994_000_000_000)
 
+        // The builder, as `container list` reports it after a build.
+        var builderDetails = details(
+            nets: [.init(name: "default", address: "192.168.64.2", gateway: "192.168.64.1", macAddress: "fe:14:47:51:23:02", hostname: "buildkit", mtu: 1500)],
+            cpus: 2,
+            memoryLimitBytes: builder.memoryBytes
+        )
+        builderDetails.labels = ["com.apple.container.plugin": "builder", "com.apple.container.resource.role": "builder"]
+        containers.append(ContainerRow(
+            id: builder.id, name: builder.id, image: builder.image, state: "running", status: "2 CPU · 2 GB", ports: "", details: builderDetails
+        ))
+
         // A compose stack ("shop", started with arca up) and a remembered one that is down ("blog").
         let compose = composeSample(now: now)
         containers += compose.containers
         networks += compose.networks
 
         var metrics: [String: ContainerMetricSample] = [
+            "buildkit": .init(cpuPercent: 1, memoryBytes: 412_000_000, history: [1, 2, 1, 1, 3, 1, 1, 1]),
             "web-api": .init(cpuPercent: 27, memoryBytes: 184_000_000, history: [18, 22, 26, 21, 29, 24, 31, 27]),
             "caddy-proxy": .init(cpuPercent: 8, memoryBytes: 54_000_000, history: [6, 8, 7, 9, 8, 11, 9, 8]),
             "postgres": .init(cpuPercent: 16, memoryBytes: 312_000_000, history: [14, 16, 15, 19, 17, 22, 18, 16]),
@@ -1083,7 +1095,7 @@ private struct SnapshotHookModifier: ViewModifier {
         for added in [0, 12, 24, 60] {
             store.applySnapshotSample(added == 0 ? SnapshotSampleData.makePayload() : SnapshotSampleData.crowdedPayload(adding: added))
             for (name, suffix) in [(NSAppearance.Name.darkAqua, "dark"), (NSAppearance.Name.aqua, "light")] {
-                let file = "menubar-sample-\(store.containers.count)-\(suffix).png"
+                let file = "menubar-sample-\(store.userContainers.count)-\(suffix).png"
                 NSApp.appearance = NSAppearance(named: name)
                 try? await Task.sleep(for: .milliseconds(200))
                 guard let item = menuBarStatusItem() else { report.append("\(file): no status item"); continue }

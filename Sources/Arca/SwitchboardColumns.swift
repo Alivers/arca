@@ -25,7 +25,7 @@ struct SwitchboardColumnsView: View {
                 if store.containersCollapsed {
                     CollapsedColumnRail(
                         column: .containers,
-                        label: "01 · Containers (\(store.containers.count))",
+                        label: "01 · Containers (\(store.userContainers.count))",
                         expandSymbol: "chevron.right.2",
                         hasFault: store.containers.contains { store.containerIssueText($0) != nil }
                     )
@@ -246,8 +246,8 @@ private struct NetworksContainersColumn: View {
 
     var body: some View {
         let upCount = store.runningContainersCount
-        let totalCount = store.containers.count
-        let portsCount = store.containers.filter { !$0.portMappings.isEmpty }.count
+        let totalCount = store.userContainers.count
+        let portsCount = store.userContainers.filter { !$0.portMappings.isEmpty }.count
 
         VStack(spacing: 0) {
             ColumnHeaderBar(
@@ -274,6 +274,10 @@ private struct NetworksContainersColumn: View {
 
                     ForEach(visibleNetworks) { net in
                         NetworkRailSection(network: net)
+                    }
+
+                    if let builder = visibleBuilder {
+                        BuilderRow(container: builder)
                     }
 
                     HStack(spacing: 8) {
@@ -312,12 +316,105 @@ private struct NetworksContainersColumn: View {
         return all.filter { stack in stack.containers.contains { store.containerMatches($0, filter: store.containerFilter) } }
     }
 
+    /// The builder has one line under the networks. The filters are about the user's containers, so it leaves with them
+    /// unless it has an issue to show.
+    private var visibleBuilder: ContainerRow? {
+        guard store.engine.isRunning, let builder = store.builderContainer else { return nil }
+        let shown = store.containerFilter == .all || (store.containerFilter == .issues && matchesFilter(builder))
+        return shown ? builder : nil
+    }
+
     private func filteredContainers(on networkName: String) -> [ContainerRow] {
         store.plainContainers(on: networkName).filter { matchesFilter($0) }
     }
 
     private func matchesFilter(_ c: ContainerRow) -> Bool {
         store.containerMatches(c, filter: store.containerFilter)
+    }
+}
+
+/// The BuildKit container on one quiet line. Selecting it opens its logs, stats and the rest in the Deck.
+private struct BuilderRow: View {
+    @Environment(Store.self) private var store
+    let container: ContainerRow
+    @ViewState<Bool> private var hovering = false
+    @FocusState private var rowFocused: Bool
+    @FocusState private var actionFocus: Int?
+
+    var body: some View {
+        let id = SwitchboardResourceID.container(container.id)
+        let vis = store.visualContext.rowState(
+            for: id,
+            searchableFields: [container.name, container.image, container.state, "builder", "ctr"],
+            labels: container.details?.labels ?? [:]
+        )
+        let issue = store.containerIssueText(container)
+        let busy = store.isBusy(container.id) || store.isBusy("builder")
+        let note = issue ?? (container.running ? "builder" : "builder · \(container.state.lowercased())")
+
+        HStack(spacing: 6) {
+            Button { store.focus(id) } label: {
+                HStack(spacing: 6) {
+                    SBIcon(kind: .builder, size: 12, color: .sbInk2)
+                    SBStatusGlyph(status: containerStatusKind(container, engineRunning: store.engine.isRunning), size: 8.5)
+                    Text(container.name)
+                        .font(SBFont.rowName)
+                        .foregroundStyle(vis.isSelected ? vis.highlight.nameInk : Color.sbInk2)
+                        .lineLimit(1)
+                    Text(note)
+                        .font(SBFont.secondary)
+                        .foregroundStyle(issue == nil ? Color.sbInk2 : Color.sbBad)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .focused($rowFocused)
+            .focusEffectDisabled()
+
+            if let relation = vis.relation { SBRelationTag(text: relation) }
+            if container.running, let metric = store.liveMetrics[container.id] {
+                Text(metric.compactLabel)
+                    .font(SBFont.monoSmall)
+                    .foregroundStyle(Color.sbInk2)
+                    .contentTransition(.numericText())
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            if hovering || rowFocused || actionFocus != nil || vis.isSelected || busy {
+                Button("Logs") { store.focus(id, subTab: .logsExec, forceTrace: true) }
+                    .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    .focused($actionFocus, equals: 1)
+                Button(busy ? "…" : (container.running ? "Stop" : "Start")) {
+                    container.running ? store.stop(container) : store.start(container)
+                }
+                .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                .focused($actionFocus, equals: 2)
+                .accessibilityLabel(busy ? "Working" : "\(container.running ? "Stop" : "Start") \(container.name)")
+                .disabled(busy)
+            }
+        }
+        .frame(minHeight: 22)
+        .sbListRow(highlight: vis.highlight, hovering: hovering, focused: rowFocused, verticalPadding: 2)
+        .sbRowTap { store.focus(id) }
+        .sbDim(vis.opacity)
+        .onHover { hovering = $0 }
+        .help("Runs container build and starts by itself when a build needs it. Not counted among your containers.")
+        .contextMenu {
+            Button(container.running ? "Stop" : "Start") {
+                container.running ? store.stop(container) : store.start(container)
+            }
+            .disabled(busy)
+            Divider()
+            Button("Logs + Exec") { store.focus(id, subTab: .logsExec, forceTrace: true) }
+            Button("Overview") { store.focus(id, subTab: .overview, forceTrace: true) }
+            Button("Stats") { store.focus(id, subTab: .stats, forceTrace: true) }.disabled(!container.running)
+            Button("Inspect JSON") { store.focus(id, subTab: .inspect, forceTrace: true) }
+            Divider()
+            Button("Delete…", role: .destructive) { store.confirmDelete(container) }.disabled(busy)
+        }
+        .accessibilityIdentifier("col1.builder")
     }
 }
 

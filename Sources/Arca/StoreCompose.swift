@@ -79,9 +79,10 @@ extension Store {
         }
     }
 
-    /// Containers on a network that no stack owns, for Column 01's network groups (stack services show in their stack).
+    /// Containers on a network that no stack owns, for Column 01's network groups (stack services show in their stack,
+    /// the builder on its own line).
     func plainContainers(on networkName: String) -> [ContainerRow] {
-        containers(on: networkName).filter { ComposeStacks.project(of: $0.details?.labels) == nil }
+        containers(on: networkName).filter { !$0.isBuilder && ComposeStacks.project(of: $0.details?.labels) == nil }
     }
 
     /// Networks for Column 01's network groups: the ones `arca up` made show inside their stack instead, unless a

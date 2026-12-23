@@ -108,7 +108,7 @@ struct SetupGuide: View {
     }
     private var readyState: SetupStepState {
         guard store.engine.isRunning else { return .pending }
-        return store.containers.isEmpty ? .current : .done
+        return store.userContainers.isEmpty ? .current : .done
     }
 
     @ViewBuilder private var installOptions: some View {
@@ -289,7 +289,7 @@ struct EngineModalView: View {
         }
     }
 
-    private var setUp: Bool { store.engine.isRunning && !store.containers.isEmpty }
+    private var setUp: Bool { store.engine.isRunning && !store.userContainers.isEmpty }
     private var headline: String {
         switch store.engine {
         case .checking: "Connecting…"
