@@ -385,6 +385,8 @@ struct UpdatesView: View {
             }
             Toggle("Include release candidates", isOn: $includePrereleases)
                 .toggleStyle(.checkbox).font(SBFont.secondary)
+                // A check that is already running would ignore the change.
+                .disabled(store.checkingUpdates)
                 .onChange(of: includePrereleases) { _, _ in
                     store.setArcaRelease(nil)
                     Task { await store.checkForUpdates(manual: true) }

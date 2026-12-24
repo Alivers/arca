@@ -58,6 +58,18 @@ notarize() {
   echo "Accepted (submission $id)"
 }
 
+# A download must not name the folder it was built in or the home folder: every byte of the bundle is searched.
+check_no_local_paths() {
+  local path
+  for path in "$project_dir" "$HOME"; do
+    if LC_ALL=C grep -rqF -- "$path" "$app"; then
+      echo "error: $app contains the local path $path:" >&2
+      LC_ALL=C grep -rlF -- "$path" "$app" >&2
+      exit 1
+    fi
+  done
+}
+
 # Makes the disk image: the app and a link to Applications.
 make_dmg() {
   local staging
@@ -80,9 +92,7 @@ if [ -n "$unsigned" ]; then
   [[ "$details" == *"Signature=adhoc"* ]] || { echo "error: $app is not ad-hoc signed" >&2; exit 1; }
   [ "$(/usr/libexec/PlistBuddy -c 'Print :ArcaVersion' "$app/Contents/Info.plist")" = "$version" ]
   [ "$(/usr/libexec/PlistBuddy -c 'Print :ArcaDistribution' "$app/Contents/Info.plist")" = "unsigned" ]
-  if /usr/libexec/PlistBuddy -c 'Print :ArcaSourceFolder' "$app/Contents/Info.plist" >/dev/null 2>&1; then
-    echo "error: an unsigned download must not name its build folder" >&2; exit 1
-  fi
+  check_no_local_paths
   ditto -c -k --keepParent "$app" "$zip"
   make_dmg
   (cd "$out" && shasum -a 256 "$(basename "$zip")" "$(basename "$dmg")" > SHA256SUMS)
@@ -104,6 +114,7 @@ for code in "$app" "$app/Contents/MacOS/arca-cli"; do
 done
 [ "$(/usr/libexec/PlistBuddy -c 'Print :ArcaVersion' "$app/Contents/Info.plist")" = "$version" ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :ArcaDistribution' "$app/Contents/Info.plist")" = "release" ]
+check_no_local_paths
 
 # The app first, so it carries its own ticket (stapled) inside both the zip and the disk image.
 submission="$(mktemp -d)/Arca.zip"

@@ -53,7 +53,12 @@ cp "$bin_dir/Arca" "$app/Contents/MacOS/Arca"
 # The `arca` command and the optional Terminal `docker` (Settings → Terminal links both to it); nested code is
 # signed before the app. An older build's arca-docker is removed, so its links show as needing a reinstall.
 rm -f "$app/Contents/MacOS/arca-docker"
+# So is the notarization ticket stapled to an earlier release built in the same place; it isn't this build's.
+rm -f "$app/Contents/CodeResources"
 cp "$bin_dir/arca-cli" "$app/Contents/MacOS/arca-cli"
+# The linker's debug map names every source and object file by its full path in the build folder; a download leaves
+# it out. Function names stay, so crash reports remain readable.
+if [ "$distribution" != source ]; then strip -S "$app/Contents/MacOS/Arca" "$app/Contents/MacOS/arca-cli"; fi
 sign --identifier dev.aliver.arca.cli "$app/Contents/MacOS/arca-cli"
 # The icon is the Icon Composer package Resources/AppIcon.icon (written by scripts/make-icon.py).
 # actool (Xcode) compiles it into Assets.car, which macOS draws with Liquid Glass in every

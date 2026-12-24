@@ -61,7 +61,7 @@ Every command panel first reads the local `--help` and checks that the help belo
 
 ## Getting started
 
-Download `Arca-<version>.dmg` from the [releases](https://github.com/Alivers/arca/releases) and drag Arca to Applications, or build it from source (below). Open `Arca.app` (macOS 27, Apple silicon). If the CLI is missing or the engine is stopped, the Switchboard shows a guided setup or Start engine banner while keeping the Engine panel available from the engine pill.
+Download `Arca-<version>.dmg` from the [releases](https://github.com/Alivers/arca/releases) and drag Arca to Applications, or build it from source (below). Open `Arca.app` (macOS 27, Apple silicon). macOS blocks the first launch of a download that its release notes call unsigned: after trying to open it once, choose **Open Anyway** under System Settings → Privacy & Security. If the CLI is missing or the engine is stopped, the Switchboard shows a guided setup or Start engine banner while keeping the Engine panel available from the engine pill.
 
 1. **Install Apple Container.** Arca does not bundle the runtime, but it installs it when you ask:
    - **Install with Homebrew** (offered when Homebrew is present) runs `brew install container` inside Arca, with its output in the activity list. No password is needed.
@@ -112,7 +112,7 @@ docker run --rm -v "$PWD":/src -w /src swift:6.1-noble swift run ArcaChecks
 - `ARCA_BUILD_DIR` sets the build cache directory.
 - `ARCA_CONFIGURATION=debug` produces a debug build; the script defaults to release.
 - `python3 scripts/check-native-catalog.py` checks the command catalog against the local CLI help; `ARCA_CONTAINER` selects the executable. Plugin commands (`build`, `builder`, and `cluster`) are read from the plugin executables next to the CLI, or from `ARCA_PLUGINS`, so the services need not run.
-- The build script produces a locally ad-hoc signed `.app` that is not notarized (a source build, which doesn't check for Arca updates). `ARCA_SIGN_IDENTITY` signs it with a Developer ID, the hardened runtime and a secure timestamp instead; `scripts/release.sh` does that and also notarizes, staples and packages a release (see `RELEASING.md`).
+- The build script produces a locally ad-hoc signed `.app` that is not notarized (a source build, which compares its commit with `main` to find updates). `ARCA_SIGN_IDENTITY` signs it with a Developer ID, the hardened runtime and a secure timestamp instead; `scripts/release.sh` does that and also notarizes, staples and packages a release (see `RELEASING.md`).
 - The version comes from `VERSION` (`ARCA_VERSION` overrides it), the build number from the commit count (`ARCA_BUILD_NUMBER`).
 
 ## Design and implementation
