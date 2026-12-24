@@ -645,6 +645,9 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var eventDetector = ResourceEventDetector()
     @ObservationIgnored private var alertEngine = ResourceAlertEngine()
     @ObservationIgnored private var xpcExitWaiter: XPCExitWaiter?
+    /// The running engine's data folder, where `xpcExitWaiter` finds the boot logs. Kept apart from `systemStatus`,
+    /// which background polling doesn't read, so stops are told from failures there too.
+    @ObservationIgnored private var bootLogRoot = ""
     @ObservationIgnored private var notificationRouter: AlertNotificationRouter?
     @ObservationIgnored var onOpenMainWindow: (@MainActor () -> Void)?
     @ObservationIgnored var onCloseMenuBarPanel: (@MainActor () -> Void)?
@@ -1697,7 +1700,14 @@ struct SlowRefreshScope: OptionSet {
         var rows = containers, listFailure: String?
         do { rows = try NativeParser.containers(output) } catch { listFailure = error.localizedDescription }
 
-        // Background menu-bar polling reads ONLY engine state and the container list;
+        // Once per engine start, before any exit wait is armed.
+        if bootLogRoot.isEmpty, rows.contains(where: \.running),
+           let json = try? await Runner.checked(snapshot.nativeCommand(["system", "status", "--format", "json"]), timeout: 10),
+           config == snapshot {
+            bootLogRoot = (try? SystemStatusInfo.parse(json))?.appRoot ?? ""
+        }
+
+        // Background menu-bar polling reads ONLY engine state and the container list (and the folder above, once);
         // stats run on their own 1 s cadence (`statsPollLoop`) and other reads resume on window activation.
         if !tier.readsAuxiliaryResources {
             skippedAuxiliaryInBackground = true
@@ -1773,6 +1783,7 @@ struct SlowRefreshScope: OptionSet {
 
         if !state.isRunning {
             knownInventory = SwitchboardInventory()
+            bootLogRoot = ""
             let offline = SwitchboardDaemonState.offlineReset()
             if containers != offline.containers {
                 containers = offline.containers
@@ -2175,7 +2186,7 @@ struct SlowRefreshScope: OptionSet {
         }
 
         let runningTuples = rows.filter(\.running).map { (id: $0.id, startedDate: $0.details?.started) }
-        xpcExitWaiter?.sync(runningContainers: runningTuples, existingIDs: existingIDs, appRoot: systemStatus?.appRoot ?? "")
+        xpcExitWaiter?.sync(runningContainers: runningTuples, existingIDs: existingIDs, appRoot: bootLogRoot)
     }
 
     private func handleXPCExit(_ result: ContainerExitResult) async {
@@ -2579,6 +2590,7 @@ struct SlowRefreshScope: OptionSet {
         }
         if let statusJSON, let parsed = try? SystemStatusInfo.parse(statusJSON), systemStatus != parsed {
             systemStatus = parsed
+            bootLogRoot = parsed.appRoot
         }
         if let bldResult {
             if bldResult.status == 0 {
