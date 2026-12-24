@@ -171,10 +171,13 @@ public struct ResourceAlertEngine: Sendable {
     }
 
     /// Evaluates lifecycle events (starts, restarts, exits) and updates active/notifiable alerts.
+    /// `requestedStops` are the containers whose exit in `events` the engine was asked for, by Arca or any other
+    /// program (`BootLog.isRequestedStop`), which is no failure whatever the exit code.
     public mutating func evaluateEvents(
         _ events: [ResourceEvent],
         containers: [ContainerRow],
         settings: ResourceAlertSettings,
+        requestedStops: Set<String> = [],
         at now: Date
     ) -> ResourceAlertEvaluation {
         let byID = Dictionary(uniqueKeysWithValues: containers.map { ($0.id, $0) })
@@ -277,10 +280,10 @@ public struct ResourceAlertEngine: Sendable {
             }
         }
 
-        // Rule: Non-zero exit (unexpected exit with code != 0, not issued by Arca, container still exists).
+        // Rule: Non-zero exit (unexpected exit with code != 0, no stop asked for, container still exists).
         if settings.nonZeroExitEnabled {
             for event in events where event.kind == .exited && existingIDs.contains(event.containerID) {
-                guard let code = event.exitCode, code != 0 else { continue }
+                guard let code = event.exitCode, code != 0, !requestedStops.contains(event.containerID) else { continue }
                 if let stoppedAt = arcaIssuedStops[event.containerID],
                    abs(event.timestamp.timeIntervalSince(stoppedAt)) <= ResourceAlertSettings.arcaStopGraceSeconds {
                     continue

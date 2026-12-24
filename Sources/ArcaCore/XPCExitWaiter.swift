@@ -8,11 +8,15 @@ public struct ContainerExitResult: Equatable, Sendable {
     public var containerID: String
     public var exitCode: Int32
     public var exitedAt: Date
+    /// Signals the engine sent to this run's main process, from its boot log (`BootLog`); empty when it wasn't asked
+    /// to stop, or when the log couldn't be read.
+    public var engineSignals: [Int32]
 
-    public init(containerID: String, exitCode: Int32, exitedAt: Date) {
+    public init(containerID: String, exitCode: Int32, exitedAt: Date, engineSignals: [Int32] = []) {
         self.containerID = containerID
         self.exitCode = exitCode
         self.exitedAt = exitedAt
+        self.engineSignals = engineSignals
     }
 }
 
@@ -118,6 +122,8 @@ public final class XPCExitWaiter: @unchecked Sendable {
         let token: UUID
         let startedDate: Date?
         var stoppedSince: Date?
+        /// The run's boot log, opened while it runs because a container run with `--rm` is deleted as it stops.
+        var bootLog: FileHandle?
     }
 
     /// Grace window to keep a pending wait alive after `container list` reports stopped, in case the XPC reply arrives slightly later.
@@ -127,6 +133,9 @@ public final class XPCExitWaiter: @unchecked Sendable {
     private let onExit: @Sendable (ContainerExitResult) -> Void
     private var connection: xpc_connection_t?
     private var pending: [String: PendingWait] = [:]
+    /// Boot logs kept open at most, well below the 256 files a Mac app may have open; others are opened at the exit.
+    private static let maxOpenBootLogs = 64
+    private var appRoot = ""
     /// Remembers container runs whose `containerWait` returned a server/shape error so we do not re-send every 6 s.
     private var failedRuns: [String: Date?] = [:]
     private var reconnectBlockedUntil: Date = .distantPast
@@ -147,13 +156,16 @@ public final class XPCExitWaiter: @unchecked Sendable {
     }
 
     /// Arms a wait for each running container that does not already have one for its current run,
-    /// and cancels pending waits for containers that have been deleted.
+    /// and cancels pending waits for containers that have been deleted. `appRoot` is the engine's data folder, where
+    /// the boot logs are ("" while it isn't known yet).
     public func sync(
         runningContainers: [(id: String, startedDate: Date?)],
-        existingIDs: Set<String>
+        existingIDs: Set<String>,
+        appRoot: String
     ) {
         queue.async { [self] in
             guard !invalidated else { return }
+            self.appRoot = appRoot
             let now = Date()
             let runningIDs = Set(runningContainers.map(\.id))
 
@@ -185,7 +197,10 @@ public final class XPCExitWaiter: @unchecked Sendable {
 
                 if let existing = pending[item.id] {
                     // Same continuous run is already being awaited.
-                    if existing.stoppedSince == nil && existing.startedDate == item.startedDate { continue }
+                    if existing.stoppedSince == nil && existing.startedDate == item.startedDate {
+                        if existing.bootLog == nil { pending[item.id]?.bootLog = openBootLogLocked(id: item.id) }
+                        continue
+                    }
                     // Container restarted (either stopped->running or new startedDate): replace wait token.
                     pending.removeValue(forKey: item.id)
                 }
@@ -261,10 +276,15 @@ public final class XPCExitWaiter: @unchecked Sendable {
         }
     }
 
+    private func openBootLogLocked(id: String) -> FileHandle? {
+        guard !appRoot.isEmpty, pending.values.count(where: { $0.bootLog != nil }) < Self.maxOpenBootLogs else { return nil }
+        return FileHandle(forReadingAtPath: BootLog.path(appRoot: appRoot, id: id))
+    }
+
     private func armWaitLocked(id: String, startedDate: Date?) {
         guard !invalidated else { return }
         let token = UUID()
-        pending[id] = PendingWait(token: token, startedDate: startedDate, stoppedSince: nil)
+        pending[id] = PendingWait(token: token, startedDate: startedDate, stoppedSince: nil, bootLog: openBootLogLocked(id: id))
 
         let conn = connectionLocked()
         let request = xpc_dictionary_create(nil, nil, 0)
@@ -286,7 +306,7 @@ public final class XPCExitWaiter: @unchecked Sendable {
 
         xpc_connection_send_message_with_reply(conn, request, queue) { [weak self] reply in
             guard let self, !self.invalidated else { return }
-            guard self.pending[id]?.token == token else { return }
+            guard let wait = self.pending[id], wait.token == token else { return }
             self.pending.removeValue(forKey: id)
 
             let replyType = xpc_get_type(reply)
@@ -303,7 +323,11 @@ public final class XPCExitWaiter: @unchecked Sendable {
             }
             let fields = Self.extractFields(from: reply)
             switch XPCExitWaitProtocol.decodeReply(containerID: id, fields: fields, now: Date()) {
-            case .success(let result):
+            case .success(var result):
+                if result.exitCode != 0,
+                   let log = wait.bootLog ?? FileHandle(forReadingAtPath: BootLog.path(appRoot: self.appRoot, id: id)) {
+                    result.engineSignals = BootLog.engineSignals(in: BootLog.tail(log), containerID: id)
+                }
                 self.onExit(result)
             case .failure:
                 // Per-container server errors or unrecognized replies drop only this wait (never other waits)

@@ -2175,11 +2175,11 @@ struct SlowRefreshScope: OptionSet {
         }
 
         let runningTuples = rows.filter(\.running).map { (id: $0.id, startedDate: $0.details?.started) }
-        xpcExitWaiter?.sync(runningContainers: runningTuples, existingIDs: existingIDs)
+        xpcExitWaiter?.sync(runningContainers: runningTuples, existingIDs: existingIDs, appRoot: systemStatus?.appRoot ?? "")
     }
 
     private func handleXPCExit(_ result: ContainerExitResult) async {
-        guard engine.isRunning, containers.contains(where: { $0.id == result.containerID }) else { return }
+        guard engine.isRunning, let container = containers.first(where: { $0.id == result.containerID }) else { return }
         let events = eventDetector.recordExit(
             containerID: result.containerID,
             exitCode: result.exitCode,
@@ -2187,7 +2187,10 @@ struct SlowRefreshScope: OptionSet {
         )
         guard !events.isEmpty else { return }
 
-        let eval = alertEngine.evaluateEvents(events, containers: containers, settings: alertSettings, at: result.exitedAt)
+        let requested = BootLog.isRequestedStop(signals: result.engineSignals, exitCode: result.exitCode,
+                                                stopSignal: container.details?.stopSignal ?? "")
+        let eval = alertEngine.evaluateEvents(events, containers: containers, settings: alertSettings,
+                                              requestedStops: requested ? [result.containerID] : [], at: result.exitedAt)
         if activeAlerts != eval.activeAlerts {
             activeAlerts = eval.activeAlerts
         }
@@ -2742,9 +2745,20 @@ struct SlowRefreshScope: OptionSet {
 
     /// Tells the alert engine about container stops and starts Arca itself runs (`container stop|kill|delete|rm|start …`),
     /// so a stop does not raise a non-zero exit alert and the user's own starts do not count as a restart loop.
-    /// `--all`/`-a` covers every known container.
+    /// `--all`/`-a` covers every known container, `builder` commands the builder.
     private func markArcaIssuedLifecycle(_ args: [String]) {
         guard let verb = args.first?.lowercased() else { return }
+        if verb == "builder" {
+            guard args.count > 1 else { return }
+            for id in containers.filter(\.isBuilder).map(\.id) {
+                switch args[1].lowercased() {
+                case "stop", "delete", "rm": alertEngine.markArcaIssuedStop(containerID: id)
+                case "start": alertEngine.markArcaIssuedStart(containerID: id)
+                default: break
+                }
+            }
+            return
+        }
         let isStop = ["stop", "kill", "delete", "rm"].contains(verb)
         let isStart = verb == "start"
         guard isStop || isStart else { return }

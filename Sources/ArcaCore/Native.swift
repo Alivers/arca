@@ -37,6 +37,7 @@ public enum NativeParser {
         var d = ContainerDetails()
         d.created = date(config["creationDate"])
         d.started = date(status["startedDate"])
+        d.stopSignal = config["stopSignal"] as? String ?? ""
         let process = config["initProcess"] as? [String: Any] ?? [:]
         d.command = ([process["executable"] as? String].compactMap { $0 } + (process["arguments"] as? [String] ?? [])).filter { !$0.isEmpty }
         d.workingDirectory = process["workingDirectory"] as? String ?? ""
