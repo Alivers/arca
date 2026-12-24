@@ -188,7 +188,7 @@ public enum ArcaCLI {
 
 // MARK: - Defaults
 
-/// The CLI defaults, shared with Arca's app preferences (`dev.local.arca`), so the app and Terminal agree.
+/// The CLI defaults, shared with Arca's app preferences (`dev.aliver.arca`), so the app and Terminal agree.
 public struct CLIDefaults: Equatable, Sendable {
     /// Pull every platform of an image instead of only this Mac's (the app's Pull uses this too).
     public var pullAllPlatforms = false
@@ -202,7 +202,7 @@ public struct CLIDefaults: Equatable, Sendable {
     }
 
     /// The app's bundle identifier, whose preferences the CLI reads.
-    public static let suiteName = "dev.local.arca"
+    public static let suiteName = LegacyMigration.bundleIdentifier
     public static let pullAllPlatformsKey = "cliPullAllPlatforms"
     public static let removeWhenStoppedKey = "cliRemoveWhenStopped"
     /// JSON `[SizePreset]`; replaces the built-in presets when present.
@@ -232,13 +232,13 @@ public struct CLIDefaults: Equatable, Sendable {
     }
 
     /// Reads Arca's preferences: the app's own defaults inside Arca (and for the `arca` executable in
-    /// Arca.app, which shares the bundle identifier), the `dev.local.arca` suite anywhere else.
+    /// Arca.app, which shares the bundle identifier), the `dev.aliver.arca` suite anywhere else.
     public static func load(environment: [String: String] = ProcessInfo.processInfo.environment) -> CLIDefaults {
         let defaults = store()
         return load({ defaults?.object(forKey: $0) }, environment: environment)
     }
 
-    /// Arca's preferences domain: the app's own defaults inside Arca.app, the `dev.local.arca` suite anywhere else.
+    /// Arca's preferences domain: the app's own defaults inside Arca.app, the `dev.aliver.arca` suite anywhere else.
     public static func store() -> UserDefaults? {
         Bundle.main.bundleIdentifier == suiteName ? UserDefaults.standard : UserDefaults(suiteName: suiteName)
     }

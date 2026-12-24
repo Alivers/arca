@@ -66,7 +66,7 @@ public enum XPCImageReclaimReader {
     ///   - deleted: references of the listed images the cleanup deletes (unused tagged + untagged).
     public static func reclaimableBytes(listed: [ImageRow], deleted: Set<String>, timeout: TimeInterval = 8) async -> Int64? {
         await withCheckedContinuation { continuation in
-            let queue = DispatchQueue(label: "dev.local.arca.xpc-image-reclaim", qos: .utility)
+            let queue = DispatchQueue(label: "dev.aliver.arca.xpc-image-reclaim", qos: .utility)
             queue.async {
                 let conn = XPCImageReclaimProtocol.machServiceName.withCString {
                     xpc_connection_create_mach_service($0, queue, 0)

@@ -257,6 +257,10 @@ enum Preference {
     static let homebrewOffer = "homebrewOffer"
     /// JSON `SourceUpdate`: what `main` had that this build lacks at the last check.
     static let arcaUpdate = "arcaUpdate"
+    /// JSON `AppRelease`: the newer Arca release the last check found, for a packaged (DMG or Homebrew) copy.
+    static let arcaRelease = "arcaRelease"
+    /// Whether a packaged copy is offered release candidates (default: when running one).
+    static let appUpdatePrereleases = "arcaUpdatesIncludePrereleases"
     static let lastVisit = "lastVisitDate"
     static let buildFolder = "buildFolder"
     static let recentBuilds = "recentBuilds"
@@ -424,6 +428,9 @@ struct SlowRefreshScope: OptionSet {
     var arcaBuild = SourceBuild { Bundle.main.object(forInfoDictionaryKey: $0) }
     var arcaUpdate: SourceUpdate? = UserDefaults.standard.data(forKey: Preference.arcaUpdate)
         .flatMap { try? JSONDecoder().decode(SourceUpdate.self, from: $0) }
+    /// For a packaged copy (`AppInfo.isPackaged`): the newer release the last check of GitHub's releases found.
+    var arcaRelease: AppRelease? = UserDefaults.standard.data(forKey: Preference.arcaRelease)
+        .flatMap { try? JSONDecoder().decode(AppRelease.self, from: $0) }
     /// Why Arca can't update the folder it was built in; nil when it can.
     var arcaUpdateProblem: String?
     var checkingUpdates = false
@@ -769,7 +776,7 @@ struct SlowRefreshScope: OptionSet {
         if isCreateDeckActive != createActive { isCreateDeckActive = createActive }
     }
 
-    private static let statsLogger = Logger(subsystem: "dev.local.arca", category: "stats")
+    private static let statsLogger = Logger(subsystem: LegacyMigration.bundleIdentifier, category: "stats")
 
     init(statsSource customSource: (any StatsSource)? = nil) {
         let initialConfig = UserDefaults.standard.data(forKey: "runtime").flatMap { try? JSONDecoder().decode(RuntimeConfig.self, from: $0) } ?? RuntimeConfig()
@@ -873,7 +880,7 @@ struct SlowRefreshScope: OptionSet {
         engine = .running
         installedVersion = sample.installedVersion
         // Not what this Mac's own checks found.
-        latestRelease = nil; homebrewOffer = nil; arcaUpdate = nil; arcaBuild = nil; configuredBuilderImage = nil
+        latestRelease = nil; homebrewOffer = nil; arcaUpdate = nil; arcaRelease = nil; arcaBuild = nil; configuredBuilderImage = nil
         systemStatus = sample.systemStatus
         containers = sample.containers
         images = sample.images

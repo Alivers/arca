@@ -14,7 +14,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 
     init() {
         // Before the store reads any setting or opens the stats database.
-        AppMigration.fromHarbor()
+        AppMigration.fromLegacyNames()
         let store = Store()
         _store = ViewState(wrappedValue: store)
         lifecycle.store = store
@@ -56,7 +56,8 @@ struct ArcaCommands: Commands {
     }
 
     var body: some Commands {
-        CommandGroup(after: .appInfo) {
+        CommandGroup(replacing: .appInfo) {
+            Button("About Arca") { AppInfo.showAboutPanel() }
             Button("Check for Updates…") { ensureMainWindow(); store.present(.updates) }
         }
         CommandGroup(replacing: .appSettings) {

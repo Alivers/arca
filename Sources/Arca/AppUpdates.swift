@@ -2,8 +2,8 @@ import SwiftUI
 import AppKit
 import ArcaCore
 
-/// Checking for updates and bringing Arca itself up to date. One check covers Arca (this build's commit against `main`
-/// on GitHub) and Apple Container (its newest release, and what Homebrew offers when Homebrew installed it); the
+/// Checking for updates and bringing Arca itself up to date. One check covers Arca (a source build's commit against
+/// `main` on GitHub, or for a downloaded copy the newest GitHub release, `AppUpdater.swift`) and Apple Container (its newest release, and what Homebrew offers when Homebrew installed it); the
 /// BuildKit builder follows the engine (`BuilderImage`). `updateEngine` in `Setup.swift` installs a new engine.
 extension Store {
     static let arcaUpdateSubject = "arca update"
@@ -32,9 +32,10 @@ extension Store {
     /// has the daily check off.
     var updateSummary: String? {
         guard updateCheckEnabled else { return nil }
-        return switch (availableArcaUpdate, availableUpdate) {
+        let arca = availableArcaUpdate.map { "Arca has \($0.summary)" } ?? availableArcaRelease.map { "Arca \($0.version) available" }
+        return switch (arca, availableUpdate) {
         case (nil, nil): nil
-        case (let arca?, nil): "Arca has \(arca.summary)"
+        case (let arca?, nil): arca
         case (nil, let engine?): "Apple Container \(engine.version) available"
         case (_?, let engine?): "Arca and Apple Container \(engine.version) available"
         }
@@ -119,7 +120,11 @@ extension Store {
     }
 
     private func checkArca() async -> Bool {
-        guard let build = arcaBuild else { return true }
+        guard let build = arcaBuild else {
+            // A downloaded copy records no commit; it compares versions with GitHub's releases instead.
+            if AppInfo.isPackaged { return await checkArcaRelease() }
+            return true
+        }
         await readArcaCheckout()
         do {
             var request = URLRequest(url: SourceUpdate.compareAPI(base: build.commit))
@@ -220,7 +225,7 @@ extension Store {
     }
 
     /// Reopening ends running jobs and drops typed input, so it waits for both.
-    private func waitUntilIdle(_ job: Job) async throws {
+    func waitUntilIdle(_ job: Job) async throws {
         var told = false
         while jobs.contains(where: { $0.isRunning && $0.id != job.id }) || confirmation != nil
             || sheet?.dismissesOnBackdropTap == false || hasOpenDraft {
@@ -251,7 +256,7 @@ extension Store {
     }
 
     /// Starts the new bundle's `arca-cli __relaunch`, which opens Arca again once this process has exited, then quits.
-    private func relaunch(_ app: URL) throws {
+    func relaunch(_ app: URL) throws {
         let helper = Process()
         helper.executableURL = app.appendingPathComponent("Contents/MacOS/\(DockerCommand.helperName)")
         helper.arguments = [ArcaCLI.relaunchCommand, String(ProcessInfo.processInfo.processIdentifier), app.path]
@@ -313,6 +318,7 @@ extension Store {
 struct UpdatesView: View {
     @Environment(Store.self) private var store
     @AppStorage(Preference.updateCheck) private var checkDaily = true
+    @AppStorage(Preference.appUpdatePrereleases) private var includePrereleases = AppInfo.parsedVersion?.isPrerelease ?? false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -360,11 +366,67 @@ struct UpdatesView: View {
     // MARK: Arca
 
     private var arcaVersion: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development build"
-        return version + (store.arcaBuild.map { " · \($0.shortCommit)" + ($0.modified ? " with local changes" : "") } ?? "")
+        AppInfo.version + (store.arcaBuild.map { " · \($0.shortCommit)" + ($0.modified ? " with local changes" : "") } ?? "")
     }
 
     @ViewBuilder private var arcaCard: some View {
+        if AppInfo.isPackaged { releaseCard } else { sourceCard }
+    }
+
+    /// A downloaded copy: the newest release on GitHub.
+    @ViewBuilder private var releaseCard: some View {
+        let release = store.availableArcaRelease
+        let route = store.appUpdateRoute
+        UpdateRow(name: "Arca", version: arcaVersion, available: release != nil, status: releaseStatus(release, route: route)) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 26, height: 26).accessibilityHidden(true)
+        } details: {
+            if let release {
+                Link("Release notes", destination: release.page).font(SBFont.secondaryMedium)
+            }
+            Toggle("Include release candidates", isOn: $includePrereleases)
+                .toggleStyle(.checkbox).font(SBFont.secondary)
+                // A check that is already running would ignore the change.
+                .disabled(store.checkingUpdates)
+                .onChange(of: includePrereleases) { _, _ in
+                    store.setArcaRelease(nil)
+                    Task { await store.checkForUpdates(manual: true) }
+                }
+        } action: {
+            if let job = store.jobs.first(where: { $0.subject == Store.arcaUpdateSubject && $0.isRunning }) {
+                Button("Show progress") { store.present(.output(job)) }.buttonStyle(SBButtonStyle(tone: .normal))
+            } else if let release {
+                switch route {
+                case .inPlace, .homebrew:
+                    Button("Update and reopen") { store.installArcaRelease(release) }
+                        .buttonStyle(SBButtonStyle(tone: .primary))
+                        .help(route == .inPlace
+                              ? "Downloads the release, checks its checksum, Developer ID signature and notarization, then reopens Arca. Containers keep running."
+                              : "Runs brew upgrade --cask \(AppUpdateRoute.caskName), then reopens Arca. Containers keep running.")
+                case .source, .manual:
+                    Button("Download") { NSWorkspace.shared.open(release.diskImage ?? release.page) }
+                        .buttonStyle(SBButtonStyle(tone: .primary))
+                }
+            }
+        }
+    }
+
+    private func releaseStatus(_ release: AppRelease?, route: AppUpdateRoute) -> String {
+        if let release {
+            let text = "\(release.version) is available."
+            switch route {
+            case .inPlace: return text + " Arca checks the download, replaces itself and reopens; containers keep running."
+            case .homebrew: return text + " Arca updates it with Homebrew and reopens; containers keep running."
+            case .manual(let reason): return text + " " + reason
+            case .source: return text
+            }
+        }
+        if let error = store.arcaCheckError { return error }
+        guard store.lastUpdateCheck != .distantPast else { return store.checkingUpdates ? "Checking…" : "Not checked yet" }
+        return store.checkingUpdates ? "Checking…" : "Up to date" + (Store.appUpdatesIncludePrereleases ? ", release candidates included" : "")
+    }
+
+    /// A build from a checkout: what `main` has that it lacks.
+    @ViewBuilder private var sourceCard: some View {
         let update = store.availableArcaUpdate
         UpdateRow(name: "Arca", version: arcaVersion, available: update != nil, status: arcaStatus) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 26, height: 26).accessibilityHidden(true)

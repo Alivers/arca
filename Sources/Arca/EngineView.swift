@@ -622,7 +622,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             SBFormSection(
                 title: "General",
-                footer: "Closing the window keeps Arca running: in the menu bar, or in the background with its Dock icon when it isn't shown there. ⌘Q quits, and can stop every container and the engine with it. The daily check asks GitHub, and Homebrew when Apple Container came from it; nothing installs until you choose Update."
+                footer: "Closing the window keeps Arca running: in the menu bar, or in the background with its Dock icon when it isn't shown there. ⌘Q quits, and can stop every container and the engine with it. The daily check asks GitHub, and Homebrew when Apple Container came from it; nothing installs until you choose Update, and a downloaded Arca must be signed by the same developer and pass Gatekeeper before it replaces this copy."
             ) {
                 HStack {
                     Text("Appearance").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)

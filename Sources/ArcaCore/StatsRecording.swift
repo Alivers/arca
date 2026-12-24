@@ -37,7 +37,7 @@ public enum StatsRecordings {
     /// JSON `StatsRecordingAck`, written by the app.
     public static let ackKey = "statsRecordingsAck"
     /// Distributed notification the CLI posts after changing `key`; its object is the token the ack repeats.
-    public static let notification = "dev.local.arca.statsRecordings"
+    public static let notification = "dev.aliver.arca.statsRecordings"
     /// Sample intervals `--record` takes; only those below the sampling interval set in Arca do anything (the
     /// interval is at most 10 s).
     public static let intervals = 1...9
