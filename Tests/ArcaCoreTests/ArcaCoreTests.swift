@@ -502,6 +502,73 @@ final class ArcaCoreTests {
         XCTAssertEqual(Command.quote("=ls"), "'=ls'")
         XCTAssertEqual(Command("/usr/local/bin/container", ["run", "--env", "A=hello world"]).display, "/usr/local/bin/container run --env 'A=hello world'")
     }
+    func testUpdateChecks() throws {
+        // The build's own record.
+        let sha = String(repeating: "0a1b2c3d", count: 5)
+        let info: [String: Any] = [SourceBuild.commitKey: sha, SourceBuild.folderKey: "/Users/dev/arca", SourceBuild.modifiedKey: true]
+        XCTAssertEqual(SourceBuild { info[$0] }, SourceBuild(commit: sha, folder: "/Users/dev/arca", modified: true))
+        XCTAssertEqual(SourceBuild { info[$0] }?.shortCommit, "0a1b2c3")
+        XCTAssertNil(SourceBuild { _ in nil })
+        XCTAssertNil(SourceBuild { $0 == SourceBuild.commitKey ? "main...evil" : info[$0] })
+
+        // GitHub's comparison: oldest commit first, only titles kept.
+        let answer = #"{"status":"ahead","ahead_by":2,"behind_by":0,"total_commits":2,"commits":[{"sha":"1","commit":{"message":"Older (#1)\n\nBody"}},{"sha":"2","commit":{"message":"Newer (#2)"}}]}"#
+        let update = try XCTUnwrap(SourceUpdate.parse(Data(answer.utf8), base: sha))
+        XCTAssertEqual(update, SourceUpdate(base: sha, count: 2, changes: ["Newer (#2)", "Older (#1)"], diverged: false))
+        XCTAssertEqual(update.summary, "2 new changes")
+        XCTAssertEqual(try JSONDecoder().decode(SourceUpdate.self, from: JSONEncoder().encode(update)), update)
+        XCTAssertEqual(SourceUpdate.compareAPI(base: sha).absoluteString, "https://api.github.com/repos/Alivers/arca/compare/\(sha)...main")
+        XCTAssertEqual(SourceUpdate.parse(Data(#"{"status":"identical","ahead_by":0,"behind_by":0,"commits":[]}"#.utf8), base: sha)?.count, 0)
+        XCTAssertEqual(SourceUpdate.parse(Data(#"{"status":"diverged","ahead_by":1,"behind_by":3,"commits":[]}"#.utf8), base: sha)?.diverged, true)
+        XCTAssertNil(SourceUpdate.parse(Data(#"{"message":"Not Found","status":"404"}"#.utf8), base: sha))
+
+        // The checkout: only a clean main.
+        func problem(_ status: String) -> String? { SourceCheckout(status: status).map { $0.problem ?? "none" } }
+        XCTAssertEqual(problem("## main...origin/main\n"), "none")
+        XCTAssertEqual(problem("## main...origin/main [behind 4]\n"), "none")
+        XCTAssertEqual(problem("## main\n"), "none")
+        XCTAssertTrue(problem("## main...origin/main\n M README.md\n")?.contains("uncommitted") == true)
+        XCTAssertTrue(problem("## claude/x.y...origin/claude/x.y\n")?.contains("is on claude/x.y") == true)
+        XCTAssertTrue(problem("## HEAD (no branch)\n")?.contains("no branch") == true)
+        XCTAssertNil(problem("fatal: not a git repository"))
+        let git = SourceCheckout.gitEnvironment(["PATH": "/bin", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "c"])
+        XCTAssertEqual(git["GIT_CONFIG_COUNT"], "3"); XCTAssertEqual(git["GIT_CONFIG_KEY_0"], "a.b"); XCTAssertEqual(git["PATH"], "/bin")
+        XCTAssertEqual(git["GIT_CONFIG_KEY_1"], "url.https://github.com/Alivers/arca.git.insteadOf")
+        XCTAssertEqual(git["GIT_CONFIG_VALUE_1"], "https://github.com/Alivers/arca.git")
+
+        // Apple Container, with Homebrew behind the release.
+        let latest = InstallerPackage(version: "1.10.0", url: URL(string: "https://github.com/apple/container/releases/download/1.10.0/c.pkg")!, size: 1)
+        XCTAssertEqual(EngineUpdateState.of(installed: nil, latest: latest, homebrew: nil), .unknown)
+        XCTAssertEqual(EngineUpdateState.of(installed: "1.8.0", latest: nil, homebrew: nil), .unknown)
+        XCTAssertEqual(EngineUpdateState.of(installed: "1.10.0", latest: latest, homebrew: "1.8.0"), .upToDate)
+        XCTAssertEqual(EngineUpdateState.of(installed: "1.8.0", latest: latest, homebrew: nil), .available(latest))
+        XCTAssertEqual(EngineUpdateState.of(installed: "1.8.0", latest: latest, homebrew: "1.10.0"), .available(latest))
+        XCTAssertEqual(EngineUpdateState.of(installed: "1.8.0", latest: latest, homebrew: "1.8.0"), .waitingForHomebrew(version: "1.10.0", homebrew: "1.8.0"))
+        var older = latest; older.version = "1.9.0"
+        XCTAssertEqual(EngineUpdateState.of(installed: "1.8.0", latest: latest, homebrew: "1.9.0"), .available(older))
+        XCTAssertEqual(HomebrewFormula.stable(Data(#"{"name":"container","full_name":"container","versions":{"stable":"1.8.0","head":"HEAD","bottle":true}}"#.utf8)), "1.8.0")
+        XCTAssertNil(HomebrewFormula.stable(Data(#"{"name":"other","versions":{"stable":"1.8.0"}}"#.utf8)))
+
+        // The builder follows the engine's [build] image.
+        let image = "ghcr.io/apple/container-builder-shim/builder:0.13.3"
+        XCTAssertEqual(BuilderImage.configured(properties: #"{"build":{"image":"\#(image)","debug":false}}"#), image)
+        XCTAssertNil(BuilderImage.configured(properties: #"{"build":{}}"#))
+        XCTAssertFalse(BuilderImage.isOutdated(BuilderStatus(image: image), configured: image))
+        XCTAssertTrue(BuilderImage.isOutdated(BuilderStatus(image: "ghcr.io/apple/container-builder-shim/builder:0.12.0"), configured: image))
+        XCTAssertFalse(BuilderImage.isOutdated(nil, configured: image)); XCTAssertFalse(BuilderImage.isOutdated(BuilderStatus(image: image), configured: nil))
+        XCTAssertEqual(BuilderImage.version(image), "0.13.3")
+        XCTAssertEqual(BuilderImage.version("localhost:5000/builder"), "latest")
+        XCTAssertEqual(BuilderImage.version("ghcr.io/x/builder@sha256:0123456789abcdef"), "0123456789ab")
+
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func due(check: TimeInterval, attempt: TimeInterval) -> Bool {
+            UpdateSchedule.isDue(now: now, lastCheck: now - check, lastAttempt: now - attempt)
+        }
+        XCTAssertTrue(UpdateSchedule.isDue(now: now, lastCheck: .distantPast, lastAttempt: .distantPast))
+        XCTAssertTrue(due(check: 90_000, attempt: 90_000)); XCTAssertFalse(due(check: 80_000, attempt: 80_000))
+        XCTAssertFalse(due(check: 90_000, attempt: 600)); XCTAssertTrue(due(check: -500, attempt: -500))
+    }
+
     func testInstallerPackageComesFromOfficialReleases() {
         func asset(_ owner: String, _ name: String, scheme: String = "https", size: Int = 1) -> String {
             #"{"name":"\#(name)","browser_download_url":"\#(scheme)://github.com/\#(owner)/container/releases/download/1.5.0/\#(name)","size":\#(size)}"#
@@ -566,6 +633,11 @@ final class ArcaCoreTests {
         if case .manual = AppUpdateRoute.of(distribution: "release", appPath: "/private/var/folders/x/AppTranslocation/ABC/d/Arca.app", exists: nothing, brew: nil, writable: everything) {} else { XCTFail("translocated copies update by hand") }
         if case .manual = AppUpdateRoute.of(distribution: "release", appPath: "/Applications/Arca.app", exists: nothing, brew: nil, writable: nothing) {} else { XCTFail("read-only folders update by hand") }
         if case .manual = AppUpdateRoute.of(distribution: "release", appPath: "/Applications/Arca.app", exists: everything, brew: nil, writable: everything) {} else { XCTFail("a cask without brew updates by hand") }
+        // An ad-hoc signed DMG checks releases but never replaces itself: there is no signature to check a download against.
+        XCTAssertTrue(AppUpdateRoute.isPackaged("unsigned")); XCTAssertTrue(AppUpdateRoute.isPackaged("release"))
+        XCTAssertFalse(AppUpdateRoute.isPackaged("source")); XCTAssertFalse(AppUpdateRoute.isPackaged(nil))
+        if case .manual = AppUpdateRoute.of(distribution: "unsigned", appPath: "/Applications/Arca.app", exists: nothing, brew: nil, writable: everything) {} else { XCTFail("unsigned copies update by hand") }
+        if case .manual = AppUpdateRoute.of(distribution: "unsigned", appPath: "/Applications/Arca.app", exists: everything, brew: "/opt/homebrew/bin/brew", writable: everything) {} else { XCTFail("unsigned copies update by hand") }
 
         // The zip is listed before it is unpacked: only Arca.app (and ditto's __MACOSX), no traversal, no links.
         let goodNames = "Arca.app/\nArca.app/Contents/\nArca.app/Contents/Info.plist\nArca.app/Contents/MacOS/Arca\n__MACOSX/Arca.app/._Contents\n"
@@ -633,6 +705,34 @@ final class ArcaCoreTests {
         do { _ = try await task.value; XCTFail("must cancel") }
         catch { XCTAssertTrue(error.localizedDescription.contains("canceled")) }
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+
+        // A script's own child ends with it when the command asks for that, also one in a process group of its own
+        // (`set -m`), as swift build starts its compilers.
+        #if canImport(Darwin)
+        let setups = ["", "set -m; "]
+        #else
+        let setups = [""]
+        #endif
+        for setup in setups {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("arca-child-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            var script = Command("/bin/bash", ["-c", setup + "sleep 20 & echo $! > \"$1\"; wait", "bash", file.path])
+            script.stopsChildren = true
+            let build = Task { [script] in try await Runner.checked(script) }
+            var child: pid_t?
+            for _ in 0..<100 where child == nil {
+                try await Task.sleep(for: .milliseconds(20))
+                child = (try? String(contentsOf: file, encoding: .utf8)).flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            }
+            let pid = try XCTUnwrap(child)
+            XCTAssertEqual(kill(pid, 0), 0)
+            if !setup.isEmpty { XCTAssertEqual(getpgid(pid), pid) }
+            build.cancel()
+            _ = try? await build.value
+            // Gone, or on Linux without an init process a zombie nobody reaps.
+            let state = (try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8)) ?? ""
+            XCTAssertTrue(kill(pid, 0) != 0 || state.contains(") Z "))
+        }
     }
     func testTopologyAgentContextJSON() {
         var pgDetails = ContainerDetails()
@@ -725,6 +825,10 @@ final class ArcaCoreTests {
         let statusJSON = #"{"client":{"version":"1.7.1"},"host":{"architecture":"arm64","cpus":14,"operatingSystem":"Version 27.2.1"},"paths":{"appRoot":"/app","installRoot":"/opt/homebrew/"},"resources":{"containersRunning":1,"containersTotal":2,"images":4},"server":{"version":"1.7.1"},"status":"running"}"#
         let status = try SystemStatusInfo.parse(statusJSON)
         XCTAssertEqual(status.serverVersion, "1.7.1"); XCTAssertEqual(status.hostCPUs, 14)
+        // What decides the engine start at launch: only an engine that isn't loaded counts as stopped (1.8.0 output).
+        XCTAssertFalse(status.isStopped)
+        XCTAssertTrue(try SystemStatusInfo.parse(#"{"status":"unregistered"}"#).isStopped)
+        XCTAssertFalse(try SystemStatusInfo.parse(#"{"status":"not running"}"#).isStopped)
 
         let netJSON = #"[{"configuration":{"labels":{"com.apple.container.resource.role":"builtin"},"mode":"nat","name":"default"},"id":"default","status":{"ipv4Gateway":"192.168.64.1","ipv4Subnet":"192.168.64.0/24"}}]"#
         let nets = try NetworkRecord.parseJSON(netJSON)
@@ -1284,6 +1388,25 @@ final class ArcaCoreTests {
         guard case .stack(let kept) = fixed.groups[1] else { fatalError("no stack") }
         XCTAssertTrue(fixed.opensByDefault(kept))
         XCTAssertFalse(kept.hasIssue)
+
+        // The builder isn't one of the user's containers: one line when it runs, none when stopped, a normal row with an issue.
+        func builder(_ state: String) -> ContainerRow {
+            var details = ContainerDetails()
+            details.labels = ["com.apple.container.resource.role": "builder"]
+            return ContainerRow(id: "buildkit", name: "buildkit", image: "", state: state, status: "", ports: "", details: details)
+        }
+        XCTAssertTrue(builder("running").isBuilder)
+        XCTAssertFalse(row("buildkit").isBuilder)
+        let building = MenuBarList(containers: [row("web"), builder("running")], issues: [])
+        XCTAssertEqual(building.builder?.id, "buildkit")
+        XCTAssertEqual(building.groups.map(\.id), ["container web"])
+        XCTAssertEqual(building.rowCount, 1)
+        let idle = MenuBarList(containers: [row("web"), builder("stopped")], issues: [])
+        XCTAssertNil(idle.builder)
+        XCTAssertTrue(idle.stopped.isEmpty)
+        let broken = MenuBarList(containers: [row("web"), builder("unknown")], issues: ["buildkit"])
+        XCTAssertNil(broken.builder)
+        XCTAssertEqual(broken.groups.map(\.id), ["container buildkit", "container web"])
 
         // Never past the screen's end, most of a large screen, nearly all of a small one.
         XCTAssertEqual(MenuBarList.panelHeight(visibleHeight: 1_400), 1_120)
@@ -3241,11 +3364,10 @@ final class ArcaCoreTests {
         XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rawCutoff(now: now)), 86_400)
         XCTAssertEqual(now.timeIntervalSince(StatsRetention.sevenDays.rollupCutoff(now: now)), 7 * 86_400)
         XCTAssertEqual(StatsRetention.pruneIntervalSeconds, 3_600)
-        XCTAssertFalse(StatsHistory.shouldSample(engineRunning: false, isActive: true, menuBarExtraEnabled: true, retention: .sevenDays))
-        XCTAssertTrue(StatsHistory.shouldSample(engineRunning: true, isActive: true, menuBarExtraEnabled: false, retention: .off))
-        XCTAssertTrue(StatsHistory.shouldSample(engineRunning: true, isActive: false, menuBarExtraEnabled: true, retention: .sevenDays))
-        XCTAssertFalse(StatsHistory.shouldSample(engineRunning: true, isActive: false, menuBarExtraEnabled: true, retention: .off))
-        XCTAssertFalse(StatsHistory.shouldSample(engineRunning: true, isActive: false, menuBarExtraEnabled: false, retention: .sevenDays))
+        XCTAssertFalse(StatsHistory.shouldSample(engineRunning: false, isActive: true, retention: .sevenDays))
+        XCTAssertTrue(StatsHistory.shouldSample(engineRunning: true, isActive: true, retention: .off))
+        XCTAssertTrue(StatsHistory.shouldSample(engineRunning: true, isActive: false, retention: .sevenDays))
+        XCTAssertFalse(StatsHistory.shouldSample(engineRunning: true, isActive: false, retention: .off))
 
         let runningCtr = ContainerRow(id: "web", name: "web", image: "nginx", state: "running", status: "", ports: "")
         let stoppedCtr = ContainerRow(id: "job", name: "job", image: "alpine", state: "stopped", status: "", ports: "")
@@ -5648,6 +5770,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try await suite.testShellQuoteRoundTrip()
         suite.testInstallerPackageComesFromOfficialReleases()
         suite.testArcaUpdatesComeFromOwnSignedReleases()
+        try suite.testUpdateChecks()
         try await suite.testTerminalScriptQuotesEveryPart()
         try await suite.testLargeStdoutAndStderrDoNotDeadlock()
         try await suite.testOutputStreamsWhileRunning()
@@ -5703,6 +5826,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testTerminalTextAndLogChanges()
         suite.testMenuBarListGroupsAndFolds()
         try await suite.testRunnerResultLimitAndPolling()
-        print("PASS: 77 checks — menu bar list grouping, native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Arca update versions / releases / routes, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, docker command translations (run, rm, logs, restart, inspect, prunes, volumes, networks, login, refusals) and docker ps / images / port listings and --format templates, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, arca stats --record, stats ticks and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (1 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 1 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time dev.local.arca and Harbor settings / stats folder / docker link migration, terminal text cleaning / log tail and append detection / line filter, command result limit and polling")
+        print("PASS: 78 checks — update checks (source build comparison, checkout state, Homebrew lag, builder image), menu bar list grouping, native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Arca update versions / releases / routes, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, docker command translations (run, rm, logs, restart, inspect, prunes, volumes, networks, login, refusals) and docker ps / images / port listings and --format templates, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, arca stats --record, stats ticks and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (1 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 1 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time dev.local.arca and Harbor settings / stats folder / docker link migration, terminal text cleaning / log tail and append detection / line filter, command result limit and polling")
     }
 }

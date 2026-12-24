@@ -10,6 +10,8 @@ public struct Command: Sendable {
     public var arguments: [String]
     public var directory: String?
     public var environment: [String: String]
+    /// Stopping the command also stops what it started, for scripts whose children would otherwise carry on alone.
+    public var stopsChildren = false
     public init(_ executable: String, _ arguments: [String], directory: String? = nil,
                 environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.executable = executable; self.arguments = arguments
@@ -53,7 +55,7 @@ public enum Runner {
     public static let outputLimit: UInt64 = 2 * 1024 * 1024
 
     // Separate temporary files drain both streams without pipe-buffer deadlocks.
-    // Commands run off the main thread; timeout/cancellation terminates this process only, and so does
+    // Commands run off the main thread; timeout/cancellation terminates this process only (unless `stopsChildren`), and so does
     // output beyond `outputLimit`, so a chatty command cannot fill the disk before it exits.
     // `onOutput` receives new complete lines about every 250 ms while the command runs, then the unterminated rest.
     // A stream the caller consumes as it arrives (followed logs, job output) can pass a larger `outputLimit`, and a
@@ -78,7 +80,20 @@ public enum Runner {
             process.standardOutput = out.writer; process.standardError = err.writer
             if let directory = command.directory { process.currentDirectoryURL = URL(fileURLWithPath: directory) }
             try process.run()
+            // Foundation starts every command as the leader of its own process group, which most children stay in.
+            let group = process.processIdentifier
+            let stopsGroup = command.stopsChildren && getpgid(group) == group
+            let aftermath = stopsGroup ? "" : " The backend task may still be running; refresh to check its state."
             func stop(_ reason: String) throws -> Never {
+                if stopsGroup {
+                    // swift build gives each compiler a group of its own, so those are found by parent, and before their
+                    // parent ends: afterwards nothing tells whose they were.
+                    let targets = [-group] + descendants(of: group).filter { getpgid($0) != group }
+                    for target in targets { kill(target, SIGTERM) }
+                    // They may need a moment; a group exists until its last process is gone.
+                    for _ in 0..<100 where targets.contains(where: { kill($0, 0) == 0 }) { usleep(50_000) }
+                    for target in targets { kill(target, SIGKILL) }
+                }
                 process.terminate()
                 for _ in 0..<10 where process.isRunning { usleep(50_000) }
                 if process.isRunning { kill(process.processIdentifier, SIGKILL) }
@@ -95,8 +110,8 @@ public enum Runner {
             let deadline = started.addingTimeInterval(timeout)
             var nextPublish = Date()
             while process.isRunning {
-                if Task.isCancelled { try stop("Operation canceled. The backend task may still be running; refresh to check its state.") }
-                if Date() > deadline { try stop("Command timed out (\(Int(timeout))s). The backend task may still be running; refresh to check its state.") }
+                if Task.isCancelled { try stop("Operation canceled.\(aftermath)") }
+                if Date() > deadline { try stop("Command timed out (\(Int(timeout))s).\(aftermath)") }
                 if try max(out.size(), err.size()) > outputLimit { try stop(tooLarge) }
                 if Date() >= nextPublish { try publish(final: false); nextPublish = Date().addingTimeInterval(0.25) }
                 try? await Task.sleep(for: pollInterval(elapsed: Date().timeIntervalSince(started), streaming: onOutput != nil))
@@ -119,6 +134,21 @@ public enum Runner {
         if elapsed < 0.25 { return .milliseconds(5) }
         if elapsed < 2 { return .milliseconds(20) }
         return .milliseconds(streaming ? 100 : 50)
+    }
+    /// Every process below `root`, whatever its process group. Empty on Linux, where only the checks run.
+    static func descendants(of root: pid_t) -> [pid_t] {
+        #if canImport(Darwin)
+        var found: [pid_t] = [], next = [root]
+        while let parent = next.popLast() {
+            var children = [pid_t](repeating: 0, count: 1024)
+            let count = Int(proc_listchildpids(parent, &children, Int32(children.count * MemoryLayout<pid_t>.stride)))
+            let new = children.prefix(max(0, count)).filter { $0 > 0 && !found.contains($0) }
+            found += new; next += new
+        }
+        return found
+        #else
+        return []
+        #endif
     }
     static func tooLargeMessage(_ limit: UInt64) -> String {
         let size = limit >= 1_048_576 ? "\(limit / 1_048_576) MB" : "\(limit / 1024) KB"

@@ -7,6 +7,7 @@ import ArcaCore
 struct MenuBarPanel: View {
     @Environment(Store.self) private var store
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
     @ViewState<MenuBarLiveModel> private var live = MenuBarLiveModel()
 
     var body: some View {
@@ -32,6 +33,10 @@ struct MenuBarPanel: View {
                 } else {
                     MenuBarEngineOff()
                 }
+                if let summary = store.updateSummary {
+                    MenuBarRule()
+                    MenuBarUpdateLine(summary: summary)
+                }
                 MenuBarRule()
                 MenuBarFooter()
             }
@@ -41,7 +46,10 @@ struct MenuBarPanel: View {
         // header and totals and drifted off the palette.
         .background(Color.sbWell)
         .background(MenuBarWindowReader { window in live.attach(to: window, store: store) })
-        .onAppear { store.onOpenMainWindow = { openWindow(id: "main") } }
+        .onAppear {
+            store.onOpenMainWindow = { openWindow(id: "main") }
+            store.onCloseMenuBarPanel = { dismiss() }
+        }
     }
 }
 
@@ -375,8 +383,7 @@ private struct MenuBarRule: View {
 /// under its backdrop; the gear reopens it right after).
 @MainActor private func showMainWindow(_ store: Store) {
     store.closeSettings()
-    store.onOpenMainWindow?()
-    NSApplication.shared.activate()
+    store.showMainWindow()
 }
 
 // MARK: - Header
@@ -432,7 +439,7 @@ private struct MenuBarHeader: View {
     NSApp.activate()
     let alert = NSAlert()
     alert.messageText = "Stop Apple Container?"
-    let running = store.containers.filter(\.running).map(\.name)
+    let running = store.containers.filter(\.running).map { $0.isBuilder ? "\($0.name) (builder)" : $0.name }
     alert.informativeText = running.isEmpty ? "No containers are running."
         : "These stop with it:\n" + running.prefix(8).joined(separator: "\n") + (running.count > 8 ? "\nand \(running.count - 8) more" : "")
     // Cancel first: it is the default (Return), and the neutral Stop button is never red, like the window's confirms.
@@ -619,6 +626,9 @@ private struct MenuBarContainers: View {
                     ForEach(list.stopped) { row in MenuBarContainerRow(container: row, stats: nil, rate: nil, compact: true) }
                 }
             }
+            if let builder = list.builder {
+                MenuBarContainerRow(container: builder, stats: live.stats[builder.id], rate: live.rates[builder.id], compact: true)
+            }
         }
         .padding(.bottom, 8)
         .sbAnimation(value: showStopped)
@@ -628,8 +638,8 @@ private struct MenuBarContainers: View {
     }
 
     private func summary(issues: Int) -> String {
-        let running = store.containers.count(where: \.running)
-        let stopped = store.containers.count - running
+        let running = store.runningContainersCount
+        let stopped = store.userContainers.count - running
         var parts = ["\(running) running"]
         if issues > 0 { parts.append(issues == 1 ? "1 issue" : "\(issues) issues") }
         if stopped > 0 { parts.append("\(stopped) stopped") }
@@ -781,6 +791,10 @@ private struct MenuBarContainerRow: View {
                     .foregroundStyle(container.running ? Color.sbInk : Color.sbInk2)
                     .lineLimit(1).truncationMode(.middle)
                     .help("\(container.name)\n\(secondLine(issue: nil))")
+                if container.isBuilder {
+                    Text("builder").font(SBFont.secondary).foregroundStyle(Color.sbInk2).fixedSize()
+                        .help("Runs container build. Not counted among your containers.")
+                }
                 if starting {
                     Text("starting").font(SBFont.secondary).foregroundStyle(Color.sbWarn).fixedSize()
                 }
@@ -935,6 +949,26 @@ private struct MenuBarDiskLine: View {
     }
 }
 
+/// Shown only while there is an update; opens the Updates sheet.
+private struct MenuBarUpdateLine: View {
+    @Environment(Store.self) private var store
+    let summary: String
+
+    var body: some View {
+        MenuBarRow {
+            showMainWindow(store)
+            store.present(.updates)
+        } content: { _ in
+            Image(systemName: "arrow.down.circle").foregroundStyle(Color.sbAccent).frame(width: 14)
+            Text(summary).font(SBFont.bodyMedium).foregroundStyle(Color.sbInk).lineLimit(1)
+            Spacer(minLength: 6)
+            Image(systemName: "chevron.right").font(SBFont.secondary).foregroundStyle(Color.sbInk3)
+        }
+        .help("Open Updates in Arca")
+        .padding(.vertical, 4)
+    }
+}
+
 private struct MenuBarFooter: View {
     @Environment(Store.self) private var store
 
@@ -953,7 +987,7 @@ private struct MenuBarFooter: View {
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                 .help("Settings")
                 .accessibilityLabel("Settings")
-            Button { NSApplication.shared.terminate(nil) } label: { Image(systemName: "power") }
+            Button { store.requestQuit() } label: { Image(systemName: "power") }
                 .buttonStyle(SBButtonStyle(tone: .ghost, compact: true))
                 .help("Quit Arca")
                 .accessibilityLabel("Quit Arca")

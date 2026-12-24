@@ -24,7 +24,7 @@ struct NativeRequest: Identifiable {
 enum SheetRoute: Identifiable {
     case run(RunOptions), pull, operation(NativeRequest), output(Job)
     case build(BuildOptions), tag(ImageRow), createNetwork, createVolume
-    case commit(ContainerRow), createCluster, catalog, engine
+    case commit(ContainerRow), createCluster, catalog, engine, updates
 
     var id: String {
         switch self {
@@ -40,13 +40,14 @@ enum SheetRoute: Identifiable {
         case .createCluster: "cluster"
         case .catalog: "catalog"
         case .engine: "engine"
+        case .updates: "updates"
         }
     }
 
     /// Form sheets with user input disable interactive dismissal so Escape or outside clicks never discard edits.
     var dismissesOnBackdropTap: Bool {
         switch self {
-        case .output, .catalog, .engine: true
+        case .output, .catalog, .engine, .updates: true
         case .run, .pull, .operation, .build, .tag, .createNetwork, .createVolume, .commit, .createCluster: false
         }
     }
@@ -64,7 +65,14 @@ struct ConfirmationRequest: Identifiable {
     let commands: [String]
     let confirmTitle: String
     let destructive: Bool
+    /// A second, milder way to go on, shown before Cancel.
+    var alternate: Alternate? = nil
     let action: @MainActor () -> Void
+
+    struct Alternate {
+        let title: String
+        let action: @MainActor () -> Void
+    }
 }
 
 /// A titled run of affected items in a confirmation (the title is left out when the dialog has one group).
@@ -239,14 +247,20 @@ enum Preference {
     static let notifications = "notifyWhenInactive"
     static let updateCheck = "checkForUpdates"
     static let collapseClustersAtLaunch = "collapseClustersAtLaunch"
+    /// Start a stopped engine once, when Arca opens (on by default).
+    static let startEngineAtLaunch = "startEngineAtLaunch"
+    /// Set by an Arca update while the engine is stopped: a launch before this date leaves it stopped.
+    static let keepEngineStoppedUntil = "keepEngineStoppedUntil"
     static let lastUpdateCheck = "lastUpdateCheck"
     static let latestRelease = "latestRelease"
-    /// Arca's own update check (Developer ID builds only), whether it offers release candidates (default: when
-    /// running one), the version "Skip this version" skipped, and the last check.
-    static let appUpdateCheck = "checkForArcaUpdates"
+    /// The Apple Container version Homebrew offered at the last check.
+    static let homebrewOffer = "homebrewOffer"
+    /// JSON `SourceUpdate`: what `main` had that this build lacks at the last check.
+    static let arcaUpdate = "arcaUpdate"
+    /// JSON `AppRelease`: the newer Arca release the last check found, for a packaged (DMG or Homebrew) copy.
+    static let arcaRelease = "arcaRelease"
+    /// Whether a packaged copy is offered release candidates (default: when running one).
     static let appUpdatePrereleases = "arcaUpdatesIncludePrereleases"
-    static let appUpdateSkipped = "arcaUpdateSkippedVersion"
-    static let lastAppUpdateCheck = "lastArcaUpdateCheck"
     static let lastVisit = "lastVisitDate"
     static let buildFolder = "buildFolder"
     static let recentBuilds = "recentBuilds"
@@ -405,11 +419,31 @@ struct SlowRefreshScope: OptionSet {
     var unsupportedVersion: String? { installedVersion.flatMap { ReleaseVersion.isSupported($0) ? nil : $0 } }
     var latestRelease: InstallerPackage? = UserDefaults.standard.data(forKey: Preference.latestRelease)
         .flatMap { try? JSONDecoder().decode(InstallerPackage.self, from: $0) }
-    /// A newer Arca release, if the last check of Alivers/arca's releases found one (`AppUpdater.swift`).
-    var appUpdate: AppRelease?
-    var appUpdateChecking = false
-    @ObservationIgnored var appUpdatePrompted: Set<String> = []
-    @ObservationIgnored var lastAppUpdateCheck = UserDefaults.standard.object(forKey: Preference.lastAppUpdateCheck) as? Date ?? .distantPast
+
+    // MARK: Updates (`AppUpdates.swift`)
+    /// Mirrors `Preference.updateCheck`, so the update dot follows the switch at once.
+    var updateCheckEnabled = Preference.enabled(Preference.updateCheck)
+    var homebrewOffer: String? = UserDefaults.standard.string(forKey: Preference.homebrewOffer)
+    /// The commit this copy was built from; nil for a build that doesn't say.
+    var arcaBuild = SourceBuild { Bundle.main.object(forInfoDictionaryKey: $0) }
+    var arcaUpdate: SourceUpdate? = UserDefaults.standard.data(forKey: Preference.arcaUpdate)
+        .flatMap { try? JSONDecoder().decode(SourceUpdate.self, from: $0) }
+    /// For a packaged copy (`AppInfo.isPackaged`): the newer release the last check of GitHub's releases found.
+    var arcaRelease: AppRelease? = UserDefaults.standard.data(forKey: Preference.arcaRelease)
+        .flatMap { try? JSONDecoder().decode(AppRelease.self, from: $0) }
+    /// Why Arca can't update the folder it was built in; nil when it can.
+    var arcaUpdateProblem: String?
+    var checkingUpdates = false
+    /// What went wrong at the last check, for the Updates sheet.
+    var engineCheckError: String?
+    /// Homebrew installed this Apple Container and didn't say which version it offers.
+    var homebrewSilent = false
+    var arcaCheckError: String?
+    /// The last check that got every answer.
+    var lastUpdateCheck = UserDefaults.standard.object(forKey: Preference.lastUpdateCheck) as? Date ?? .distantPast
+    @ObservationIgnored var lastUpdateAttempt = Date.distantPast
+    /// `[build] image` as the running engine reads it: the BuildKit image new builders get.
+    var configuredBuilderImage: String?
 
     // MARK: Jobs, Changes & Notifications
     private(set) var jobs: [Job] = []
@@ -533,13 +567,9 @@ struct SlowRefreshScope: OptionSet {
     /// Shows Settings in the main window (opening the window first if it is closed), closing the toolbar popovers
     /// and the ⌘K list so only one floating surface is up.
     func openSettings() {
-        onOpenMainWindow?()
-        if let window = mainWindow {
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
-            // Keys must not keep going to a field under the backdrop (the toolbar search, the Deck's Exec line).
-            window.makeFirstResponder(nil)
-        }
+        showMainWindow()
+        // Keys must not keep going to a field under the backdrop (the toolbar search, the Deck's Exec line).
+        mainWindow?.makeFirstResponder(nil)
         hostPopoverOpen = false
         legendPopoverOpen = false
         commandStartersOpen = false
@@ -597,10 +627,11 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var skippedAuxiliaryInBackground = false
     @ObservationIgnored private var refreshQueued = false
     @ObservationIgnored private var seededInitialSelection = false
+    /// Until the first engine read of this launch; an engine that stops later is never started on its own.
+    @ObservationIgnored private var isFirstEngineRead = true
     @ObservationIgnored var versionPath = ""
     /// The Switchboard window (set by `RootView`); Find only acts while it or one of its sheets is key.
     @ObservationIgnored weak var mainWindow: NSWindow?
-    @ObservationIgnored var lastUpdateCheck = UserDefaults.standard.object(forKey: Preference.lastUpdateCheck) as? Date ?? .distantPast
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var toastToken = 0
     @ObservationIgnored private let statsDatabase: StatsDatabase?
@@ -616,6 +647,11 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var xpcExitWaiter: XPCExitWaiter?
     @ObservationIgnored private var notificationRouter: AlertNotificationRouter?
     @ObservationIgnored var onOpenMainWindow: (@MainActor () -> Void)?
+    @ObservationIgnored var onCloseMenuBarPanel: (@MainActor () -> Void)?
+    /// Set once the user chose to stop everything and quit, until Arca exits or the engine fails to stop.
+    @ObservationIgnored var stoppingToQuit = false
+    /// Set while the quit question is being prepared or its alert is up.
+    @ObservationIgnored var askingToQuit = false
 
     // Memoization caches for derived Switchboard state (all inputs are read before lookup so Observation tracks them).
     @ObservationIgnored private var volumeSummariesMemo = ValueMemo<VolumeSummariesKey, [SwitchboardVolumeSummary]>()
@@ -807,12 +843,14 @@ struct SlowRefreshScope: OptionSet {
         if SnapshotMode.isSampleMode {
             applySnapshotSample(SnapshotSampleData.makePayload())
         } else {
-            let router = AlertNotificationRouter { [weak self] containerID in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.openContainerStatsFromNotification(containerID: containerID)
+            let router = AlertNotificationRouter(
+                onOpenContainerStats: { [weak self] containerID in
+                    Task { @MainActor [weak self] in self?.openContainerStatsFromNotification(containerID: containerID) }
+                },
+                onOpenArca: { [weak self] in
+                    Task { @MainActor [weak self] in self?.showMainWindow() }
                 }
-            }
+            )
             if !PerfMode.isEnabled { router.installIfBundled() }
             notificationRouter = router
 
@@ -841,6 +879,8 @@ struct SlowRefreshScope: OptionSet {
         guard SnapshotMode.isSampleMode else { return }
         engine = .running
         installedVersion = sample.installedVersion
+        // Not what this Mac's own checks found.
+        latestRelease = nil; homebrewOffer = nil; arcaUpdate = nil; arcaRelease = nil; arcaBuild = nil; configuredBuilderImage = nil
         systemStatus = sample.systemStatus
         containers = sample.containers
         images = sample.images
@@ -1116,7 +1156,10 @@ struct SlowRefreshScope: OptionSet {
 
     var totalClusterNodes: Int { clusters.reduce(0) { $0 + $1.nodes.count } }
     var runningClusterNodes: Int { clusters.reduce(0) { $0 + $1.runningNodes } }
-    var runningContainersCount: Int { containers.filter(\.running).count }
+    /// The user's own containers. The builder isn't one: `container build` starts it, and it has its own line.
+    var userContainers: [ContainerRow] { containers.filter { !$0.isBuilder } }
+    var builderContainer: ContainerRow? { containers.first(where: \.isBuilder) }
+    var runningContainersCount: Int { containers.count { $0.running && !$0.isBuilder } }
     var runningMachinesCount: Int { machines.filter(\.running).count }
 
     /// All network groups in Column 01: configured networks plus any network referenced by containers.
@@ -1300,7 +1343,7 @@ struct SlowRefreshScope: OptionSet {
         case .dns: .dns
         case .registry: .registry
         case .network: .network
-        case .container: .container
+        case .container(let id): builderContainer?.id == id ? .builder : .container
         case .cluster: .cluster
         case .clusterNode: .node
         case .machine: .machine
@@ -1588,13 +1631,12 @@ struct SlowRefreshScope: OptionSet {
             let forceInitial = !initialRefreshCompleted
             if forceInitial || NSApplication.shared.isActive {
                 await refresh(includeSlowDue: true)
-                if !PerfMode.isEnabled {
-                    Task { await checkForUpdate() }
-                    Task { await checkForAppUpdate(manual: false) }
-                }
-            } else if Preference.enabled(Preference.menuBarExtra), Date().timeIntervalSince(lastBackgroundRead) >= 30 {
+                Task { await checkForUpdates() }
+            } else if Date().timeIntervalSince(lastBackgroundRead) >= 30 {
                 lastBackgroundRead = Date()
                 await refresh(backgroundOnly: true)
+                // Also with the window closed: the menu bar panel shows what it finds.
+                Task { await checkForUpdates() }
             }
             try? await Task.sleep(for: .seconds(6))
         }
@@ -1623,6 +1665,8 @@ struct SlowRefreshScope: OptionSet {
     }
 
     private func readNativeState(tier: SwitchboardPollTier, includeSlowDue: Bool) async {
+        let isFirstRead = isFirstEngineRead
+        isFirstEngineRead = false
         if !FileManager.default.isExecutableFile(atPath: config.container), let found = RuntimeConfig.locate("container") { adoptCLI(found) }
         let snapshot = config
         guard FileManager.default.isExecutableFile(atPath: snapshot.container) else {
@@ -1636,7 +1680,10 @@ struct SlowRefreshScope: OptionSet {
             output = try await Runner.checked(list, timeout: 10)
         } catch {
             guard engine.isRunning, !Task.isCancelled else {
+                // Decided before the stopped state shows, so the window goes straight to "starting".
+                let starts = isFirstRead ? await startsEngineAtLaunch(snapshot) : false
                 apply(.stopped(error.localizedDescription), snapshot)
+                if starts, config == snapshot { startEngine() }
                 return
             }
             try? await Task.sleep(for: .seconds(1))
@@ -1685,6 +1732,20 @@ struct SlowRefreshScope: OptionSet {
         if !dueScope.isEmpty {
             await refreshSlow(dueScope, snapshot: snapshot)
         }
+    }
+
+    /// Whether opening Arca should start the engine: the setting is on and the engine really is stopped. A container list
+    /// that failed for another reason, such as a slow engine, starts nothing. The snapshot and perf hooks never start it.
+    private func startsEngineAtLaunch(_ snapshot: RuntimeConfig) async -> Bool {
+        // Reopened by its own update: the engine stays as it was.
+        let keepStopped = UserDefaults.standard.object(forKey: Preference.keepEngineStoppedUntil) as? Date
+        UserDefaults.standard.removeObject(forKey: Preference.keepEngineStoppedUntil)
+        if let keepStopped, Date() < keepStopped { return false }
+        guard Preference.enabled(Preference.startEngineAtLaunch), SnapshotMode.outputDirectory == nil, !PerfMode.isEnabled,
+              // Exits with 1 when the engine is stopped, and still prints the JSON.
+              let result = try? await Runner.run(snapshot.nativeCommand(["system", "status", "--format", "json"]), timeout: 15),
+              let status = try? SystemStatusInfo.parse(result.output) else { return false }
+        return status.isStopped && !Task.isCancelled
     }
 
     private func apply(_ state: EngineState, _ snapshot: RuntimeConfig, containers rows: [ContainerRow] = [],
@@ -1783,11 +1844,11 @@ struct SlowRefreshScope: OptionSet {
         if let faulted = containers.first(where: { SwitchboardFault.isFaultedState($0.state) }) {
             tabs.append(.container(faulted.id))
         }
-        for c in containers.filter(\.running).prefix(3) {
+        for c in userContainers.filter(\.running).prefix(3) {
             let id = SwitchboardResourceID.container(c.id)
             if !tabs.contains(id) { tabs.append(id) }
         }
-        if tabs.isEmpty, let first = containers.first {
+        if tabs.isEmpty, let first = userContainers.first {
             tabs.append(.container(first.id))
         }
         for clu in clusters where clu.state == .degraded {
@@ -1878,7 +1939,6 @@ struct SlowRefreshScope: OptionSet {
         let sampling = StatsHistory.shouldSample(
             engineRunning: engine.isRunning,
             isActive: isActive,
-            menuBarExtraEnabled: Preference.enabled(Preference.menuBarExtra),
             retention: statsRetention
         ) && !StatsHistory.targetIDs(containers: containers, clusters: clusters, includeClusterNodes: isActive).isEmpty
         return StatsHistory.sampleInterval(
@@ -1894,7 +1954,6 @@ struct SlowRefreshScope: OptionSet {
         guard StatsHistory.shouldSample(
             engineRunning: engine.isRunning,
             isActive: isActive,
-            menuBarExtraEnabled: Preference.enabled(Preference.menuBarExtra),
             retention: statsRetention
         ) else { return }
 
@@ -1935,22 +1994,22 @@ struct SlowRefreshScope: OptionSet {
         return try? await statsSource.readStats(ids: ids, consumer: .menuBar)
     }
 
-    /// Prevents App Nap from coalescing the 1 s background stats timer while Arca is inactive with the menu bar extra
-    /// shown, retention enabled, and at least one container running; allows idle system and display sleep.
+    /// Prevents App Nap from coalescing the 1 s background stats timer while Arca is inactive with
+    /// retention enabled and at least one container running; allows idle system and display sleep.
     func updateBackgroundStatsActivity(isActive: Bool? = nil) {
         guard !SnapshotMode.isSampleMode else { return }
         let appActive = isActive ?? NSApplication.shared.isActive
         let shouldHold = !appActive
             && engine.isRunning
             && statsRetention.isEnabled
-            && ((Preference.enabled(Preference.menuBarExtra) && containers.contains(where: \.running))
+            && (containers.contains(where: \.running)
                 || !StatsRecordings.intervals(statsRecordings, now: Date(), below: Preference.statsSampleInterval).isEmpty)
 
         if shouldHold {
             if backgroundStatsActivity == nil {
                 backgroundStatsActivity = ProcessInfo.processInfo.beginActivity(
                     options: [.userInitiatedAllowingIdleSystemSleep],
-                    reason: "Sample container stats history every second in menu-bar background mode"
+                    reason: "Sample container stats history every second in the background"
                 )
             }
         } else {
@@ -2181,12 +2240,7 @@ struct SlowRefreshScope: OptionSet {
         confirmation = nil
         settingsOpen = false
         focus(.container(containerID), subTab: .stats, forceTrace: true)
-        onOpenMainWindow?()
-        if let window = mainWindow {
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
-        }
-        NSApplication.shared.activate()
+        showMainWindow()
     }
 
     // MARK: Persistent Stats Events & Per-Network Traffic Queries
@@ -2468,6 +2522,20 @@ struct SlowRefreshScope: OptionSet {
         Task { await refreshSlow(due) }
     }
 
+    /// Containers, clusters and Linux machines as they are now, for the quit question while Arca is in the background.
+    /// A read that fails or takes over 3 s keeps the last known list.
+    func readWhatStopsWithEngine() async {
+        guard !SnapshotMode.isSampleMode else { return }
+        let snapshot = config
+        async let list: Void = refresh(backgroundOnly: true)
+        async let clusterJSON = try? read(["cluster", "list", "--format", "json"], timeout: 3)
+        async let machineJSON = try? read(["machine", "list", "--format", "json"], timeout: 3)
+        let (_, cluJSON, vmJSON) = await (list, clusterJSON, machineJSON)
+        guard config == snapshot, engine.isRunning else { return }
+        if let cluJSON, let parsed = try? NativeParser.clusters(cluJSON), clusters != parsed { clusters = parsed }
+        if let vmJSON, let parsed = try? MachineRecord.parseJSON(vmJSON), machines != parsed { machines = parsed }
+    }
+
     /// Slow 45 s / on-demand reads: `system df`, `system status`, registries, DNS, properties, builder, Linux machines,
     /// and `cluster list --nodes` for per-node CPU and memory (kept between reads; the 6 s pass reads only the JSON list).
     func refreshSlow(_ scope: SlowRefreshScope, snapshot: RuntimeConfig? = nil) async {
@@ -2534,6 +2602,8 @@ struct SlowRefreshScope: OptionSet {
             if dnsDefaults != parsed { dnsDefaults = parsed }
             let debug = BuilderDebugDefault.inUse(properties: propJSON)
             if builderDebugDefault != debug { builderDebugDefault = debug }
+            let image = BuilderImage.configured(properties: propJSON)
+            if configuredBuilderImage != image { configuredBuilderImage = image }
             let resources = ContainerResourceDefaults.inUse(properties: propJSON)
             if containerResourceDefaults != resources { containerResourceDefaults = resources }
         }
@@ -2848,6 +2918,7 @@ struct SlowRefreshScope: OptionSet {
         if case .engine = route {
             refreshSlowOnDemand([.host, .df])
         }
+        if case .updates = route { refreshSlowOnDemand(.host) }
     }
 
     func dismissSheet() {
@@ -2855,14 +2926,15 @@ struct SlowRefreshScope: OptionSet {
     }
 
     func confirm(title: String, message: String = "", items: [ConfirmItem] = [], groups: [ConfirmGroup] = [],
-                 commands: [String] = [], confirmTitle: String, destructive: Bool = true, action: @escaping @MainActor () -> Void) {
+                 commands: [String] = [], confirmTitle: String, destructive: Bool = true,
+                 alternate: ConfirmationRequest.Alternate? = nil, action: @escaping @MainActor () -> Void) {
         hostPopoverOpen = false
         legendPopoverOpen = false
         commandStartersOpen = false
         commandSelectedIndex = nil
         let allGroups = (items.isEmpty ? [] : [ConfirmGroup(nil, items)]) + groups.filter { !$0.items.isEmpty }
         confirmation = ConfirmationRequest(title: title, message: message, groups: allGroups, commands: commands,
-                                           confirmTitle: confirmTitle, destructive: destructive, action: action)
+                                           confirmTitle: confirmTitle, destructive: destructive, alternate: alternate, action: action)
     }
 
     func dismissConfirmation() {
@@ -2879,9 +2951,10 @@ struct SlowRefreshScope: OptionSet {
     func startEngine() {
         perform("Start engine", command: config.nativeCommand(["system", "start", "--enable-kernel-install"]), subject: "engine", timeout: 600, target: .engine)
     }
-    func stopEngine() {
+    @discardableResult
+    func stopEngine() -> Job? {
         alertEngine.markArcaIssuedStops(containerIDs: containers.map(\.id))
-        perform("Stop engine", command: config.nativeCommand(["system", "stop"]), subject: "engine", timeout: 300, target: .engine)
+        return perform("Stop engine", command: config.nativeCommand(["system", "stop"]), subject: "engine", timeout: 300, target: .engine)
     }
     func restartEngine() {
         alertEngine.markArcaIssuedStops(containerIDs: containers.map(\.id))

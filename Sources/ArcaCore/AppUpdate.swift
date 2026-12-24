@@ -130,8 +130,15 @@ public enum AppUpdateRoute: Equatable, Sendable {
     /// A signed release in a folder Arca can't replace it in (a translocated or read-only copy).
     case manual(reason: String)
 
-    /// Info.plist's `ArcaDistribution`: `release` for builds `scripts/release.sh` signs with a Developer ID.
+    /// Info.plist's `ArcaDistribution`: `release` for builds signed with a Developer ID, `unsigned` for the ad-hoc
+    /// signed DMG of `scripts/release.sh --unsigned`, `source` for everything else.
     public static let distributionKey = "ArcaDistribution"
+    public static let releaseDistribution = "release"
+    public static let unsignedDistribution = "unsigned"
+    /// Installed from a release download rather than built from a checkout, so updates come from GitHub releases.
+    public static func isPackaged(_ distribution: String?) -> Bool {
+        distribution == releaseDistribution || distribution == unsignedDistribution
+    }
     /// Info.plist's full version (`1.0.0-rc.1`); `CFBundleShortVersionString` only holds `1.0.0`.
     public static let versionKey = "ArcaVersion"
     /// The cask, qualified with this project's tap so another `arca` cask can't be meant.
@@ -147,7 +154,11 @@ public enum AppUpdateRoute: Equatable, Sendable {
     ///   - writable: whether a folder is writable.
     public static func of(distribution: String?, appPath: String, exists: (String) -> Bool, brew: String?,
                           writable: (String) -> Bool) -> AppUpdateRoute {
-        guard distribution == "release" else { return .source }
+        guard isPackaged(distribution) else { return .source }
+        // Without a Developer ID there is nothing to check a download against, so Arca never replaces itself with one.
+        guard distribution == releaseDistribution else {
+            return .manual(reason: "This copy isn't signed with a Developer ID, so Arca can't verify a download before it replaces itself. Download the new version from the release page.")
+        }
         if appPath.contains("/AppTranslocation/") {
             return .manual(reason: "macOS runs this copy of Arca from a temporary location. Move Arca to Applications, open it from there, and check again.")
         }

@@ -3,15 +3,18 @@ import AppKit
 import UserNotifications
 import ArcaCore
 
-/// Routes macOS UserNotification taps for resource alerts directly to the container's Stats tab in Arca.
+/// Routes macOS UserNotification taps: a resource alert opens the container's Stats tab, any other notification (a
+/// finished job) the main window, which may be closed while Arca keeps running.
 final class AlertNotificationRouter: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let containerIDUserInfoKey = "arca.alert.containerID"
     static let targetTabUserInfoKey = "arca.alert.tab"
 
     private let onOpenContainerStats: @Sendable (String) -> Void
+    private let onOpenArca: @Sendable () -> Void
 
-    init(onOpenContainerStats: @escaping @Sendable (String) -> Void) {
+    init(onOpenContainerStats: @escaping @Sendable (String) -> Void, onOpenArca: @escaping @Sendable () -> Void) {
         self.onOpenContainerStats = onOpenContainerStats
+        self.onOpenArca = onOpenArca
         super.init()
     }
 
@@ -41,6 +44,8 @@ final class AlertNotificationRouter: NSObject, UNUserNotificationCenterDelegate,
         let userInfo = response.notification.request.content.userInfo
         if let containerID = userInfo[Self.containerIDUserInfoKey] as? String, !containerID.isEmpty {
             onOpenContainerStats(containerID)
+        } else if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            onOpenArca()
         }
         completionHandler()
     }

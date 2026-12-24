@@ -1484,7 +1484,7 @@ private struct DeckOverviewPane: View {
                 .init(key: "kind", value: "BLD (BuildKit)"),
                 .init(key: "state", value: bState, valueColor: b?.running == true ? .sbOk : .sbInk2),
                 .init(key: "resources", value: b.map { "\($0.cpus) CPU · \($0.memoryLabel)" } ?? "—"),
-                .init(key: "image", value: b?.image ?? "—", valueColor: .sbInk2),
+                .init(key: "image", value: (b?.image ?? "—") + (store.builderOutdated ? " · the engine now uses \(BuilderImage.version(store.configuredBuilderImage ?? ""))" : ""), valueColor: .sbInk2),
                 b?.running == true && b?.debug == true
                     ? .init(key: "debug", value: "on · pprof \(b?.ip ?? ""):10000 · BuildKit :10001 · no auth", valueColor: .sbWarn)
                     : .init(key: "debug", value: store.builderDebugDefault ? "on at next start ([build] debug)" : "off", valueColor: .sbInk2)

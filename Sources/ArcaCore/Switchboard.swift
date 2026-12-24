@@ -90,6 +90,10 @@ public struct SystemStatusInfo: Equatable, Sendable {
         self.containersRunning = containersRunning; self.containersTotal = containersTotal; self.imagesTotal = imagesTotal
     }
 
+    /// The engine's service is not loaded, as after `container system stop` or a restart of the Mac. `not running` is
+    /// another case: loaded but not answering, which `container system start` does not repair.
+    public var isStopped: Bool { status == "unregistered" }
+
     public static func parse(_ json: String) throws -> SystemStatusInfo {
         guard let root = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
             throw ArcaError.message("Unrecognized system status JSON.")
@@ -867,16 +871,14 @@ public struct SwitchboardImageCatalog: Equatable, Sendable {
         for img in images {
             let matching = containers.filter { ImageReference.sameImage($0.image, img.reference) }
             let builderCtrs = matching.filter { ctr in
-                ctr.details?.labels["com.apple.container.resource.role"] == "builder"
-                    || (builder.map { ctr.id == $0.id } ?? false)
+                ctr.isBuilder || (builder.map { ctr.id == $0.id } ?? false)
             }
             let isBuilderImg = (builder.map { !$0.image.isEmpty && ImageReference.sameImage($0.image, img.reference) } ?? false)
                 || !builderCtrs.isEmpty
             let isBuilderRunning = (builder?.running ?? false) || builderCtrs.contains(where: \.running)
             let userContainers = matching
                 .filter { ctr in
-                    !(isBuilderImg && (ctr.details?.labels["com.apple.container.resource.role"] == "builder"
-                        || (builder.map { ctr.id == $0.id } ?? false)))
+                    !(isBuilderImg && (ctr.isBuilder || (builder.map { ctr.id == $0.id } ?? false)))
                 }
                 .map { ContainerUser(name: $0.name, state: $0.state) }
             let isClusterImg = !clusters.isEmpty && img.repository.lowercased().contains("kindest/node")
@@ -1984,7 +1986,7 @@ public struct SwitchboardDaemonState: Equatable, Sendable {
 
 /// Polling tier defining the exact read-only `container` CLI commands executed per refresh mode.
 public enum SwitchboardPollTier: Equatable, Sendable {
-    /// Window inactive with menu bar extra enabled (every 30 s): engine reachability and container list only.
+    /// Arca in the background, with or without the menu bar icon (every 30 s): engine reachability and container list only.
     case backgroundMenuBar
     /// Window active (every 6 s): fast runtime resources shown across Switchboard columns (excluding stats).
     case activeFast

@@ -688,7 +688,7 @@ private struct HostEnginePill: View {
         @Bindable var bindable = store
         let open = store.hostPopoverOpen
         let version = store.installedVersion ?? (store.engine.isRunning ? "\(ReleaseVersion.minimumSupported)+" : "off")
-        let update = store.availableUpdate != nil
+        let update = store.updateSummary != nil
         let spokenParts: [String?] = [
             "This Mac and engine, Apple Container \(version)",
             Self.spoken(store.statusKind(for: .engine)).map { "engine \($0)" },
@@ -787,13 +787,13 @@ struct HostFabricPopover: View {
                     .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
             }
 
-            if let update = store.availableUpdate {
+            if let summary = store.updateSummary {
                 HStack(spacing: 8) {
-                    Text("Apple Container \(update.version) available")
+                    Text(summary)
                         .font(SBFont.secondaryMedium)
                         .foregroundStyle(Color.sbAccent)
                     Spacer()
-                    Button("View") { store.present(.engine) }
+                    Button("View") { store.present(.updates) }
                         .buttonStyle(SBButtonStyle(tone: .primary, compact: true))
                 }
                 .padding(.horizontal, 8).padding(.vertical, 6)
@@ -834,7 +834,9 @@ struct HostFabricPopover: View {
                 status: store.statusKind(for: .builder),
                 name: store.builderStatus?.id ?? "builder",
                 code: "BLD",
-                sub: store.engine.isRunning ? (store.builderStatus?.summary ?? "BuildKit · not started") : "BuildKit · engine stopped"
+                sub: store.engine.isRunning
+                    ? (store.builderStatus?.summary ?? "BuildKit · not started") + (store.builderOutdated ? " · older image" : "")
+                    : "BuildKit · engine stopped"
             ) {
                 Button(builderBusy ? "Working…" : (bldRunning ? "Stop" : "Start")) {
                     bldRunning ? store.stopBuilder() : store.startBuilder()
@@ -1352,7 +1354,7 @@ enum CommandDropdownSearch {
 
     @MainActor
     static func starters(for store: Store) -> [(phrase: String, cli: String)] {
-        let firstCtr = store.containers.first?.name ?? "web"
+        let firstCtr = store.userContainers.first?.name ?? "web"
         return [
             ("run nginx on 8080:80", "container run --detach --name nginx-8080 --publish 8080:80 nginx"),
             ("logs \(firstCtr)", "container logs -f \(firstCtr)"),
@@ -1457,7 +1459,7 @@ enum CommandDropdownSearch {
                 let bad = store.containerIssueText(c) != nil
                 hits.append(ResourceHit(
                     id: .container(c.id),
-                    icon: .container,
+                    icon: c.isBuilder ? .builder : .container,
                     name: c.name,
                     meta: store.liveMetrics[c.id]?.compactLabel ?? c.state,
                     isBad: bad,

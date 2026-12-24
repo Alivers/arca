@@ -10,16 +10,32 @@
 #   ARCA_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" \
 #   ARCA_NOTARY_PROFILE=arca-notary bash scripts/release.sh
 # (create the profile once with `xcrun notarytool store-credentials arca-notary --apple-id … --team-id …`).
+#
+# `bash scripts/release.sh --unsigned` needs neither: it makes the zip, the DMG and SHA256SUMS of an ad-hoc signed
+# build in dist/<version>-unsigned/, with no name in any signature and no cask (Homebrew wants signed apps).
+# Gatekeeper blocks such a download until it is allowed in System Settings → Privacy & Security, and the app checks
+# GitHub's releases but never replaces itself (ArcaDistribution is `unsigned`).
 set -euo pipefail
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_dir"
 version="$(tr -d '[:space:]' < VERSION)"
-identity="${ARCA_SIGN_IDENTITY:?set ARCA_SIGN_IDENTITY to a Developer ID Application identity (security find-identity -v -p codesigning)}"
+unsigned=""
+case "${1:-}" in
+  "") ;;
+  --unsigned) unsigned=1 ;;
+  *) echo "usage: scripts/release.sh [--unsigned]" >&2; exit 2 ;;
+esac
+if [ -n "$unsigned" ]; then
+  identity=""
+  out="$project_dir/dist/$version-unsigned"
+else
+  identity="${ARCA_SIGN_IDENTITY:?set ARCA_SIGN_IDENTITY to a Developer ID Application identity (security find-identity -v -p codesigning), or pass --unsigned}"
+  out="$project_dir/dist/$version"
+  case "$identity" in "Developer ID Application:"*) ;; *) echo "error: $identity is not a Developer ID Application identity" >&2; exit 1 ;; esac
+fi
 profile="${ARCA_NOTARY_PROFILE:-arca-notary}"
-out="$project_dir/dist/$version"
 app="$project_dir/Arca.app"
 
-case "$identity" in "Developer ID Application:"*) ;; *) echo "error: $identity is not a Developer ID Application identity" >&2; exit 1 ;; esac
 if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
   echo "error: shallow clone; the build number is the commit count, so build a release from a full clone" >&2; exit 1
 fi
@@ -42,7 +58,40 @@ notarize() {
   echo "Accepted (submission $id)"
 }
 
+# Makes the disk image: the app and a link to Applications.
+make_dmg() {
+  local staging
+  staging="$(mktemp -d)"
+  ditto "$app" "$staging/Arca.app"
+  ln -s /Applications "$staging/Applications"
+  hdiutil create -volname "Arca $version" -srcfolder "$staging" -fs APFS -format UDZO -ov "$dmg"
+  rm -rf "$staging"
+}
+
 rm -rf "$out" && mkdir -p "$out"
+zip="$out/Arca-$version.zip"
+dmg="$out/Arca-$version.dmg"
+
+if [ -n "$unsigned" ]; then
+  ARCA_SIGN_IDENTITY="" ARCA_PACKAGE=1 ARCA_CONFIGURATION=release bash scripts/build-app.sh
+  echo "Checking the ad-hoc signature…"
+  codesign --verify --deep --strict --verbose=2 "$app"
+  details="$(codesign -dv "$app" 2>&1)"
+  [[ "$details" == *"Signature=adhoc"* ]] || { echo "error: $app is not ad-hoc signed" >&2; exit 1; }
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :ArcaVersion' "$app/Contents/Info.plist")" = "$version" ]
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :ArcaDistribution' "$app/Contents/Info.plist")" = "unsigned" ]
+  if /usr/libexec/PlistBuddy -c 'Print :ArcaSourceFolder' "$app/Contents/Info.plist" >/dev/null 2>&1; then
+    echo "error: an unsigned download must not name its build folder" >&2; exit 1
+  fi
+  ditto -c -k --keepParent "$app" "$zip"
+  make_dmg
+  (cd "$out" && shasum -a 256 "$(basename "$zip")" "$(basename "$dmg")" > SHA256SUMS)
+  echo
+  echo "Unsigned build $version is in $out:"
+  ls -l "$out"
+  exit 0
+fi
+
 ARCA_SIGN_IDENTITY="$identity" ARCA_CONFIGURATION=release bash scripts/build-app.sh
 
 echo "Checking the signature…"
@@ -65,15 +114,9 @@ xcrun stapler staple "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose=2 "$app"
 
-zip="$out/Arca-$version.zip"
 ditto -c -k --keepParent "$app" "$zip"
 
-dmg="$out/Arca-$version.dmg"
-staging="$(mktemp -d)"
-ditto "$app" "$staging/Arca.app"
-ln -s /Applications "$staging/Applications"
-hdiutil create -volname "Arca $version" -srcfolder "$staging" -fs APFS -format UDZO -ov "$dmg"
-rm -rf "$staging"
+make_dmg
 codesign --force --timestamp --sign "$identity" "$dmg"
 notarize "$dmg"
 xcrun stapler staple "$dmg"

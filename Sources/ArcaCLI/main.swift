@@ -710,7 +710,8 @@ case .text(let text):
 case .version:
     let info = Bundle.main.infoDictionary
     let version = (info?[AppUpdateRoute.versionKey] as? String) ?? (info?["CFBundleShortVersionString"] as? String) ?? "development build"
-    print("arca \(version) (Arca)")
+    let commit = SourceBuild { info?[$0] }.map { ", commit \($0.shortCommit)" + ($0.modified ? " with local changes" : "") } ?? ""
+    print("arca \(version) (Arca\(commit))")
     exit(run(container, ["container", "--version"]))
 case .container(let args):
     if globals.dryRun {

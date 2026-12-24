@@ -108,7 +108,7 @@ struct SetupGuide: View {
     }
     private var readyState: SetupStepState {
         guard store.engine.isRunning else { return .pending }
-        return store.containers.isEmpty ? .current : .done
+        return store.userContainers.isEmpty ? .current : .done
     }
 
     @ViewBuilder private var installOptions: some View {
@@ -279,7 +279,7 @@ struct EngineModalView: View {
                     BuilderDebugCard()
                 }
 
-                SBFormSection(title: "System operations", footer: "Quitting Arca leaves the Apple Container engine and running containers untouched.") {
+                SBFormSection(title: "System operations", footer: "⌘Q asks whether to stop the engine and every container too, or to quit only Arca.") {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                         ForEach(NativeOperation.operations(in: "System")) { OperationTile(operation: $0) }
                     }
@@ -289,7 +289,7 @@ struct EngineModalView: View {
         }
     }
 
-    private var setUp: Bool { store.engine.isRunning && !store.containers.isEmpty }
+    private var setUp: Bool { store.engine.isRunning && !store.userContainers.isEmpty }
     private var headline: String {
         switch store.engine {
         case .checking: "Connecting…"
@@ -572,19 +572,7 @@ private struct UpdateCard: View {
         .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.sbAccentLine, lineWidth: 1) }
     }
 
-    private var plan: (text: String, inPlace: Bool) {
-        let path = store.config.container
-        if let installed = store.installedVersion, ReleaseVersion.isMajorUpgrade(update.version, from: installed) {
-            return ("A new major version may need its own upgrade steps; review the release notes first.", false)
-        }
-        if ReleaseVersion.managedByHomebrew(path) {
-            return ("Arca updates it with Homebrew (brew upgrade container) once Homebrew offers it.", true)
-        }
-        guard ReleaseVersion.installedByPackage(path) else {
-            return ("Apple's installer replaces \(ReleaseVersion.packagePath), not \(path); update that copy yourself.", false)
-        }
-        return ("Arca downloads Apple's signed installer; macOS Installer asks for your password, Arca never sees it.", true)
-    }
+    private var plan: Store.EngineUpdatePlan { store.engineUpdatePlan(update) }
 }
 
 /// Settings content (appearance, menu bar extra, notifications, update checks, stats history, alerts, Terminal, and
@@ -598,6 +586,7 @@ struct SettingsView: View {
     @AppStorage(Preference.notifications) private var notify = true
     @AppStorage(Preference.updateCheck) private var checkUpdates = true
     @AppStorage(Preference.collapseClustersAtLaunch) private var collapseClustersAtLaunch = false
+    @AppStorage(Preference.startEngineAtLaunch) private var startEngineAtLaunch = true
 
     var body: some View {
         let edited = Binding(get: { draft ?? store.config }, set: { draft = $0 })
@@ -633,12 +622,23 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             SBFormSection(
                 title: "General",
-                footer: "The menu bar extra shows the engine and running containers while the window is closed. The daily release checks query GitHub; nothing installs until you choose Update, and an Arca update must be signed by the same developer and pass Gatekeeper before it replaces this copy."
+                footer: "Closing the window keeps Arca running: in the menu bar, or in the background with its Dock icon when it isn't shown there. ⌘Q quits, and can stop every container and the engine with it. The daily check asks GitHub, and Homebrew when Apple Container came from it; nothing installs until you choose Update, and a downloaded Arca must be signed by the same developer and pass Gatekeeper before it replaces this copy."
             ) {
                 HStack {
                     Text("Appearance").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
                     Spacer()
                     AppearanceSegmentedControl(compact: false)
+                }
+                Rectangle().fill(Color.sbHairline).frame(height: 1)
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Start the engine when Arca opens").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                        Text("Containers stay stopped until you start them")
+                            .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                    }
+                    Spacer()
+                    Toggle("Start the engine when Arca opens", isOn: $startEngineAtLaunch)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
                 }
                 Rectangle().fill(Color.sbHairline).frame(height: 1)
                 HStack {
@@ -656,7 +656,6 @@ struct SettingsView: View {
                     Spacer()
                     Toggle("", isOn: $showMenuBarExtra)
                         .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                        .onChange(of: showMenuBarExtra) { _, _ in store.updateBackgroundStatsActivity() }
                 }
                 Rectangle().fill(Color.sbHairline).frame(height: 1)
                 HStack {
@@ -686,14 +685,18 @@ struct SettingsView: View {
                 }
                 Rectangle().fill(Color.sbHairline).frame(height: 1)
                 HStack {
-                    Text("Check for new Apple Container releases").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Check for updates every day").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
+                        Text("Arca and Apple Container")
+                            .font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                    }
                     Spacer()
-                    Toggle("", isOn: $checkUpdates)
+                    Button("Check now") { store.closeSettings(); store.present(.updates) }
+                        .buttonStyle(SBButtonStyle(tone: .normal, compact: true))
+                    Toggle("Check for updates every day", isOn: $checkUpdates)
                         .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                        .onChange(of: checkUpdates) { _, enabled in store.updateCheckChanged(enabled) }
+                        .onChange(of: checkUpdates) { _, enabled in store.updateCheckEnabled = enabled }
                 }
-                Rectangle().fill(Color.sbHairline).frame(height: 1)
-                AppUpdateSettingsRows()
             }
 
             StatsHistorySection()
@@ -824,7 +827,7 @@ private struct StatsHistorySection: View {
     private var footer: String {
         let every = StatsHistory.configuredInterval(intervalSeconds)
         let pace = every == 1 ? "every second" : "every \(every) seconds"
-        return "Sampled \(pace) while Arca is running (including in menu-bar background mode). Keeps those samples and "
+        return "Sampled \(pace) while Arca is running (also in the background). Keeps those samples and "
             + "1-minute buckets for 24 hours (1-second samples take about 5 MB a day per running container), then "
             + "5-minute buckets until they are deleted. arca stats CONTAINER --record 1s samples a container more "
             + "often for a while. The arca stats and arca usage commands read the history in Terminal."
@@ -949,7 +952,7 @@ private struct AlertsSettingsSection: View {
     var body: some View {
         SBFormSection(
             title: "Alerts",
-            footer: "Alerts only evaluate while Arca is running (foreground or menu-bar background mode, like stats history). Sustained alerts clear 10 points below threshold, with a 30-minute notification cooldown."
+            footer: "Alerts only evaluate while Arca is running (also in the background; CPU and memory alerts there need stats history). Sustained alerts clear 10 points below threshold, with a 30-minute notification cooldown."
         ) {
             HStack {
                 Text("Enable resource alerts").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)

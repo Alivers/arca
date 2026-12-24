@@ -605,16 +605,15 @@ public enum StatsHistory {
     public static let defaultMaxRateGap: TimeInterval = 60
 
     /// Whether a collection tick should run.
-    /// Runs whenever the engine is running and Arca is active (for sparklines + history), or in menu-bar background mode when retention is enabled.
+    /// Runs whenever the engine is running and Arca is active (for sparklines + history), or in the background when retention is enabled.
     public static func shouldSample(
         engineRunning: Bool,
         isActive: Bool,
-        menuBarExtraEnabled: Bool,
         retention: StatsRetention
     ) -> Bool {
         guard engineRunning else { return false }
         if isActive { return true }
-        return menuBarExtraEnabled && retention.isEnabled
+        return retention.isEnabled
     }
 
     /// Deduplicated list of running target IDs to pass to one batched `StatsSource.readStats(ids:)` call.

@@ -11,8 +11,11 @@ enum AppInfo {
     static var version: String { info(AppUpdateRoute.versionKey) ?? info("CFBundleShortVersionString") ?? "development build" }
     static var build: String { info("CFBundleVersion") ?? "0" }
     static var parsedVersion: AppVersion? { AppVersion(version) }
-    /// `release` for builds `scripts/release.sh` signed with a Developer ID; anything else is a source build.
+    /// `release` for builds signed with a Developer ID, `unsigned` for the ad-hoc signed DMG `scripts/release.sh
+    /// --unsigned` makes; anything else is a source build.
     static var distribution: String? { info(AppUpdateRoute.distributionKey) }
+    /// Installed from a DMG or the cask rather than built from a checkout: updates come from GitHub releases.
+    static var isPackaged: Bool { AppUpdateRoute.isPackaged(distribution) }
     static var bundleIdentifier: String { Bundle.main.bundleIdentifier ?? LegacyMigration.bundleIdentifier }
     /// The Developer ID team that signed the running app, nil when ad-hoc signed.
     static let teamIdentifier: String? = AppSignature.teamIdentifierOfRunningApp()
@@ -22,7 +25,7 @@ enum AppInfo {
         NSApp.activate()
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationVersion: version,
-            .version: distribution == "release" ? "build \(build)" : "built from source, build \(build)"])
+            .version: isPackaged ? "build \(build)" : "built from source, build \(build)"])
     }
 }
 
@@ -71,122 +74,59 @@ enum AppSignature {
     }
 }
 
-/// Arca's own updates: a daily check of Alivers/arca's GitHub releases (only for Developer ID builds; source builds
-/// update with git), and installing one in place (download, checksum, Developer ID and Gatekeeper checks, replace,
-/// relaunch) or with Homebrew when Arca came from its cask.
+/// Arca's own updates for a packaged copy (a DMG or the Homebrew cask, `AppInfo.isPackaged`): the daily check in
+/// `checkForUpdates` asks for Alivers/arca's GitHub releases here, and a Developer ID release installs a newer one in
+/// place (download, checksum, Developer ID and Gatekeeper checks, replace, relaunch) or with Homebrew. A source build
+/// compares its commit with `main` instead (`AppUpdates.swift`).
 extension Store {
-    static let appUpdateSubject = "arca update"
-
     var appUpdateRoute: AppUpdateRoute {
         let fm = FileManager.default
         return AppUpdateRoute.of(distribution: AppInfo.distribution, appPath: Bundle.main.bundlePath,
                                  exists: { fm.fileExists(atPath: $0) }, brew: homebrew,
                                  writable: { fm.isWritableFile(atPath: $0) })
     }
-    /// Release candidates are offered to people running one, unless Settings says otherwise.
+    /// Release candidates are offered to people running one, unless the Updates sheet says otherwise.
     static var appUpdatesIncludePrereleases: Bool {
         UserDefaults.standard.object(forKey: Preference.appUpdatePrereleases) as? Bool ?? (AppInfo.parsedVersion?.isPrerelease ?? false)
     }
+    /// The release the last check found, if it is still newer than this copy (one saved before an update isn't).
+    var availableArcaRelease: AppRelease? {
+        guard AppInfo.isPackaged, let arcaRelease, let current = AppInfo.parsedVersion,
+              let version = AppVersion(arcaRelease.version), version > current else { return nil }
+        return arcaRelease
+    }
 
-    /// Asks GitHub for Arca's releases. The automatic check runs at most once a day, only while it is on, and only for
-    /// Developer ID builds; it offers a version once per launch until it is skipped. `manual` (Arca ▸ Check for
-    /// Updates…) always asks and always answers.
-    func checkForAppUpdate(manual: Bool) async {
-        if !manual {
-            guard appUpdateRoute != .source, Preference.enabled(Preference.appUpdateCheck),
-                  Date().timeIntervalSince(lastAppUpdateCheck) >= 86_400 else { return }
-        }
-        guard !appUpdateChecking else { return }
-        appUpdateChecking = true
-        defer { appUpdateChecking = false }
-        lastAppUpdateCheck = Date()
-        UserDefaults.standard.set(lastAppUpdateCheck, forKey: Preference.lastAppUpdateCheck)
+    /// Asks GitHub for Arca's releases. False when there was no answer, so the check is tried again sooner.
+    func checkArcaRelease() async -> Bool {
         guard let current = AppInfo.parsedVersion else {
-            if manual { showAppUpdateMessage("This build has no version", "Build Arca with scripts/build-app.sh to check for updates.") }
-            return
+            arcaCheckError = "This copy has no version to compare. Download Arca again from its release page."
+            return true
         }
         do {
             var request = URLRequest(url: AppRelease.releasesAPI)
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             request.timeoutInterval = 30
             let (data, response) = try await URLSession.shared.data(for: request)
-            if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 {
-                throw ArcaError.message("GitHub answered HTTP \(status). Try again later.")
-            }
-            let found = AppRelease.newest(in: data, after: current, includePrereleases: Self.appUpdatesIncludePrereleases)
-            appUpdate = found
-            if let found {
-                let skipped = UserDefaults.standard.string(forKey: Preference.appUpdateSkipped)
-                if manual || (skipped != found.version && !appUpdatePrompted.contains(found.version)) {
-                    appUpdatePrompted.insert(found.version)
-                    offerAppUpdate(found, automatic: !manual)
-                }
-            } else if manual {
-                showAppUpdateMessage("Arca is up to date", "\(AppInfo.version) is the newest version" + (Self.appUpdatesIncludePrereleases ? ", release candidates included." : "."))
-            }
+            try Self.expectSuccess(response, from: "GitHub")
+            setArcaRelease(AppRelease.newest(in: data, after: current, includePrereleases: Self.appUpdatesIncludePrereleases))
+            arcaCheckError = nil
+            return true
         } catch {
-            if manual { showAppUpdateMessage("Could not check for updates", error.localizedDescription) }
+            arcaCheckError = error.localizedDescription
+            return false
         }
     }
 
-    /// Turning the check off hides what it found; turning it on checks at the next poll.
-    func appUpdateCheckChanged(_ enabled: Bool) {
-        lastAppUpdateCheck = .distantPast
-        UserDefaults.standard.removeObject(forKey: Preference.lastAppUpdateCheck)
-        if !enabled { appUpdate = nil }
+    func setArcaRelease(_ release: AppRelease?) {
+        guard arcaRelease != release else { return }
+        arcaRelease = release
+        UserDefaults.standard.set(release.flatMap { try? JSONEncoder().encode($0) }, forKey: Preference.arcaRelease)
     }
 
-    private func showAppUpdateMessage(_ title: String, _ text: String) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = text
-        alert.addButton(withTitle: "OK")
-        NSApp.activate()
-        alert.runModal()
-    }
-
-    /// The new version, its notes and what Install does for this copy of Arca.
-    func offerAppUpdate(_ release: AppRelease, automatic: Bool) {
+    /// Replaces this copy of Arca with the release and reopens it. Nothing is replaced unless every check passes.
+    func installArcaRelease(_ release: AppRelease) {
         let route = appUpdateRoute
-        let alert = NSAlert()
-        alert.messageText = "Arca \(release.version) is available"
-        var text = "You have \(AppInfo.version)."
-        let notes = release.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !notes.isEmpty { text += "\n\n" + (notes.count > 700 ? String(notes.prefix(700)) + "…" : notes) }
-        let install: String?
-        switch route {
-        case .inPlace: install = "Install and relaunch"
-        case .homebrew: install = "Update with Homebrew"
-        case .source:
-            install = nil
-            text += "\n\nThis Arca was built from source. Pull and rebuild it, or download the release."
-        case .manual(let reason):
-            install = nil
-            text += "\n\n" + reason
-        }
-        alert.informativeText = text
-        if let install { alert.addButton(withTitle: install) }
-        alert.addButton(withTitle: install == nil ? "Open release page" : "Release notes")
-        alert.addButton(withTitle: "Later")
-        if automatic {
-            alert.showsSuppressionButton = true
-            alert.suppressionButton?.title = "Skip this version"
-        }
-        NSApp.activate()
-        let answer = alert.runModal()
-        if alert.suppressionButton?.state == .on {
-            UserDefaults.standard.set(release.version, forKey: Preference.appUpdateSkipped)
-        }
-        switch (answer, install) {
-        case (.alertFirstButtonReturn, .some): installAppUpdate(release, route: route)
-        case (.alertFirstButtonReturn, nil), (.alertSecondButtonReturn, .some): NSWorkspace.shared.open(release.page)
-        default: break
-        }
-    }
-
-    /// Replaces this copy of Arca with the release and relaunches it. Nothing is replaced unless every check passes.
-    func installAppUpdate(_ release: AppRelease, route: AppUpdateRoute) {
-        run("Update Arca to \(release.version)", subject: Self.appUpdateSubject, showOutput: true) { [self] job in
+        run("Update Arca to \(release.version)", subject: Self.arcaUpdateSubject, showOutput: true) { [self] job in
             let app = Bundle.main.bundleURL
             switch route {
             case .homebrew(let brew):
@@ -205,7 +145,8 @@ extension Store {
             case .source, .manual:
                 throw ArcaError.message("This copy of Arca can't update itself. Download \(release.version) from the release page.")
             }
-            job.note("Arca \(release.version) is installed. Relaunching…")
+            try await waitUntilIdle(job)
+            job.note("Arca \(release.version) is installed. Reopening…")
             try relaunch(app)
         }
     }
@@ -262,63 +203,5 @@ extension Store {
         }
         job.note("Replacing \(app.path)…")
         _ = try fm.replaceItemAt(app, withItemAt: newApp)
-    }
-
-    /// Starts the new bundle's `arca-cli __relaunch`, which opens Arca again once this process has exited, then quits.
-    private func relaunch(_ app: URL) throws {
-        let helper = Process()
-        helper.executableURL = app.appendingPathComponent("Contents/MacOS/\(DockerCommand.helperName)")
-        helper.arguments = [ArcaCLI.relaunchCommand, String(ProcessInfo.processInfo.processIdentifier), app.path]
-        try helper.run()
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
-            NSApp.terminate(nil)
-        }
-    }
-}
-
-/// Settings → General's update rows.
-struct AppUpdateSettingsRows: View {
-    @Environment(Store.self) private var store
-    @AppStorage(Preference.appUpdateCheck) private var checkAppUpdates = true
-    @AppStorage(Preference.appUpdatePrereleases) private var includePrereleases = AppInfo.parsedVersion?.isPrerelease ?? false
-
-    var body: some View {
-        let source = store.appUpdateRoute == .source
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Check for Arca updates").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
-                Text(status(source: source)).font(SBFont.secondary).foregroundStyle(Color.sbInk2)
-            }
-            Spacer()
-            if let update = store.appUpdate, !source {
-                Button("Update to \(update.version)") { store.offerAppUpdate(update, automatic: false) }
-                    .buttonStyle(SBButtonStyle(tone: .primary))
-                    .disabled(store.isBusy(Store.appUpdateSubject))
-            } else {
-                Button(store.appUpdateChecking ? "Checking…" : "Check now") { Task { await store.checkForAppUpdate(manual: true) } }
-                    .buttonStyle(SBButtonStyle(tone: .normal))
-                    .disabled(store.appUpdateChecking)
-            }
-            Toggle("Check for Arca updates", isOn: $checkAppUpdates)
-                .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                .onChange(of: checkAppUpdates) { _, enabled in store.appUpdateCheckChanged(enabled) }
-                .disabled(source)
-        }
-        Rectangle().fill(Color.sbHairline).frame(height: 1)
-        HStack {
-            Text("Include release candidates").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
-            Spacer()
-            Toggle("Include release candidates", isOn: $includePrereleases)
-                .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                .onChange(of: includePrereleases) { _, _ in store.appUpdate = nil; store.appUpdateCheckChanged(checkAppUpdates) }
-        }
-        .disabled(source || !checkAppUpdates)
-    }
-
-    private func status(source: Bool) -> String {
-        if source { return "Arca \(AppInfo.version), built from source: pull and rebuild to update" }
-        if let update = store.appUpdate { return "Arca \(AppInfo.version) · \(update.version) is available" }
-        return "Arca \(AppInfo.version) · checks GitHub once a day"
     }
 }

@@ -389,7 +389,7 @@ public struct DiskOverview: Equatable, Sendable {
         let machineNames = Set(machines.map(\.name))
 
         var builderIDs: Set<String> = [builderID]
-        for ctr in containers where ctr.details?.labels["com.apple.container.resource.role"] == "builder" {
+        for ctr in containers where ctr.isBuilder {
             builderIDs.insert(ctr.id)
         }
 
@@ -398,9 +398,8 @@ public struct DiskOverview: Equatable, Sendable {
         // (`machine` / `cluster`), not with the resource role label; `container list` already hides them,
         // so this is a second line of defence.
         let userContainers = containers.filter { ctr in
-            let role = ctr.details?.labels["com.apple.container.resource.role"]
             let plugin = ctr.details?.labels["com.apple.container.plugin"]
-            if builderIDs.contains(ctr.id) || role == "builder" { return false }
+            if builderIDs.contains(ctr.id) { return false }
             if clusterNodeNames.contains(ctr.id) || plugin == "cluster" { return false }
             if machineNames.contains(ctr.id) || plugin == "machine" { return false }
             return true

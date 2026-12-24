@@ -13,8 +13,10 @@ fi
 short_version="${version%%-*}"
 build_number="${ARCA_BUILD_NUMBER:-$(git -C "$project_dir" rev-list --count HEAD 2>/dev/null || echo 1)}"
 # ARCA_SIGN_IDENTITY ("Developer ID Application: Name (TEAMID)") signs with the hardened runtime and a secure
-# timestamp, as notarization requires, and marks the build as a release (ArcaDistribution), which turns on the
-# in-app update check. Without it the build is ad-hoc signed: a source build that updates with git.
+# timestamp, as notarization requires, and marks the build as a release (ArcaDistribution), which checks GitHub's
+# releases for updates. Without it the build is ad-hoc signed: a source build that updates from its checkout, or,
+# with ARCA_PACKAGE=1 (`scripts/release.sh --unsigned`), an unsigned download that checks releases but never
+# replaces itself.
 identity="${ARCA_SIGN_IDENTITY:-}"
 distribution=source
 sign() {
@@ -26,14 +28,26 @@ sign() {
 }
 # Only a Developer ID build is a release: the in-app updater checks downloads against the running app's
 # Developer ID team, so any other identity (Apple Development, for testing the hardened runtime) stays a source build.
-case "$identity" in "Developer ID Application:"*) distribution=release ;; esac
+case "$identity" in
+  "Developer ID Application:"*) distribution=release ;;
+  *) if [ -n "${ARCA_PACKAGE:-}" ]; then distribution=unsigned; fi ;;
+esac
+# Which commit a source build is, for Arca > Check for Updates; read before building, so a commit made meanwhile isn't
+# claimed. A packaged build updates from GitHub releases and leaves out its build folder, which means nothing on another Mac.
+commit=""
+modified=false
+if [ "$distribution" = source ]; then
+  commit="$(git -C "$project_dir" rev-parse HEAD 2>/dev/null || true)"
+  if [ -n "$commit" ] && [ -n "$(git -C "$project_dir" status --porcelain --untracked-files=no 2>/dev/null)" ]; then modified=true; fi
+fi
 export CLANG_MODULE_CACHE_PATH="$build_dir/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$build_dir/module-cache"
 for product in Arca arca-cli; do
   swift build --product "$product" --package-path "$project_dir" --scratch-path "$build_dir" --cache-path "$build_dir/cache" --config-path "$build_dir/config" --security-path "$build_dir/security" --disable-sandbox -c "$configuration"
 done
 bin_dir="$(swift build --package-path "$project_dir" --scratch-path "$build_dir" --disable-sandbox -c "$configuration" --show-bin-path)"
-app="$project_dir/Arca.app"
+# ARCA_APP_PATH: where the bundle goes. An in-app update builds beside the running app and swaps it in when done.
+app="${ARCA_APP_PATH:-$project_dir/Arca.app}"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin_dir/Arca" "$app/Contents/MacOS/Arca"
 # The `arca` command and the optional Terminal `docker` (Settings → Terminal links both to it); nested code is
@@ -100,6 +114,11 @@ PLIST
 plist="$app/Contents/Info.plist"
 sed -i '' -e "s/@BUILD@/$build_number/" -e "s/@SHORT@/$short_version/" -e "s/@VERSION@/$version/" \
   -e "s/@DISTRIBUTION@/$distribution/" "$plist"
+if [ -n "$commit" ]; then
+  plutil -insert ArcaCommit -string "$commit" "$app/Contents/Info.plist"
+  plutil -insert ArcaSourceFolder -string "$project_dir" "$app/Contents/Info.plist"
+  plutil -insert ArcaSourceModified -bool "$modified" "$app/Contents/Info.plist"
+fi
 if [ -n "$icon_car" ]; then /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$app/Contents/Info.plist"; fi
 # The app sends Apple Events to Terminal (shells, builds that need the user's shell), which the hardened runtime
 # allows only with this entitlement.
