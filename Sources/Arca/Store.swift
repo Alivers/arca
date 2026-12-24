@@ -645,6 +645,9 @@ struct SlowRefreshScope: OptionSet {
     @ObservationIgnored private var eventDetector = ResourceEventDetector()
     @ObservationIgnored private var alertEngine = ResourceAlertEngine()
     @ObservationIgnored private var xpcExitWaiter: XPCExitWaiter?
+    /// The running engine's data folder, where `xpcExitWaiter` finds the boot logs. Kept apart from `systemStatus`,
+    /// which background polling doesn't read, so stops are told from failures there too.
+    @ObservationIgnored private var bootLogRoot = ""
     @ObservationIgnored private var notificationRouter: AlertNotificationRouter?
     @ObservationIgnored var onOpenMainWindow: (@MainActor () -> Void)?
     @ObservationIgnored var onCloseMenuBarPanel: (@MainActor () -> Void)?
@@ -1697,7 +1700,14 @@ struct SlowRefreshScope: OptionSet {
         var rows = containers, listFailure: String?
         do { rows = try NativeParser.containers(output) } catch { listFailure = error.localizedDescription }
 
-        // Background menu-bar polling reads ONLY engine state and the container list;
+        // Once per engine start, before any exit wait is armed.
+        if bootLogRoot.isEmpty, rows.contains(where: \.running),
+           let json = try? await Runner.checked(snapshot.nativeCommand(["system", "status", "--format", "json"]), timeout: 10),
+           config == snapshot {
+            bootLogRoot = (try? SystemStatusInfo.parse(json))?.appRoot ?? ""
+        }
+
+        // Background menu-bar polling reads ONLY engine state and the container list (and the folder above, once);
         // stats run on their own 1 s cadence (`statsPollLoop`) and other reads resume on window activation.
         if !tier.readsAuxiliaryResources {
             skippedAuxiliaryInBackground = true
@@ -1773,6 +1783,7 @@ struct SlowRefreshScope: OptionSet {
 
         if !state.isRunning {
             knownInventory = SwitchboardInventory()
+            bootLogRoot = ""
             let offline = SwitchboardDaemonState.offlineReset()
             if containers != offline.containers {
                 containers = offline.containers
@@ -2175,11 +2186,11 @@ struct SlowRefreshScope: OptionSet {
         }
 
         let runningTuples = rows.filter(\.running).map { (id: $0.id, startedDate: $0.details?.started) }
-        xpcExitWaiter?.sync(runningContainers: runningTuples, existingIDs: existingIDs)
+        xpcExitWaiter?.sync(runningContainers: runningTuples, existingIDs: existingIDs, appRoot: bootLogRoot)
     }
 
     private func handleXPCExit(_ result: ContainerExitResult) async {
-        guard engine.isRunning, containers.contains(where: { $0.id == result.containerID }) else { return }
+        guard engine.isRunning, let container = containers.first(where: { $0.id == result.containerID }) else { return }
         let events = eventDetector.recordExit(
             containerID: result.containerID,
             exitCode: result.exitCode,
@@ -2187,7 +2198,10 @@ struct SlowRefreshScope: OptionSet {
         )
         guard !events.isEmpty else { return }
 
-        let eval = alertEngine.evaluateEvents(events, containers: containers, settings: alertSettings, at: result.exitedAt)
+        let requested = BootLog.isRequestedStop(signals: result.engineSignals, exitCode: result.exitCode,
+                                                stopSignal: container.details?.stopSignal ?? "")
+        let eval = alertEngine.evaluateEvents(events, containers: containers, settings: alertSettings,
+                                              requestedStops: requested ? [result.containerID] : [], at: result.exitedAt)
         if activeAlerts != eval.activeAlerts {
             activeAlerts = eval.activeAlerts
         }
@@ -2576,6 +2590,7 @@ struct SlowRefreshScope: OptionSet {
         }
         if let statusJSON, let parsed = try? SystemStatusInfo.parse(statusJSON), systemStatus != parsed {
             systemStatus = parsed
+            bootLogRoot = parsed.appRoot
         }
         if let bldResult {
             if bldResult.status == 0 {
@@ -2742,9 +2757,20 @@ struct SlowRefreshScope: OptionSet {
 
     /// Tells the alert engine about container stops and starts Arca itself runs (`container stop|kill|delete|rm|start …`),
     /// so a stop does not raise a non-zero exit alert and the user's own starts do not count as a restart loop.
-    /// `--all`/`-a` covers every known container.
+    /// `--all`/`-a` covers every known container, `builder` commands the builder.
     private func markArcaIssuedLifecycle(_ args: [String]) {
         guard let verb = args.first?.lowercased() else { return }
+        if verb == "builder" {
+            guard args.count > 1 else { return }
+            for id in containers.filter(\.isBuilder).map(\.id) {
+                switch args[1].lowercased() {
+                case "stop", "delete", "rm": alertEngine.markArcaIssuedStop(containerID: id)
+                case "start": alertEngine.markArcaIssuedStart(containerID: id)
+                default: break
+                }
+            }
+            return
+        }
         let isStop = ["stop", "kill", "delete", "rm"].contains(verb)
         let isStart = verb == "start"
         guard isStop || isStart else { return }

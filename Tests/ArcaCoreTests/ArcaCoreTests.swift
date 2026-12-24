@@ -4881,6 +4881,85 @@ final class ArcaCoreTests {
         if case .failure(.unknownShape) = missingCode { } else { XCTFail("Expected .unknownShape") }
     }
 
+    func testBootLogTellsRequestedStopsFromFailures() throws {
+        // Lines as Apple Container 1.8.0 writes them (kernel messages and execs in between).
+        let boot = "[    0.123456] random: crng init done\n2026-12-24T17:06:10.100Z info vminitd: vminitd booting\n"
+        func started(_ id: String) -> String { "2026-12-24T17:06:10.200Z info vminitd: id: \(id), pid: 128 started managed process\n" }
+        func signal(_ id: String, _ number: Int) -> String { "2026-12-24T17:06:13.693Z info vminitd: id: \(id) sending signal \(number) to process 128\n" }
+        func exit(_ id: String, _ code: Int) -> String {
+            "2026-12-24T17:06:14.684Z info vminitd: id: \(id), status: \(code) managed process exit\n"
+                + "2026-12-24T17:06:14.684Z info vminitd: id: \(id) closing relay for StandardIO stdout\n"
+                + "[   25.024856] EXT4-fs (vdb): unmounting filesystem 9b7b62ff-68b6-4c8e-b39d-5413dd2d0b9d.\n"
+        }
+        func requested(_ log: String, _ id: String, code: Int32, stopSignal: String = "") -> Bool {
+            BootLog.isRequestedStop(signals: BootLog.engineSignals(in: log, containerID: id), exitCode: code, stopSignal: stopSignal)
+        }
+        let run = boot + started("web")
+
+        // The builder exits with 1 on every `builder stop`.
+        let builder = boot + started("buildkit") + signal("buildkit", 15) + exit("buildkit", 1)
+        XCTAssertEqual(BootLog.engineSignals(in: builder, containerID: "buildkit"), [15])
+        XCTAssertTrue(requested(builder, "buildkit", code: 1))
+        // A stop that ran into its timeout, and `kill` / `delete --force`.
+        XCTAssertEqual(BootLog.engineSignals(in: run + signal("web", 15) + signal("web", 9) + exit("web", 137), containerID: "web"), [15, 9])
+        XCTAssertTrue(requested(run + signal("web", 9) + exit("web", 137), "web", code: 137))
+
+        // Its own failure and an out-of-memory kill leave no signal line.
+        XCTAssertFalse(requested(run + exit("web", 3), "web", code: 3))
+        let oom = "[    0.566011] Memory cgroup out of memory: Killed process 128 (tail) total-vm:262788kB\n"
+        XCTAssertFalse(requested(run + oom + exit("web", 137), "web", code: 137))
+        XCTAssertFalse(requested("", "web", code: 1))
+
+        // Signals to execs and to containers whose name only starts the same don't count.
+        XCTAssertFalse(requested(run + signal("41e1084a-3050-481f-8730-2a07411968a3", 15) + signal("web-2", 15) + exit("web", 1), "web", code: 1))
+
+        // Every start is appended: a stop of an earlier run doesn't excuse a later failure, with or without the start lines.
+        let stopped = run + signal("web", 15) + exit("web", 1)
+        XCTAssertFalse(requested(stopped + run + exit("web", 1), "web", code: 1))
+        XCTAssertFalse(requested(stopped + boot + exit("web", 1), "web", code: 1))
+        XCTAssertFalse(requested(stopped + started("web") + exit("web", 1), "web", code: 1))
+        XCTAssertEqual(BootLog.engineSignals(in: stopped + signal("web", 9) + exit("web", 137), containerID: "web"), [9])
+
+        // SIGHUP is "reload" for many programs: it counts only when it ended the container or is the stop signal.
+        let reload = run + signal("web", 1)
+        XCTAssertFalse(requested(reload + exit("web", 3), "web", code: 3))
+        XCTAssertTrue(requested(reload + exit("web", 129), "web", code: 129))
+        XCTAssertTrue(requested(reload + exit("web", 3), "web", code: 3, stopSignal: "SIGHUP"))
+        XCTAssertTrue(BootLog.isRequestedStop(signals: [37], exitCode: 1, stopSignal: "SIGRTMIN+3"))
+        XCTAssertTrue(BootLog.isRequestedStop(signals: [3], exitCode: 1, stopSignal: "quit"))
+        XCTAssertFalse(BootLog.isRequestedStop(signals: [3], exitCode: 1))
+
+        // Only the end of a long log is read, and a handle opened before the file is deleted (`--rm`) still reads it.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("arca-boot-log-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = URL(fileURLWithPath: BootLog.path(appRoot: root.path, id: "web"))
+        XCTAssertEqual(file.path, root.path + "/containers/web/vminitd.log")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(String(repeating: oom, count: 6_000).utf8).write(to: file)
+        let handle = try FileHandle(forReadingFrom: file)
+        let writer = try FileHandle(forWritingTo: file)
+        try writer.seekToEnd()
+        try writer.write(contentsOf: Data(stopped.utf8))
+        try writer.close()
+        try FileManager.default.removeItem(at: root)
+        let tail = BootLog.tail(handle)
+        XCTAssertEqual(tail.utf8.count, Int(BootLog.tailBytes))
+        XCTAssertEqual(BootLog.engineSignals(in: tail, containerID: "web"), [15])
+
+        // The alert engine: the same exit alerts unless it was asked for.
+        let row = ContainerRow(id: "buildkit", name: "buildkit", image: "builder:0.13.3", state: "stopped", status: "", ports: "")
+        let now = Date(timeIntervalSince1970: 1_766_560_000)
+        let events = [ResourceEvent(containerID: "buildkit", timestamp: now, kind: .exited, exitCode: 1)]
+        var engine = ResourceAlertEngine()
+        let asked = engine.evaluateEvents(events, containers: [row], settings: ResourceAlertSettings(), requestedStops: ["buildkit"], at: now)
+        XCTAssertTrue(asked.activeAlerts.isEmpty && asked.newlyNotifiable.isEmpty)
+        let failed = engine.evaluateEvents(events, containers: [row], settings: ResourceAlertSettings(), at: now)
+        XCTAssertEqual(failed.activeAlerts.map(\.rule), [.nonZeroExit])
+
+        let listed = #"[{"configuration":{"id":"wrt","image":{"reference":"wrt:latest"},"stopSignal":"SIGHUP"},"id":"wrt","status":{"state":"running"}}]"#
+        XCTAssertEqual(try NativeParser.containers(listed).first?.details?.stopSignal, "SIGHUP")
+    }
+
     func testStatsDatabaseEventsMigrationRetentionAndClear() async throws {
         #if canImport(SQLite3)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("arca-events-db-\(UUID().uuidString)", isDirectory: true)
@@ -5817,6 +5896,7 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         try suite.testResourceAlertEngineRulesCooldownAndArcaStop()
         try suite.testNetworkTrafficAggregationGapsAndMultiNetwork()
         try suite.testXPCExitWaitReplyDecoding()
+        try suite.testBootLogTellsRequestedStopsFromFailures()
         try await suite.testStatsDatabaseEventsMigrationRetentionAndClear()
         suite.testSwitchboardDeckTabAndStatsRangeResolution()
         suite.testValueMemoAndVisualContextResolution()
@@ -5826,6 +5906,6 @@ func XCTAssertNoThrow<T>(_ expression: @autoclosure () throws -> T) {
         suite.testTerminalTextAndLogChanges()
         suite.testMenuBarListGroupsAndFolds()
         try await suite.testRunnerResultLimitAndPolling()
-        print("PASS: 78 checks — update checks (source build comparison, checkout state, Homebrew lag, builder image), menu bar list grouping, native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Arca update versions / releases / routes, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, docker command translations (run, rm, logs, restart, inspect, prunes, volumes, networks, login, refusals) and docker ps / images / port listings and --format templates, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, arca stats --record, stats ticks and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (1 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 1 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time dev.local.arca and Harbor settings / stats folder / docker link migration, terminal text cleaning / log tail and append detection / line filter, command result limit and polling")
+        print("PASS: 79 checks — update checks (source build comparison, checkout state, Homebrew lag, builder image), menu bar list grouping, native JSON, registry ports, image references, native CLI path, tokenizer, command catalog, scoped help, literal arguments, details and stats, run form flags, build/network/volume forms, Apple Container 1.8.0 features (label filters, volume journal, vmnet subnets, builder debug), container files, text tables, aliases, partial image lists and commit, Kubernetes clusters, cluster list JSON, container DNS defaults, release versions, shell quoting, installer source, Arca update versions / releases / routes, Terminal script, large output, streaming output, output limit, raised output limit, errors, timeout, cancellation, topology agent context JSON, switchboard resource parsers, switchboard trace and faults, switchboard container fault rule, switchboard command parser and node lifecycle guard, switchboard destructive and interactive CLI guards, switchboard run ports and empty kubeconfig, switchboard review edge cases, switchboard offline reset / poll tiers / dropdown selection, switchboard follow-up helpers (VM meta, deck tabs, trace labels, exec status, run/build drafts, command tokens, trace bar layout), switchboard crisp helpers (exec exit labels, container cause text, selected container storage relation set), switchboard column layout and toggle rules, docker build command lines (paths, secrets, outputs, notes, recent builds, Build panel), Terminal docker routes and install target, docker command translations (run, rm, logs, restart, inspect, prunes, volumes, networks, login, refusals) and docker ps / images / port listings and --format templates, arca CLI routes / run flags / sysctl / pull platform / prune options / defaults, prune plan and [container] resource defaults, image slim plan (variants, tags slimmed together, platforms containers use, save/load/prune), compose files (YAML, interpolation, .env, refusals), compose image changes / unset variables, arca stats --record, stats ticks and covered-time weights, compose up/down plans (web + db, three-segment topology, recreate by hash, orphans) and command lines, compose stacks (labels + files, remembered down stacks, topology layout, Up plan per service, health probes, merged logs, stack trace and deck tabs), arca stats history reads / summaries / usage advice / --memory auto, stats history reader and container runs, stats DB v4->v5 migration with a reader open, inspect search and JSON paths, volume real usage / active image running state / network details & IPv4 pool math, stats history core logic (1 s cadence, retention, rates, 1m rollups, downsampling, gap segmentation, hover snapping, storage summary), StatsSource abstraction, XPC stats decoding / delta math / CLI fallback, SQLite WAL compact integer persistence, 7-day 1 s storage size probe, resource event detector (episodes, hysteresis, startedDate/counter-reset restarts, exits), resource alert engine (sustained CPU/memory, hysteresis, cooldown, restart-loop window, Arca-issued stop and start suppression), per-network traffic aggregation (gaps, multi-network members, header rate chip), XPC exit-wait reply decoding, requested stops vs failures from the boot log, SQLite v3->v4 stats_events migration / retention / clear, disk overview breakdown / corrected reclaimable / bundle scanner / selection argv, switchboard deck sub-tab and stats range resolution, deck tabs closing when their resource is gone, value memo and switchboard visual context resolution, prepared stats series filtering / scales / events, one-time dev.local.arca and Harbor settings / stats folder / docker link migration, terminal text cleaning / log tail and append detection / line filter, command result limit and polling")
     }
 }

@@ -1037,7 +1037,7 @@ private struct AlertsSettingsSection: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Non-zero exits").font(SBFont.bodyMedium).foregroundStyle(Color.sbInk)
-                        Text("Unexpected exit code other than 0 (ignores Arca-issued stops)").font(SBFont.secondary).foregroundStyle(Color.sbInk2)
+                        Text("Exit code other than 0 without a stop, kill or delete").font(SBFont.secondary).foregroundStyle(Color.sbInk2)
                     }
                     Spacer()
                     Toggle("Non-zero exits alert", isOn: binding(\.nonZeroExitEnabled))

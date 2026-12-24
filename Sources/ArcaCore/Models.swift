@@ -393,6 +393,8 @@ public struct ContainerDetails: Hashable, Sendable {
     /// The digest of the image the container was created from (its index digest, as `image list` shows it), so a
     /// tag that has since moved to another image can be noticed.
     public var imageDigest = ""
+    /// The signal `container stop` sends instead of SIGTERM (the image's `STOPSIGNAL`), empty for the default.
+    public var stopSignal = ""
     public init() {}
 }
 
